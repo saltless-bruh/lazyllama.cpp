@@ -108,7 +108,10 @@ class SpecLintTest(unittest.TestCase):
         self.assert_fails_with("dependency cycle")
 
     def test_parallel_task_without_files(self):
-        self.edit(self.tasks, "- [ ] **T2.9 — Structured internal errors**", "- [ ] **T2.9 — Structured internal errors** `[P]`")
+        # T2.9 has no Files line; match it ticked or unticked so the case survives T2.9 being done.
+        title = "**T2.9 — Structured internal errors**"
+        box = "- [x] " if f"- [x] {title}" in read(self.tasks) else "- [ ] "
+        self.edit(self.tasks, box + title, box + title + " `[P]`")
         self.assert_fails_with("T2.9: [P] task has no Files line")
 
     def test_parallel_tasks_sharing_files(self):
