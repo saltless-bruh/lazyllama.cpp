@@ -944,7 +944,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                                     // Crash dump -> an ABSOLUTE path under $HOME, and report where it went (or
                                     // if it failed) instead of writing to an unknown CWD and swallowing errors.
-                                    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+                                    let timestamp = jiff::ZonedDateTime::now().strftime("%Y%m%d_%H%M%S").to_string();
                                     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
                                     let path = format!("{}/saltnitor_crash_{}.txt", home, timestamp);
                                     let content = app.crash_dump_text(&timestamp);
