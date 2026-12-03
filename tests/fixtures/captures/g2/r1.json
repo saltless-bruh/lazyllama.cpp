@@ -1,0 +1,62 @@
+{
+  "label": "g2",
+  "captured_unix": 1796284671,
+  "a": "A_STD",
+  "b": "B",
+  "steps": [
+    {
+      "step": "ensure A_STD",
+      "http": 200,
+      "ttfb_ms": 6638,
+      "total_ms": 6638,
+      "outcome": "loaded",
+      "load_ms": 6613,
+      "keys": [
+        "endpoint",
+        "load_ms",
+        "model",
+        "status",
+        "vram_estimate_gb"
+      ]
+    },
+    {
+      "step": "chat stream A_STD",
+      "http": 200,
+      "ttfb_ms": 150,
+      "total_ms": 600,
+      "chunks": 18,
+      "done": true
+    },
+    {
+      "step": "ensure B",
+      "http": 200,
+      "ttfb_ms": 28523,
+      "total_ms": 28526,
+      "outcome": "loaded",
+      "load_ms": 28505,
+      "keys": [
+        "endpoint",
+        "load_ms",
+        "model",
+        "status",
+        "vram_estimate_gb"
+      ]
+    },
+    {
+      "step": "status",
+      "http": 200,
+      "ttfb_ms": 33,
+      "total_ms": 33,
+      "outcome": null,
+      "load_ms": null,
+      "keys": [
+        "endpoint",
+        "profiles[]",
+        "ram_free_gb",
+        "resident_models[]",
+        "vram_total_gb",
+        "vram_used_gb"
+      ]
+    }
+  ]
+}
