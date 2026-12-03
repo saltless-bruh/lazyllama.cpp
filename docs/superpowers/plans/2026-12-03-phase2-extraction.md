@@ -14,7 +14,8 @@
 
 - **Entry gate:** T2.0 (the independent author's G2 checks, branch `p2/acceptance`) must be merged into `vnext` before Task 1 starts. Never edit what T2.0 wrote.
 - **No test changes (REQ-ARCH-007/AC1):** no existing test's name, attributes, assertions, expected values or literals change; no `.snap` file changes, is renamed or is added. A test body may only move, and its paths/`use` lines may change. New tests are allowed.
-- **Run after every task:** the T2.0 behavior-diff script against `v0.2.0` (its command is in `scripts/gate.sh` `gate_g2` row 3) must pass, and `git status --porcelain src/snapshots` must print nothing and no `*.snap.new` file may exist.
+- **Run after every task:** `python3 docs/specs/vnext/tools/preserve_tests.py v0.2.0 HEAD` (G2 row 3, written by T2.0) must pass, and `git status --porcelain src/snapshots` must print nothing and no `*.snap.new` file may exist. `scripts/gate.sh G2` shows the full row table; rows 2 and 4a are expected red until Tasks 8 and 5.
+- **Moving tests without reformatting them:** `preserve_tests.py` tolerates formatting, but not rustfmt wrapping a match arm in braces, and it cannot tell `std::fs::read` from `tokio::fs::read` (see `tests/acceptance/README.md`). If a move changes a test's nesting depth and rustfmt rewrites its body so the check fails, keep the test at its original nesting (an inline `mod tests { … }`) instead of editing the body.
 - **Standard Verification** (CLAUDE.md §3) green after every task: `cargo build --locked`, `cargo test --all --locked`, `cargo fmt --all --check`, `cargo clippy --all-targets --all-features --locked -- -D warnings`, `python3 docs/specs/vnext/tools/spec_lint.py`, `scripts/check-invariants.sh`, `scripts/test-check-invariants.sh`.
 - **Integration and acceptance tests are not edited.** Every path they import keeps resolving: `saltnitor::{app, auth, config_v1, control_api, error, events, gpu, hotswap, interrogate, proc_keys, process, proxy_stream, systemctl}`. When a module moves, the old file becomes a shim whose first line is `//! Moved to crate::<new::path>; this re-export keeps existing imports working.` followed by `pub use crate::<new::path>::*;` (or a named list).
 - **Limits:** `src/main.rs` ≤ 150 lines; no function > 100 lines (`clippy::too_many_lines`, threshold already in `clippy.toml`); no `src/**/*.rs` file > 400 lines before its first column-0 `#[cfg(test)]`; files named `tests.rs` are exempt.
@@ -308,10 +309,11 @@ pub enum ServiceVerb { Start, Stop, Restart }
 - Modify: `src/tui/state.rs` — shrink `App::new`'s body under 100 lines (group field initialisers into private helper fns); signature unchanged
 - Modify: `Cargo.toml` `[workspace.lints.clippy]` — `too_many_lines = "deny"`
 - Modify: `scripts/invariants-baseline.txt` — must hold no `file-size` lines
+- Modify: `.github/workflows/ci.yml` `acceptance` job — undo T2.0's temporary split: drop `-- --skip g2_` from the first run line and delete the separate `g2_` step with `continue-on-error: true`, so the G2 structural tests block CI again (T2.0 note; same pattern as CR-9 at G1). Use the Edit tool for this file.
 
 - [ ] **Step 1: Run the red check** — `cargo clippy --lib --bins --locked -- -D clippy::too_many_lines` → 2–3 errors (`main`, `App::new`, plus anything Task 7 left).
 - [ ] **Step 2: Move** per the Files list. Keep every exit path's terminal restore (Review Focus 5).
-- [ ] **Step 3: Verify** — `wc -l < src/main.rs` ≤ 150; the clippy command → clean; `grep -c 'file-size' scripts/invariants-baseline.txt` → 0; Standard Verification; behavior-diff passes; `scripts/gate.sh G2` rows 2 and 3 → PASS.
+- [ ] **Step 3: Verify** — `cargo test --test acceptance --locked` (all of G1 and G2) passes; `wc -l < src/main.rs` ≤ 150; the clippy command → clean; `grep -c 'file-size' scripts/invariants-baseline.txt` → 0; Standard Verification; behavior-diff passes; `scripts/gate.sh G2` rows 2 and 3 → PASS.
 - [ ] **Step 4: Commit** — `T2.8: thin main.rs, startup module, too_many_lines denied at 100`, `Refs: REQ-ARCH-001, REQ-ARCH-004`.
 
 ---
