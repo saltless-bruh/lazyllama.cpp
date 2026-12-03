@@ -220,14 +220,9 @@ impl App {
 
     /// Console input line, history from disk, and the Interrogator placeholder text.
     fn init_console(&mut self) {
-        let history_file = crate::model::interrogate::history_path(&|k| std::env::var(k).ok()); // invariants: allow tui-boundary — App::new loads console history at construction (v0.2.0 behavior), not a key-driven side effect
-        if let Ok(content) = std::fs::read_to_string(history_file) {
-            for line in content.lines() {
-                if !line.trim().is_empty() {
-                    self.console_history.push(line.to_string());
-                }
-            }
-        }
+        let history_file = crate::storage::history::history_path(&|k| std::env::var(k).ok());
+        self.console_history
+            .extend(crate::storage::history::load_history(&history_file));
         self.history_index = self.console_history.len();
         self.console_input =
             r#"{"model": "None", "messages": [{"role": "user", "content": "ping"}]}"#.to_string();

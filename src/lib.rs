@@ -18,6 +18,7 @@ pub mod proxy;
 pub mod proxy_stream;
 pub mod service;
 pub mod startup;
+pub mod storage;
 pub mod systemctl;
 pub mod telemetry;
 pub mod tui;

@@ -1,7 +1,6 @@
 //! Interrogator metrics from an SSE transcript (REQ-TUI-006, REQ-TUI-007). Measured numbers come
 //! only from the runtime's `timings`; otherwise the value is an estimate labeled `est.` or `n/a`.
 use crate::events::Event;
-use std::path::PathBuf;
 use std::time::Instant;
 use tokio::sync::mpsc::Sender;
 
@@ -99,26 +98,8 @@ pub fn render(m: &Metrics) -> (String, String, String) {
     (ttft, pp, tg)
 }
 
-/// `$XDG_STATE_HOME/saltnitor/history`, else `~/.local/state/saltnitor/history` (REQ-TUI-007/AC3).
-pub fn history_path(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    match env("XDG_STATE_HOME").filter(|s| !s.is_empty()) {
-        Some(s) => PathBuf::from(s).join("saltnitor/history"),
-        None => {
-            PathBuf::from(env("HOME").unwrap_or_default()).join(".local/state/saltnitor/history")
-        }
-    }
-}
-
-/// Write the console history, creating its directory. `Err` is the operator-facing reason
-/// (REQ-ERR-005/AC1): a history that cannot be saved must not vanish silently.
-pub fn save_history(path: &std::path::Path, content: &str) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("cannot create history directory {}: {e}", dir.display()))?;
-    }
-    std::fs::write(path, content)
-        .map_err(|e| format!("cannot write history {}: {e}", path.display()))
-}
+// History persistence lives in `storage` (REQ-ARCH-003/AC2); re-exported so old paths resolve.
+pub use crate::storage::history::{history_path, save_history};
 
 /// The strike failed before or instead of a normal answer: tell the operator why (an
 /// `Event::Error` for the status line and log) and close the deck with `status` (INV-18).

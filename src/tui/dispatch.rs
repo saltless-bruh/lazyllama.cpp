@@ -211,34 +211,7 @@ fn crash_dump(app: &mut App, tx: &mpsc::Sender<Event>) {
     let content = app.crash_dump_text(&timestamp);
     app.add_log(format!(">>> CRASH DUMP -> {}", path));
     let tx_d = tx.clone();
-    tokio::spawn(async move {
-        use tokio::io::AsyncWriteExt;
-        match tokio::fs::File::create(&path).await {
-            Ok(mut file) => {
-                if file.write_all(content.as_bytes()).await.is_ok() {
-                    // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
-                    let _ = tx_d
-                        .send(Event::LogLine(format!(">>> CRASH DUMP: saved to {}", path)))
-                        .await;
-                } else {
-                    // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
-                    let _ = tx_d
-                        .send(Event::LogLine(format!(
-                            ">>> CRASH DUMP ERROR: write failed -> {}",
-                            path
-                        )))
-                        .await;
-                }
-            }
-            Err(e) => {
-                // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
-                let _ = tx_d
-                    .send(Event::LogLine(format!(
-                        ">>> CRASH DUMP ERROR: cannot create {} ({})",
-                        path, e
-                    )))
-                    .await;
-            }
-        }
-    });
+    tokio::spawn(crate::storage::crash_dump::write_crash_dump(
+        path, content, tx_d,
+    ));
 }

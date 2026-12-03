@@ -4,7 +4,6 @@ use super::events::apply_event;
 use super::keys::route_key;
 use super::state::App;
 use crate::events::Event;
-use crate::model::interrogate;
 use crossterm::{
     ExecutableCommand,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
@@ -48,11 +47,13 @@ pub async fn run(mut app: App, mut rx: mpsc::Receiver<Event>, ctx: DispatchCtx) 
     let history_error = if app.console_history.is_empty() {
         None
     } else {
-        let path = interrogate::history_path(&|k| std::env::var(k).ok());
+        let path = crate::storage::history::history_path(&|k| std::env::var(k).ok());
         let content = app.console_history.join("\n");
-        tokio::task::spawn_blocking(move || interrogate::save_history(&path, &content).err())
-            .await
-            .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+        tokio::task::spawn_blocking(move || {
+            crate::storage::history::save_history(&path, &content).err()
+        })
+        .await
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
     };
 
     // 6. Clean Teardown
