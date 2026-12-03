@@ -2,6 +2,7 @@
 # Run a gate's automated rows and print a PASS/FAIL table (REQ-TST-012; CODEOWNERS-protected).
 #   scripts/gate.sh G0       run gate G0
 #   scripts/gate.sh G1       run gate G1
+#   scripts/gate.sh G2       run gate G2
 #   scripts/gate.sh counts   per-suite test counts (source of evidence/test-baseline.txt)
 # Manual rows are printed as MANUAL and are never passed by this script.
 # No `-e`: a failing row must not stop the gate — every row runs and is reported.
@@ -195,11 +196,63 @@ gate_g1() {
   PROTECTED_SINCE=$g0
 }
 
+# shellcheck disable=SC2329  # invoked indirectly: passed by name to run_row
+row_async_grep() { # REQ-ARCH-006: the automatable half of G2 row 4 (inspection stays MANUAL)
+  local bad=0
+  if [[ -d src/telemetry ]]; then
+    if grep -rn "std::process::Command" src/telemetry; then
+      echo "^ std::process::Command under src/telemetry (REQ-ARCH-006/AC1)"; bad=1
+    fi
+  else
+    echo "src/telemetry does not exist yet (T2.4)"
+  fi
+  # REQ-ARCH-006/AC2: `sh -c` whose command is not a single string literal.
+  python3 - <<'PY' || bad=1
+import pathlib, re, sys
+shell = re.compile(r'Command::new\(\s*"(?:/bin/|/usr/bin/)?(?:ba|da)?sh"\s*\)')
+bad = []
+for f in sorted(pathlib.Path("src").rglob("*.rs")):
+    text = f.read_text(encoding="utf-8")
+    for m in shell.finditer(text):
+        stmt = text[m.end():text.find(";", m.end())]
+        c = re.search(r'"-c"', stmt)
+        if not c:
+            continue
+        rest = stmt[c.end():]
+        literal = re.match(r'\s*[\],]?\s*\)?\s*(?:\.arg\(\s*)?"[^"]*"\s*[)\]]', rest, re.S)
+        if not literal:
+            line = text.count("\n", 0, m.start()) + 1
+            bad.append(f"{f}:{line}: sh -c with a non-literal command")
+print("\n".join(bad) or "no sh -c with a formatted or variable command under src/")
+sys.exit(1 if bad else 0)
+PY
+  return "$bad"
+}
+
+gate_g2() {
+  local g1=v0.2.0   # G1 PASSED (evidence/G1.md, tag v0.2.0)
+  add_row 1 "CI green" MANUAL "CI run on vnext HEAD: all jobs pass"
+  run_row 2 "Structural checks: main.rs ≤ 150 lines; too_many_lines = 100, denied and enforced on lib + bins" \
+    cargo test --test acceptance --locked g2_structure
+  run_row 3 "Behavior preserved vs $g1 (tests, normalized bodies, attributes, cfg, snapshots)" \
+    python3 "$TOOLS/preserve_tests.py" "$g1" HEAD
+  run_row 3a "Behavior-diff self-test (the diff can fail)" \
+    python3 -m unittest "$TOOLS/test_preserve_tests.py"
+  run_row 4a "Async discipline grep: no std::process::Command in src/telemetry; no sh -c with a formatted command" \
+    row_async_grep
+  add_row 4 "Async discipline" MANUAL "inspect async paths for blocking calls/waits (REQ-ARCH-006/AC1)"
+  run_row 5 "Traceability" python3 "$TOOLS/spec_lint.py" --tests --phase P2
+  add_row D1 "Smoke" MANUAL "TUI with the fake runtime: hot-swap, tuner apply (temp router_ini), interrogator stream; behaves as at G1"
+  add_row V "Independent verification and falsification" MANUAL "verifier ≠ implementer; rubric clean; re-run the G1 falsification set: every claim NOT_FALSIFIED"
+  PROTECTED_SINCE=$g1
+}
+
 case "${1:-}" in
   counts) suite_counts; exit $? ;;
   G0) gate_g0 ;;
   G1) gate_g1 ;;
-  *) echo "usage: scripts/gate.sh G0 | G1 | counts   (no rows defined for '${1:-}')" >&2; exit 2 ;;
+  G2) gate_g2 ;;
+  *) echo "usage: scripts/gate.sh G0 | G1 | G2 | counts   (no rows defined for '${1:-}')" >&2; exit 2 ;;
 esac
 
 echo "## Gate $1 — automated rows at $(git rev-parse --short HEAD)"
