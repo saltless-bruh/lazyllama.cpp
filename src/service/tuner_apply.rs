@@ -61,6 +61,7 @@ pub async fn apply(
         Ok(content) => match upsert_ini_section(&content, &section, &kv) {
             Some(updated) => {
                 if tokio::fs::write(router_ini_path, updated).await.is_ok() {
+                    // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                     let _ = tx_t
                         .send(Event::LogLine(format!(
                             ">>> TUNER: [{}] updated. Restarting router...",
@@ -69,6 +70,7 @@ pub async fn apply(
                         .await;
                     systemd::run_and_report("sudo", "restart", &svc_name, &tx_t, &format!(">>> TUNER: router restarted. If it does not come back, a key may be unsupported - check: journalctl -u {svc_name}")).await;
                 } else {
+                    // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                     let _ = tx_t
                         .send(Event::LogLine(format!(
                             ">>> TUNER ERROR: cannot write {}",
@@ -78,6 +80,7 @@ pub async fn apply(
                 }
             }
             None => {
+                // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                 let _ = tx_t
                     .send(Event::LogLine(format!(
                         ">>> TUNER ERROR: section [{}] not found in router.ini",
@@ -87,6 +90,7 @@ pub async fn apply(
             }
         },
         Err(_) => {
+            // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
             let _ = tx_t
                 .send(Event::LogLine(format!(
                     ">>> TUNER ERROR: cannot read {}",

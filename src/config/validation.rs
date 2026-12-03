@@ -2,10 +2,13 @@
 
 use super::loader::{Env, expand_path};
 use super::schema::{ConfigV1, SCHEMA_VERSION};
-use std::fmt;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[error(
+    "{}{}: {}expected {}, found {}{}",
+    .file.display(), line_col_suffix(.line, .col), key_prefix(.key), .expected, .found, hint_suffix(.hint)
+)]
 pub struct ConfigError {
     pub file: PathBuf,
     pub line: Option<usize>,
@@ -15,24 +18,26 @@ pub struct ConfigError {
     pub found: String,
     pub hint: Option<String>,
 }
-impl fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.file.display())?;
-        if let (Some(l), Some(c)) = (self.line, self.col) {
-            write!(f, ":{l}:{c}")?;
-        }
-        write!(f, ": ")?;
-        if !self.key.is_empty() {
-            write!(f, "{}: ", self.key)?;
-        }
-        write!(f, "expected {}, found {}", self.expected, self.found)?;
-        if let Some(h) = &self.hint {
-            write!(f, "\n  hint: {h}")?;
-        }
-        Ok(())
+
+fn line_col_suffix(line: &Option<usize>, col: &Option<usize>) -> String {
+    match (line, col) {
+        (Some(l), Some(c)) => format!(":{l}:{c}"),
+        _ => String::new(),
     }
 }
-impl std::error::Error for ConfigError {}
+
+fn key_prefix(key: &str) -> String {
+    if key.is_empty() {
+        String::new()
+    } else {
+        format!("{key}: ")
+    }
+}
+
+fn hint_suffix(hint: &Option<String>) -> String {
+    hint.as_ref()
+        .map_or_else(String::new, |h| format!("\n  hint: {h}"))
+}
 
 pub(crate) fn validate(cfg: &mut ConfigV1, file: &Path, env: Env) -> Result<(), ConfigError> {
     let err = |key: &str, expected: &str, found: String| ConfigError {

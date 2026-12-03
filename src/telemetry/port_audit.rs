@@ -38,6 +38,7 @@ pub fn spawn_port_audit(tx: mpsc::Sender<Event>, port: u16) {
                 .ok()
                 .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
             let status_msg = port_status(port, stdout.as_deref());
+            // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
             let _ = tx.send(Event::PortAudit(status_msg)).await;
             tokio::time::sleep(Duration::from_secs(3)).await;
         }

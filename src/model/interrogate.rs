@@ -123,12 +123,14 @@ pub fn save_history(path: &std::path::Path, content: &str) -> Result<(), String>
 /// The strike failed before or instead of a normal answer: tell the operator why (an
 /// `Event::Error` for the status line and log) and close the deck with `status` (INV-18).
 async fn fail(tx: &Sender<Event>, message: String, status: &str) {
+    // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
     let _ = tx
         .send(Event::Error {
             source: "interrogator".into(),
             message,
         })
         .await;
+    // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
     let _ = tx
         .send(Event::ApiStreamEnd {
             metrics: Metrics::default(),
@@ -219,6 +221,7 @@ pub async fn strike(control_port: u16, bearer: Option<String>, payload: String, 
             let t = start.elapsed().as_millis();
             ttft = Some(t);
             first_at = Some(Instant::now());
+            // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
             let _ = tx.send(Event::ApiStreamStart { ttft_ms: t }).await;
         }
         let text = String::from_utf8_lossy(&chunk);
@@ -232,6 +235,7 @@ pub async fn strike(control_port: u16, bearer: Option<String>, payload: String, 
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(data)
                 && let Some(content) = json["choices"][0]["delta"]["content"].as_str()
             {
+                // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                 let _ = tx
                     .send(Event::ApiStreamChunk(content.replace('\n', " ⏎ ")))
                     .await;
@@ -241,6 +245,7 @@ pub async fn strike(control_port: u16, bearer: Option<String>, payload: String, 
     let elapsed = first_at.map(|t| t.elapsed().as_millis());
     let metrics = metrics_from_transcript(&transcript, ttft, elapsed);
     let status = if let Some(e) = aborted {
+        // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
         let _ = tx
             .send(Event::Error {
                 source: "interrogator".into(),
@@ -251,5 +256,6 @@ pub async fn strike(control_port: u16, bearer: Option<String>, payload: String, 
     } else {
         status
     };
+    // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
     let _ = tx.send(Event::ApiStreamEnd { metrics, status }).await;
 }

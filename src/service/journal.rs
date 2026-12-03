@@ -16,6 +16,7 @@ pub fn spawn_journal_follower(tx: mpsc::Sender<Event>, service: String) {
         {
             Ok(c) => c,
             Err(e) => {
+                // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                 let _ = tx
                     .send(Event::Error {
                         source: "journal".into(),
@@ -27,6 +28,7 @@ pub fn spawn_journal_follower(tx: mpsc::Sender<Event>, service: String) {
         };
 
         let Some(stdout) = child.stdout.take() else {
+            // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
             let _ = tx
                 .send(Event::Error {
                     source: "journal".into(),

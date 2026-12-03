@@ -129,6 +129,7 @@ impl ControlApi {
         }
         let load_ms = start.elapsed().as_millis();
 
+        // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
         let _ = self
             .tx
             .send(Event::ActiveModelSet(req.profile.clone()))
@@ -166,6 +167,7 @@ pub enum ProgressSink {
 impl ProgressSink {
     pub(super) async fn emit(&self, s: Stage) {
         if let ProgressSink::Chan(tx) = self {
+            // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
             let _ = tx.send(s).await;
         }
     }

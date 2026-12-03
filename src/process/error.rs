@@ -1,13 +1,16 @@
 //! Process-control error and outcome types.
 use crate::error::ErrorCode;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProcessError {
     /// The PID no longer is what the operator selected (or no longer exists).
+    #[error("{0}")]
     Changed(String),
     /// Structurally or by ownership off limits.
+    #[error("{0}")]
     Protected(String),
     /// The kernel refused or failed the signal itself.
+    #[error("{0}")]
     Signal(String),
 }
 impl ProcessError {
@@ -23,12 +26,6 @@ impl ProcessError {
         }
     }
 }
-impl std::fmt::Display for ProcessError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.reason())
-    }
-}
-impl std::error::Error for ProcessError {}
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Outcome {

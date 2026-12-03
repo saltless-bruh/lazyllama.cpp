@@ -397,7 +397,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Files:** `src/main.rs`, `clippy.toml`, `Cargo.toml` `[lints]`
   - **Done when:** `wc -l < src/main.rs` ≤ 150; clippy passes with `too_many_lines` denied at threshold 100.
 
-- [ ] **T2.9 — Structured internal errors**
+- [x] **T2.9 — Structured internal errors**
   - **Reqs:** REQ-ERR-004/AC1, REQ-ERR-005/AC1
   - **Depends:** T2.7
   - **Done when:** `thiserror` enums exist per module; every remaining `let _ =` has a justification comment, listed in `evidence/G2.md`.

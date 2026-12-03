@@ -2457,6 +2457,7 @@ dependencies = [
  "subtle",
  "sysinfo",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
  "toml",

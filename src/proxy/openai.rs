@@ -104,6 +104,7 @@ pub(super) async fn h_chat(
         &rid,
         &api.limits,
         move |l| {
+            // ignored: a full or closed log channel drops the line; logging must never block or fail the caller
             let _ = tx.try_send(Event::LogLine(l));
         },
     )

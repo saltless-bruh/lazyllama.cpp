@@ -136,7 +136,8 @@ impl ErrorCode {
 
 /// One daemon-generated HTTP error (REQ-ERR-001). Rendered as
 /// `{"error":{"code","message","type","details","request_id"}}` with `application/json`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{}: {}", .code.as_str(), .message)]
 pub struct ApiError {
     pub code: ErrorCode,
     pub message: String,
@@ -169,13 +170,6 @@ impl ApiError {
     }
 }
 
-impl std::fmt::Display for ApiError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.code.as_str(), self.message)
-    }
-}
-impl std::error::Error for ApiError {}
-
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         // UPSTREAM_STREAM_ABORTED is never rendered (headers already sent); 500 is the safe fallback.
@@ -194,5 +188,55 @@ impl IntoResponse for ApiError {
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
         }
         resp
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ApiError, ErrorCode};
+    use crate::config::ConfigError;
+    use crate::process::ProcessError;
+    use std::path::PathBuf;
+
+    /// Verifies: REQ-ERR-005/AC1
+    #[test]
+    fn internal_error_types_format_exactly_as_before() {
+        let api = ApiError::new(ErrorCode::ModelBusy, "load in progress");
+        assert_eq!(api.to_string(), "MODEL_BUSY: load in progress");
+
+        let full = ConfigError {
+            file: PathBuf::from("/c/config.toml"),
+            line: Some(3),
+            col: Some(7),
+            key: "router_base".into(),
+            expected: "an http(s) URL".into(),
+            found: "\"x\"".into(),
+            hint: Some("add http://".into()),
+        };
+        assert_eq!(
+            full.to_string(),
+            "/c/config.toml:3:7: router_base: expected an http(s) URL, found \"x\"\n  hint: add http://"
+        );
+        let bare = ConfigError {
+            line: None,
+            col: None,
+            key: String::new(),
+            hint: None,
+            ..full
+        };
+        assert_eq!(
+            bare.to_string(),
+            "/c/config.toml: expected an http(s) URL, found \"x\""
+        );
+
+        assert_eq!(
+            ProcessError::Changed("pid 9 changed".into()).to_string(),
+            "pid 9 changed"
+        );
+        assert_eq!(
+            ProcessError::Protected("owned by root".into()).to_string(),
+            "owned by root"
+        );
+        assert_eq!(ProcessError::Signal("EPERM".into()).to_string(), "EPERM");
     }
 }

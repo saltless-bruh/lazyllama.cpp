@@ -1,21 +1,20 @@
 //! Pre-flight dependency check: the Linux tools Saltnitor shells out to must be on `PATH`.
+use super::error::ServiceError;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 /// Err with the missing-dependency message when `journalctl`, `ss` or `systemctl` is absent.
-pub fn check_dependencies() -> Result<(), String> {
+pub fn check_dependencies() -> Result<(), ServiceError> {
     let required_cmds = ["journalctl", "ss", "systemctl"];
     let path = std::env::var_os("PATH");
-    let missing: Vec<&str> = required_cmds
+    let missing: Vec<String> = required_cmds
         .into_iter()
         .filter(|cmd| !find_in_path(cmd, path.as_deref()))
+        .map(String::from)
         .collect();
 
     if !missing.is_empty() {
-        return Err(format!(
-            "Missing critical Linux dependencies: {}",
-            missing.join(", ")
-        ));
+        return Err(ServiceError::MissingDependencies(missing));
     }
     Ok(())
 }

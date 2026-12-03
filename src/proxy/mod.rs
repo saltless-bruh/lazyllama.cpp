@@ -104,6 +104,7 @@ impl ControlApi {
     }
 
     async fn log(&self, line: impl Into<String>) {
+        // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
         let _ = self.tx.send(Event::LogLine(line.into())).await;
     }
 }

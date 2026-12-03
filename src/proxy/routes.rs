@@ -90,6 +90,7 @@ async fn h_ensure_stream(
     let a = api.clone();
     tokio::spawn(async move {
         let outcome = a.ensure(req, &ProgressSink::Chan(ptx.clone())).await;
+        // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
         let _ = ptx.send(Stage::from_outcome(outcome)).await; // terminal frame
     });
     let stream = ReceiverStream::new(prx).map(|s| SseEvent::default().json_data(&s));
@@ -146,12 +147,14 @@ pub async fn serve(api: Arc<ControlApi>, addr: std::net::SocketAddr) {
         api.control_token.clone(),
         api.allow_query_token,
         move |line| {
+            // ignored: a full or closed log channel drops the line; logging must never block or fail the caller
             let _ = log_tx.try_send(Event::LogLine(line));
         },
     );
     let app = match router(api, auth) {
         Ok(a) => a,
         Err(e) => {
+            // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
             let _ = api_tx
                 .send(Event::Error {
                     source: "control_api".into(),
@@ -163,6 +166,7 @@ pub async fn serve(api: Arc<ControlApi>, addr: std::net::SocketAddr) {
     };
     match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => {
+            // ignored: serve ends only when the listener fails or the process exits; v0.2.0 discarded it too (behavior preserved)
             let _ = axum::serve(
                 l,
                 app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -170,6 +174,7 @@ pub async fn serve(api: Arc<ControlApi>, addr: std::net::SocketAddr) {
             .await;
         }
         Err(e) => {
+            // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
             let _ = api_tx
                 .send(Event::Error {
                     source: "control_api".into(),

@@ -42,6 +42,7 @@ fn start_terminate(app: &mut App, info: &process::ProcessInfo, tx: &mpsc::Sender
     tokio::task::spawn_blocking(move || {
         let guard = process::Guard::current(process::runtime_tree(&svc));
         let result = process::terminate_guarded(&target, &guard, Duration::from_millis(grace_ms));
+        // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
         let _ = tx.blocking_send(Event::LogLine(process::describe_terminate(
             &target, &result, grace_ms,
         )));
@@ -55,6 +56,7 @@ fn confirm_kill(app: &mut App, target: process::Target, tx: &mpsc::Sender<Event>
     tokio::task::spawn_blocking(move || {
         let guard = process::Guard::current(process::runtime_tree(&svc));
         let result = process::kill_guarded(&target, &guard);
+        // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
         let _ = tx.blocking_send(Event::LogLine(process::describe_kill(&target, &result)));
     });
 }
@@ -101,9 +103,11 @@ fn hot_swap(app: &mut App, chosen_model: String, tx: &mpsc::Sender<Event>) {
     tokio::spawn(async move {
         match hotswap::warm_load(&host_api, port_api, bearer, &warmup_model).await {
             Ok(()) => {
+                // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                 let _ = tx_warmup
                     .send(Event::ActiveModelSet(warmup_model.clone()))
                     .await;
+                // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                 let _ = tx_warmup
                     .send(Event::LogLine(format!(
                         ">>> HOT-SWAP: [{}] resident & warm.",
@@ -112,6 +116,7 @@ fn hot_swap(app: &mut App, chosen_model: String, tx: &mpsc::Sender<Event>) {
                     .await;
             }
             Err(reason) => {
+                // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                 let _ = tx_warmup
                     .send(Event::Error {
                         source: "hot-swap".into(),
@@ -211,10 +216,12 @@ fn crash_dump(app: &mut App, tx: &mpsc::Sender<Event>) {
         match tokio::fs::File::create(&path).await {
             Ok(mut file) => {
                 if file.write_all(content.as_bytes()).await.is_ok() {
+                    // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                     let _ = tx_d
                         .send(Event::LogLine(format!(">>> CRASH DUMP: saved to {}", path)))
                         .await;
                 } else {
+                    // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                     let _ = tx_d
                         .send(Event::LogLine(format!(
                             ">>> CRASH DUMP ERROR: write failed -> {}",
@@ -224,6 +231,7 @@ fn crash_dump(app: &mut App, tx: &mpsc::Sender<Event>) {
                 }
             }
             Err(e) => {
+                // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                 let _ = tx_d
                     .send(Event::LogLine(format!(
                         ">>> CRASH DUMP ERROR: cannot create {} ({})",

@@ -50,18 +50,19 @@ pub fn spawn_hw_poller(tx_hw: mpsc::Sender<Event>, has_nvidia: bool) {
                 // Expanded query to grab 9 specific data points at once
                 match read_sample(NVIDIA_SMI).await {
                     Ok(sample) => gpu = Some(sample),
-                    Err(reason) => gpu_problem = Some(reason),
+                    Err(reason) => gpu_problem = Some(reason.to_string()),
                 }
                 // Processes: exact PIDs, merged into the table
                 match read_compute_apps(NVIDIA_SMI).await {
                     Ok(stdout) => gpu_apps = process::parse_compute_apps(&stdout),
                     Err(reason) => {
-                        gpu_problem.get_or_insert(reason);
+                        gpu_problem.get_or_insert(reason.to_string());
                     }
                 }
             }
             match (&gpu_problem, gpu_failing) {
                 (Some(reason), false) => {
+                    // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                     let _ = tx_hw
                         .send(Event::Error {
                             source: "gpu".into(),
@@ -70,6 +71,7 @@ pub fn spawn_hw_poller(tx_hw: mpsc::Sender<Event>, has_nvidia: bool) {
                         .await;
                 }
                 (None, true) => {
+                    // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                     let _ = tx_hw
                         .send(Event::LogLine(">>> GPU: telemetry restored".to_string()))
                         .await;
@@ -90,6 +92,7 @@ pub fn spawn_hw_poller(tx_hw: mpsc::Sender<Event>, has_nvidia: bool) {
             };
             poll_count = poll_count.wrapping_add(1);
 
+            // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
             let _ = tx_hw
                 .send(Event::HardwareUpdate {
                     ram_used,
@@ -104,6 +107,7 @@ pub fn spawn_hw_poller(tx_hw: mpsc::Sender<Event>, has_nvidia: bool) {
                 })
                 .await;
 
+            // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
             let _ = tx_hw.send(Event::Tick).await;
         }
     });

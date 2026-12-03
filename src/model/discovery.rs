@@ -23,6 +23,7 @@ pub fn spawn_models_poller(tx: mpsc::Sender<Event>, host: String, port: u16) {
                     })
                     .collect();
 
+                // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                 let _ = tx.send(Event::ModelsFetched(models)).await;
             }
             tokio::time::sleep(Duration::from_secs(5)).await;

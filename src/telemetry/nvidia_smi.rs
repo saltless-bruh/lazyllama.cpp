@@ -1,4 +1,5 @@
 //! nvidia-smi single-field queries (extracted from `control_api` in T2.3).
+use super::error::TelemetryError;
 
 async fn nvidia_query(field: &str) -> Option<f64> {
     let out = tokio::process::Command::new("nvidia-smi")
@@ -73,7 +74,7 @@ pub async fn probe_device(bin: &str) -> GpuProbe {
 }
 
 /// One nine-field sample. `Err` carries the reason the poller reports.
-pub(crate) async fn read_sample(bin: &str) -> Result<super::gpu::GpuSample, String> {
+pub(crate) async fn read_sample(bin: &str) -> Result<super::gpu::GpuSample, TelemetryError> {
     match tokio::process::Command::new(bin)
         .args([SAMPLE_QUERY, CSV])
         .output()
@@ -81,25 +82,23 @@ pub(crate) async fn read_sample(bin: &str) -> Result<super::gpu::GpuSample, Stri
     {
         Ok(o) if o.status.success() => {
             super::gpu::parse_sample(&String::from_utf8_lossy(&o.stdout))
+                .map_err(TelemetryError::Parse)
         }
-        Ok(o) => Err(format!("nvidia-smi exited with {}", o.status)),
-        Err(e) => Err(format!("cannot run nvidia-smi: {e}")),
+        Ok(o) => Err(TelemetryError::SampleExit(o.status)),
+        Err(e) => Err(TelemetryError::SampleSpawn(e)),
     }
 }
 
 /// Raw stdout of the compute-apps query (exact PIDs), or the reason it failed.
-pub(crate) async fn read_compute_apps(bin: &str) -> Result<String, String> {
+pub(crate) async fn read_compute_apps(bin: &str) -> Result<String, TelemetryError> {
     match tokio::process::Command::new(bin)
         .args([COMPUTE_APPS_QUERY, CSV])
         .output()
         .await
     {
         Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
-        Ok(o) => Err(format!(
-            "nvidia-smi (compute apps) exited with {}",
-            o.status
-        )),
-        Err(e) => Err(format!("cannot run nvidia-smi (compute apps): {e}")),
+        Ok(o) => Err(TelemetryError::AppsExit(o.status)),
+        Err(e) => Err(TelemetryError::AppsSpawn(e)),
     }
 }
 

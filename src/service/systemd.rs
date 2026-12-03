@@ -38,5 +38,6 @@ pub async fn run_and_report(
             message,
         },
     };
+    // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
     let _ = tx.send(event).await;
 }

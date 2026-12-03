@@ -17,6 +17,7 @@ pub fn spawn_key_poller(tx_keys: mpsc::Sender<Event>) {
                     }
                     Ok(_) => {}
                     Err(e) => {
+                        // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                         let _ = tx_keys
                             .send(Event::Error {
                                 source: "keys".into(),
@@ -28,6 +29,7 @@ pub fn spawn_key_poller(tx_keys: mpsc::Sender<Event>) {
                 },
                 Ok(false) => {}
                 Err(e) => {
+                    // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
                     let _ = tx_keys
                         .send(Event::Error {
                             source: "keys".into(),
