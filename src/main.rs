@@ -1,12 +1,11 @@
-use app::{App, ProcPane};
+use app::App;
 use clap::Parser;
 use crossterm::{
     ExecutableCommand,
-    event::{self, Event as CEvent, KeyCode, KeyModifiers},
+    event::{self, Event as CEvent},
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use events::Event;
-use proc_keys::ProcKey;
 use ratatui::{Terminal, backend::CrosstermBackend};
 use saltnitor::telemetry::{
     self,
@@ -14,8 +13,7 @@ use saltnitor::telemetry::{
     system::{HostInfo, host_info},
 };
 use saltnitor::{
-    app, auth, config, control_api, events, hotswap, interrogate, proc_keys, process, proxy_stream,
-    service, ui,
+    app, auth, config, control_api, events, interrogate, proxy_stream, service, tui, ui,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -57,43 +55,6 @@ fn profile_metas(cfg: &config::ConfigV1) -> HashMap<String, control_api::Profile
             )
         })
         .collect()
-}
-
-// --- Process control (REQ-PROC-003, REQ-TUI-010): exact PIDs, results come back as log lines ---
-
-/// SIGTERM the selected PID on a blocking thread; the outcome arrives as a `LogLine`.
-fn start_terminate(app: &mut App, info: &process::ProcessInfo, tx: &mpsc::Sender<Event>) {
-    let target = process::Target::select(info);
-    let (svc, grace_ms) = (app.service_name.clone(), app.term_grace_ms);
-    let tx = tx.clone();
-    app.add_log(format!(
-        ">>> PROCESS: SIGTERM {} ({}) requested",
-        info.pid, info.name
-    ));
-    tokio::task::spawn_blocking(move || {
-        let guard = process::Guard::current(process::runtime_tree(&svc));
-        let result = process::terminate_guarded(&target, &guard, Duration::from_millis(grace_ms));
-        let _ = tx.blocking_send(Event::LogLine(process::describe_terminate(
-            &target, &result, grace_ms,
-        )));
-    });
-}
-
-/// Arm the SIGKILL confirmation for the selected PID.
-fn ask_kill(app: &mut App, info: &process::ProcessInfo) {
-    app.confirm_line = Some(format!("SIGKILL {} ({})? [y/N]", info.pid, info.name));
-    app.pending_kill = Some(process::Target::select(info));
-}
-
-/// The operator pressed `y`: SIGKILL the pinned target on a blocking thread.
-fn confirm_kill(app: &mut App, target: process::Target, tx: &mpsc::Sender<Event>) {
-    let svc = app.service_name.clone();
-    let tx = tx.clone();
-    tokio::task::spawn_blocking(move || {
-        let guard = process::Guard::current(process::runtime_tree(&svc));
-        let result = process::kill_guarded(&target, &guard);
-        let _ = tx.blocking_send(Event::LogLine(process::describe_kill(&target, &result)));
-    });
 }
 
 #[tokio::main]
@@ -236,6 +197,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.last_error = Some(format!("gpu: {note}"));
     }
     let (tx, mut rx) = mpsc::channel::<Event>(100);
+    let ctx = tui::dispatch::DispatchCtx { tx: tx.clone() };
 
     // --- Headless Control API (Saltcode native-router bridge) ---
     // Sits in front of llama.cpp's native router (--models-preset). Provides the
@@ -355,323 +317,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(event) = rx.recv() => {
                 match event {
                     Event::Key(key) => {
-                        if let Some(target) = app.pending_kill.take() {
-                            // --- SIGKILL confirmation: only `y` proceeds (REQ-PROC-003/AC2) ---
-                            app.confirm_line = None;
-                            if key.code == KeyCode::Char('y') { confirm_kill(&mut app, target, &tx); }
-                            else { app.add_log(">>> PROCESS: kill cancelled".to_string()); }
-                        } else if app.show_gpu_inspector || app.show_sys_inspector {
-                            // --- PROCESS SNIPER (GPU or CPU/RAM pane); keys classified by proc_keys (D3 finding) ---
-                            let (pane, close_char) = if app.show_gpu_inspector { (ProcPane::Gpu, 'g') } else { (ProcPane::Sys, 'c') };
-                            match proc_keys::classify(&key, close_char) {
-                                ProcKey::Close => {
-                                    if app.show_gpu_inspector { app.show_gpu_inspector = false; } else { app.show_sys_inspector = false; }
-                                }
-                                ProcKey::Up => app.move_proc_cursor(pane, false),
-                                ProcKey::Down => app.move_proc_cursor(pane, true),
-                                ProcKey::Terminate => {
-                                    // the PID the operator selected, found in the current rows (not a list index)
-                                    let sel = app.selected_proc(pane).cloned();
-                                    if let Some(info) = sel { start_terminate(&mut app, &info, &tx); }
-                                }
-                                ProcKey::Kill => {
-                                    let sel = app.selected_proc(pane).cloned();
-                                    if let Some(info) = sel { ask_kill(&mut app, &info); }
-                                }
-                                ProcKey::Other => {}
-                            }
-                        } else if app.show_tuner {
-                            // --- DEEP TUNER MENU CONTROLS (Keep exact same as before) ---
-                            match key.code {
-                                KeyCode::Esc | KeyCode::Char('t') => app.show_tuner = false,
-                                KeyCode::Tab => { app.tuner_page = (app.tuner_page + 1) % 3; app.tuner_selected = 0; }
-                                KeyCode::Up if app.tuner_selected > 0 => { app.tuner_selected -= 1; }
-                                KeyCode::Down => { let max_idx = match app.tuner_page { 0 => 9, 1 => 5, 2 => 5, _ => 0 }; if app.tuner_selected < max_idx { app.tuner_selected += 1; } }
-                                KeyCode::Left | KeyCode::Right => {
-                                    let is_right = key.code == KeyCode::Right;
-                                    match app.tuner_page {
-                                        0 => match app.tuner_selected {
-                                            0 => if is_right && app.current_ngl < 99 { app.current_ngl += 1; } else if !is_right && app.current_ngl > 0 { app.current_ngl -= 1; },
-                                            1 => if is_right && app.current_ctx < 131072 { app.current_ctx += 1024; } else if !is_right && app.current_ctx > 1024 { app.current_ctx -= 1024; },
-                                            2 => if is_right && app.current_threads < app.cpu_core_count { app.current_threads += 1; } else if !is_right && app.current_threads > 1 { app.current_threads -= 1; },
-                                            3 => if is_right && app.current_batch < 8192 { app.current_batch *= 2; } else if !is_right && app.current_batch > 128 { app.current_batch /= 2; },
-                                            4 => if is_right && app.current_parallel < 16 { app.current_parallel += 1; } else if !is_right && app.current_parallel > 1 { app.current_parallel -= 1; },
-                                            5 => { app.flash_attn = !app.flash_attn; },
-                                            6 => { app.mlock = !app.mlock; },
-                                            7 => { app.no_mmap = !app.no_mmap; },
-                                            8 => if is_right && app.cache_k_idx < 8 { app.cache_k_idx += 1; } else if !is_right && app.cache_k_idx > 0 { app.cache_k_idx -= 1; },
-                                            9 => if is_right && app.cache_v_idx < 8 { app.cache_v_idx += 1; } else if !is_right && app.cache_v_idx > 0 { app.cache_v_idx -= 1; },
-                                            _ => {}
-                                        },
-                                        1 => match app.tuner_selected {
-                                            0 => if is_right { app.rope_base += 10000; } else if !is_right && app.rope_base > 10000 { app.rope_base -= 10000; },
-                                            1 => if is_right { app.rope_scale += 0.5; } else if !is_right && app.rope_scale > 1.0 { app.rope_scale -= 0.5; },
-                                            2 => if is_right && app.defrag_thold < 1.0 { app.defrag_thold += 0.1; } else if !is_right && app.defrag_thold > -1.0 { app.defrag_thold -= 0.1; },
-                                            3 => if is_right { app.draft_max += 1; } else if !is_right && app.draft_max > 1 { app.draft_max -= 1; },
-                                            4 => if is_right { app.draft_min += 1; } else if !is_right && app.draft_min > 1 { app.draft_min -= 1; },
-                                            5 => if is_right && app.draft_model_idx < app.available_models.len() { app.draft_model_idx += 1; } else if !is_right && app.draft_model_idx > 0 { app.draft_model_idx -= 1; },
-                                            _ => {}
-                                        },
-                                        2 => match app.tuner_selected {
-                                            0 => if is_right && app.threads_batch < app.cpu_core_count { app.threads_batch += 1; } else if !is_right && app.threads_batch > 1 { app.threads_batch -= 1; },
-                                            1 => if is_right && app.ubatch_size < app.current_batch { app.ubatch_size *= 2; } else if !is_right && app.ubatch_size > 32 { app.ubatch_size /= 2; },
-                                            2 => { app.cont_batching = !app.cont_batching; },
-                                            3 => { app.ctx_shift = !app.ctx_shift; },
-                                            4 => { app.metrics = !app.metrics; },
-                                            5 => { app.api_key = !app.api_key; },
-                                            _ => {}
-                                        },
-                                        _ => {}
-                                    }
-                                }
-                                KeyCode::Enter => {
-                                    // Deep Tuner -> router.ini SECTION EDITOR. Writes the tuned flags into
-                                    // the active model's [section] in router.ini (preserving its model path
-                                    // and the other sections), then restarts the router to apply them.
-                                    let section = app.active_model.clone();
-                                    if section.is_empty() || section == "None" {
-                                        app.add_log(">>> TUNER: no active model - select one in the Hot-Swap deck (Tab) before applying.".to_string());
-                                    } else if app.router_ini.is_none() {
-                                        app.add_log(">>> TUNER: refusing to apply — set `router_ini` in config.toml (REQ-SEC-013, DEC-04)".to_string());
-                                    } else {
-                                        let cache_types = ["f16", "f32", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1"];
-                                        let mut kv: Vec<(String, String)> = vec![
-                                            ("ngl".to_string(),             app.current_ngl.to_string()),
-                                            ("ctx-size".to_string(),        app.current_ctx.to_string()),
-                                            ("batch-size".to_string(),      app.current_batch.to_string()),
-                                            ("ubatch-size".to_string(),     app.ubatch_size.to_string()),
-                                            ("threads".to_string(),         app.current_threads.to_string()),
-                                            ("threads-batch".to_string(),   app.threads_batch.to_string()),
-                                            ("parallel".to_string(),        app.current_parallel.to_string()),
-                                            ("flash-attn".to_string(),      if app.flash_attn { "on".to_string() } else { "off".to_string() }),
-                                            ("cache-type-k".to_string(),    cache_types[app.cache_k_idx].to_string()),
-                                            ("cache-type-v".to_string(),    cache_types[app.cache_v_idx].to_string()),
-                                            ("cont-batching".to_string(),   app.cont_batching.to_string()),
-                                            ("rope-freq-base".to_string(),  app.rope_base.to_string()),
-                                            ("rope-freq-scale".to_string(), format!("{}", app.rope_scale)),
-                                            ("defrag-thold".to_string(),    format!("{}", app.defrag_thold)),
-                                        ];
-                                        if app.mlock   { kv.push(("mlock".to_string(),   "true".to_string())); }
-                                        if app.no_mmap { kv.push(("no-mmap".to_string(), "true".to_string())); }
-
-                                        app.add_log(format!(">>> TUNER: writing {} keys to [{}] in router.ini...", kv.len(), section));
-                                        app.show_tuner = false;
-                                        let svc_name = app.service_name.clone();
-                                        let router_ini = app.router_ini.clone().unwrap_or_default();
-                                        let tx_t = tx.clone();
-                                        tokio::spawn(service::tuner_apply::apply(std::path::PathBuf::from(router_ini), section, kv, svc_name, tx_t));
-                                    }
-                                }
-
-                                _ => {}
-                            }
-                        } else if app.console_focused {
-                            // --- NEW: DUAL-MODE BOTTOM DECK CONTROLS ---
-                            if app.bottom_tab_mode == 1 { // HOT-SWAP MODE
-                                match key.code {
-                                    KeyCode::Esc => app.console_focused = false,
-                                    KeyCode::Up => {
-                                        let i = match app.hot_swap_state.selected() {
-                                            Some(i) => if i == 0 { app.available_models.len().saturating_sub(1) } else { i - 1 },
-                                            None => 0,
-                                        };
-                                        app.hot_swap_state.select(Some(i));
-                                    }
-                                    KeyCode::Down => {
-                                        let i = match app.hot_swap_state.selected() {
-                                            Some(i) => if i >= app.available_models.len().saturating_sub(1) { 0 } else { i + 1 },
-                                            None => 0,
-                                        };
-                                        app.hot_swap_state.select(Some(i));
-                                    }
-                                    KeyCode::Enter => {
-                                        if let Some(i) = app.hot_swap_state.selected()
-                                            && let Some(chosen_model) = app.available_models.get(i).cloned() {
-                                                app.console_focused = false;
-
-                                                // 1. Calculate NGL
-                                                let mut auto_ngl = 99;
-                                                let model_upper = chosen_model.to_uppercase();
-                                                for word in model_upper.replace("-", " ").replace("_", " ").split_whitespace() {
-                                                    if word.ends_with("B")
-                                                        && let Ok(p) = word.trim_end_matches('B').parse::<f64>()
-                                                            && p > 14.0 { auto_ngl = 24; }
-                                                }
-
-                                                // 2. Lock State
-                                                app.current_ngl = auto_ngl;
-                                                app.active_model = chosen_model.clone();
-                                                app.console_input = format!(r#"{{"model": "{}", "messages": [{{"role": "user", "content": "ping"}}]}}"#, chosen_model);
-                                                app.console_cursor = app.console_input.chars().count();
-
-                                                // Native-router hot-swap: warm-load the chosen model BY NAME.
-                                                // The router (--models-preset --models-max 1) autoloads it and
-                                                // evicts the incumbent. No router.env, no systemctl, no sudo.
-                                                app.add_log(format!(">>> HOT-SWAP: Requesting [{}] from router...", chosen_model));
-                                                // The direct hop to the raw router uses the router's own key
-                                                // (`infer_bearer`), never the daemon client key, and only for a
-                                                // loopback router (INV-06, REQ-SEC-012/AC1).
-                                                let host_api = app.host.clone();
-                                                let port_api = app.port;
-                                                let warmup_model = chosen_model.clone();
-                                                let bearer = hotswap::direct_router_bearer(&app.host, app.api_key, app.infer_bearer.as_deref());
-                                                let tx_warmup = tx.clone();
-                                                tokio::spawn(async move {
-                                                    match hotswap::warm_load(&host_api, port_api, bearer, &warmup_model).await {
-                                                        Ok(()) => {
-                                                            let _ = tx_warmup.send(Event::ActiveModelSet(warmup_model.clone())).await;
-                                                            let _ = tx_warmup.send(Event::LogLine(format!(">>> HOT-SWAP: [{}] resident & warm.", warmup_model))).await;
-                                                        }
-                                                        Err(reason) => { let _ = tx_warmup.send(Event::Error { source: "hot-swap".into(), message: reason }).await; }
-                                                    }
-                                                });
-                                            }
-                                    }
-                                    _ => {}
-                                }
-                            } else { // INTERROGATOR MODE
-                                match key.code {
-                                    KeyCode::Esc => app.console_focused = false, // Exit insert mode
-                                    KeyCode::Left if app.console_cursor > 0 => { app.console_cursor -= 1; }
-                                    KeyCode::Right if app.console_cursor < app.console_input.chars().count() => { app.console_cursor += 1; }
-                                    KeyCode::Up
-                                        if !app.console_history.is_empty() && app.history_index > 0 => {
-                                            app.history_index -= 1;
-                                            app.console_input = app.console_history[app.history_index].clone();
-                                            app.console_cursor = app.console_input.chars().count();
-                                        }
-                                    KeyCode::Down
-                                        if app.history_index < app.console_history.len() => {
-                                            app.history_index += 1;
-                                            if app.history_index == app.console_history.len() {
-                                                app.console_input = String::new();
-                                            } else {
-                                                app.console_input = app.console_history[app.history_index].clone();
-                                            }
-                                            app.console_cursor = app.console_input.chars().count();
-                                        }
-                                    KeyCode::Char(c) => {
-                                        let mut chars: Vec<char> = app.console_input.chars().collect();
-                                        chars.insert(app.console_cursor, c);
-                                        app.console_input = chars.into_iter().collect();
-                                        app.console_cursor += 1;
-                                    }
-                                    KeyCode::Backspace
-                                        if app.console_cursor > 0 => {
-                                            let mut chars: Vec<char> = app.console_input.chars().collect();
-                                            chars.remove(app.console_cursor - 1);
-                                            app.console_input = chars.into_iter().collect();
-                                            app.console_cursor -= 1;
-                                        }
-                                    KeyCode::Delete => {
-                                        let mut chars: Vec<char> = app.console_input.chars().collect();
-                                        if app.console_cursor < chars.len() {
-                                            chars.remove(app.console_cursor);
-                                            app.console_input = chars.into_iter().collect();
-                                        }
-                                    }
-                                    KeyCode::Enter => {
-                                        if !app.console_input.trim().is_empty() {
-                                            if app.console_history.is_empty() || app.console_history.last() != Some(&app.console_input) {
-                                                app.console_history.push(app.console_input.clone());
-                                                if app.console_history.len() > 10 { app.console_history.remove(0); }
-                                            }
-                                            app.history_index = app.console_history.len();
-                                        }
-
-                                        app.last_api_result = "Sending payload...".to_string();
-                                        app.last_ttft = 0;
-                                        let payload = app.console_input.clone();
-                                        let tx_api = tx.clone();
-                                        // The interrogator goes through Saltnitor's own endpoint with the client key (REQ-TUI-007/AC1).
-                                        let control_port = app.control_port;
-                                        let bearer = app.client_bearer.clone();
-                                        tokio::spawn(interrogate::strike(control_port, bearer, payload, tx_api));
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        } else if app.show_help {
-                            match key.code {
-                                KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => app.show_help = false,
-                                _ => {}
-                            }
-                        } else if app.is_searching {
-                            match key.code {
-                                KeyCode::Esc | KeyCode::Enter => app.is_searching = false,
-                                KeyCode::Backspace => { app.search_query.pop(); }
-                                KeyCode::Char(c) => { app.search_query.push(c); }
-                                _ => {}
-                            }
-                        } else {
-                            // --- MAIN DASHBOARD CONTROLS ---
-                            match key.code {
-                                KeyCode::Char('q') => app.should_quit = true,
-                                KeyCode::Char('t') => app.show_tuner = true,
-                                KeyCode::Char('i') => app.console_focused = true,
-                                KeyCode::Tab => app.bottom_tab_mode = (app.bottom_tab_mode + 1) % 2,
-                                KeyCode::Char('g') => { app.show_gpu_inspector = !app.show_gpu_inspector; app.show_sys_inspector = false; },
-                                KeyCode::Char('c') => { app.show_sys_inspector = !app.show_sys_inspector; app.show_gpu_inspector = false; },
-                                KeyCode::Char('/') => { app.is_searching = true; app.search_query.clear(); },
-                                KeyCode::Char('h') => app.show_help = true,
-                                KeyCode::PageUp => app.scroll_logs_up(),
-                                KeyCode::PageDown => app.scroll_logs_down(),
-                                KeyCode::Esc => { app.show_gpu_inspector = false; app.show_sys_inspector = false; },
-
-                                KeyCode::Char('S') => {
-                                    let svc = app.service_name.clone();
-                                    app.add_log(format!(">>> SYSTEMCTL: Starting {}...", svc));
-                                    let tx_s = tx.clone();
-                                    tokio::spawn(async move { service::systemd::run_and_report("sudo", "start", &svc, &tx_s, &format!(">>> SYSTEMCTL: {svc} started.")).await; });
-                                }
-                                KeyCode::Char('X') => {
-                                    let svc = app.service_name.clone();
-                                    app.add_log(format!(">>> SYSTEMCTL: Stopping {}...", svc));
-                                    let tx_s = tx.clone();
-                                    tokio::spawn(async move { service::systemd::run_and_report("sudo", "stop", &svc, &tx_s, &format!(">>> SYSTEMCTL: {svc} stopped.")).await; });
-                                }
-                                KeyCode::Char('R') => {
-                                    let svc = app.service_name.clone();
-                                    app.add_log(format!(">>> SYSTEMCTL: Restarting {}...", svc));
-                                    let tx_s = tx.clone();
-                                    tokio::spawn(async move { service::systemd::run_and_report("sudo", "restart", &svc, &tx_s, &format!(">>> SYSTEMCTL: {svc} restarted.")).await; });
-                                }
-                                KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                                    // Kill-switch must STOP the unit. With Restart=always a bare SIGKILL is
-                                    // respawned in ~2s and VRAM never frees; stopping the unit wins and stays down.
-                                    let svc = app.service_name.clone();
-                                    app.add_log(">>> TACTICAL KILL-SWITCH: stopping unit (frees VRAM, stays down)...".to_string());
-                                    let tx_k = tx.clone();
-                                    tokio::spawn(async move {
-                                        service::systemd::run_and_report("sudo", "stop", &svc, &tx_k, ">>> KILL-SWITCH: unit stopped, VRAM freed. (Shift+S to restart.)").await;
-                                    });
-                                }
-                                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                                    // Crash dump -> an ABSOLUTE path under $HOME, and report where it went (or
-                                    // if it failed) instead of writing to an unknown CWD and swallowing errors.
-                                    let timestamp = jiff::ZonedDateTime::now().strftime("%Y%m%d_%H%M%S").to_string();
-                                    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-                                    let path = format!("{}/saltnitor_crash_{}.txt", home, timestamp);
-                                    let content = app.crash_dump_text(&timestamp);
-                                    app.add_log(format!(">>> CRASH DUMP -> {}", path));
-                                    let tx_d = tx.clone();
-                                    tokio::spawn(async move {
-                                        use tokio::io::AsyncWriteExt;
-                                        match tokio::fs::File::create(&path).await {
-                                            Ok(mut file) => {
-                                                if file.write_all(content.as_bytes()).await.is_ok() {
-                                                    let _ = tx_d.send(Event::LogLine(format!(">>> CRASH DUMP: saved to {}", path))).await;
-                                                } else {
-                                                    let _ = tx_d.send(Event::LogLine(format!(">>> CRASH DUMP ERROR: write failed -> {}", path))).await;
-                                                }
-                                            }
-                                            Err(e) => { let _ = tx_d.send(Event::LogLine(format!(">>> CRASH DUMP ERROR: cannot create {} ({})", path, e))).await; }
-                                        }
-                                    });
-                                }
-
-                                _ => {}
-                            }
+                        if let Some(a) = tui::keys::route_key(&mut app, &key) {
+                            tui::dispatch::dispatch(a, &mut app, &ctx);
                         }
                     }
                     // --- Live Streaming Event Handlers ---

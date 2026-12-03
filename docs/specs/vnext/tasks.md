@@ -384,7 +384,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Files:** `src/process/**`
   - **Done when:** the TUI calls the process module only through its API; tests green.
 
-- [ ] **T2.7 — TUI decomposition**
+- [x] **T2.7 — TUI decomposition**
   - **Reqs:** REQ-ARCH-003, REQ-ARCH-004, REQ-ARCH-007
   - **Depends:** T2.6
   - **Files:** `src/tui/{mod,action,dispatch,state}.rs`, `src/tui/modes/<mode>/*`, `src/tui/widgets/*` (r2.6, CR-11)

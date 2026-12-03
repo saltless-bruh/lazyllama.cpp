@@ -1,4 +1,7 @@
 //! Terminal UI: state, panels, keys and dispatch (extracted in T2.7).
+pub mod action;
+pub mod dispatch;
+pub mod keys;
 pub mod modes;
 pub mod state;
 pub mod widgets;
