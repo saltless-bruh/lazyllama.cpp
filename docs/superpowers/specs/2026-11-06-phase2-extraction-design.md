@@ -2,7 +2,7 @@
 
 - **Date:** 2026-11-06 · **Spec:** `saltnitor-vnext` r2.5 · **Phase:** P2 (tasks T2.0–T2.10, gate G2)
 - **Entry state:** G1 PASSED (signed 2026-10-09), `v0.2.0` tagged, `master` = `vnext` = `84c7fbc`
-- **Status:** drafted from the brainstorm of 2026-11-06; awaiting operator review
+- **Status:** APPROVED by the operator (laz, 2026-12-03), including CR-11 (§8)
 
 This document says *how* Phase 2 is carried out. *What* Phase 2 must achieve is fixed by the Phase 2
 block of `docs/specs/vnext/tasks.md` and the requirements it cites. Where the two disagree the spec

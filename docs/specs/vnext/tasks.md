@@ -386,7 +386,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 - [ ] **T2.7 — TUI decomposition**
   - **Reqs:** REQ-ARCH-003, REQ-ARCH-004, REQ-ARCH-007
   - **Depends:** T2.6
-  - **Files:** `src/tui/{app,events,state}.rs`, `src/tui/screens/*`, `src/tui/widgets/*`
+  - **Files:** `src/tui/{mod,action,dispatch,state}.rs`, `src/tui/modes/<mode>/*`, `src/tui/widgets/*` (r2.6, CR-11)
   - **Do:** one input handler per mode (inspectors, tuner, console, hot-swap, help, search, dashboard) returning actions; renderers split into screens and widgets.
   - **Done when:** snapshots are unchanged and green.
 

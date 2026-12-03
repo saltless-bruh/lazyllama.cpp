@@ -39,3 +39,4 @@ One line per completed task (Appendix A format): `date · task · sha · DONE|BL
 2026-10-09 · G1 · 7556abc · BLOCKED · evidence drafted; pending operator: CR-9, CR-10, R1 go, D1–D3, verdict
 2026-10-09 · G1 · 124cc97 · BLOCKED · CR-9/CR-10 approved+applied (operator delegation); acceptance 15/15, rows 2/3 PASS, CI blocking job green; router_ini set in live config; pending operator: row-6 list approval, R1 go, D1–D3, verifier, verdict
 2026-10-09 · G1 · 23b9193 · PASSED · operator verdict signed (laz); Phase 1 complete — v0.2.0; next: vnext→master PR review, then P2
+2026-12-03 · P2 · — · DESIGN · Phase 2 design approved (operator); CR-11 approved → spec r2.6 (T2.7 Files: one folder per TUI mode); next: T2.0 by an independent session
