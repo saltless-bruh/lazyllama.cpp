@@ -41,3 +41,4 @@ One line per completed task (Appendix A format): `date · task · sha · DONE|BL
 2026-10-09 · G1 · 23b9193 · PASSED · operator verdict signed (laz); Phase 1 complete — v0.2.0; next: vnext→master PR review, then P2
 2026-12-03 · P2 · — · DESIGN · Phase 2 design approved (operator); CR-11 approved → spec r2.6 (T2.7 Files: one folder per TUI mode); next: T2.0 by an independent session
 2026-12-03 · P2 · T2.0 · 3679a31 · DONE · G2 checks merged (PR #5), operator approved; red as expected: row 2 (main.rs 1151, deny unset, ui::draw 951, App::new 104), row 4a (sh -c main.rs:104, :595); rows 3/3a/5 PASS (203 tests, 13 snapshots vs v0.2.0); ci.yml runs g2_ informational until T2.8
+2026-12-03 · P2 · — · 14a5c3b · SPEC · CR-12 approved → r2.7 (T2.5 replaces the preflight sh -c; cites REQ-ARCH-006/AC2); deps: cargo update (7 RUSTSEC) + chrono→jiff (RUSTSEC-2026-0543), cargo deny clean

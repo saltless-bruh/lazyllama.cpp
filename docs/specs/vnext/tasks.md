@@ -372,10 +372,11 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Done when:** `grep -rn "std::process::Command" src/telemetry` finds nothing on async paths; tests green.
 
 - [ ] **T2.5 — Extract service control and journal streaming**
-  - **Reqs:** REQ-ARCH-003, REQ-ARCH-007
+  - **Reqs:** REQ-ARCH-003, REQ-ARCH-006/AC2, REQ-ARCH-007
   - **Depends:** T2.4
-  - **Files:** `src/service/{mod,systemd,journal}.rs`
-  - **Done when:** `main.rs` holds no `systemctl`/`journalctl` invocations; tests green.
+  - **Files:** `src/service/{mod,systemd,journal,preflight}.rs`
+  - **Do:** move the dependency preflight to `service/preflight.rs` and replace its `sh -c "command -v …"` with a `PATH` lookup in Rust (an executable regular file in some entry; same missing-dependency message) (r2.7, CR-12).
+  - **Done when:** `main.rs` holds no `systemctl`/`journalctl` invocations; no `sh -c` with a formatted command remains in `src/` (G2 row 4a); tests green.
 
 - [ ] **T2.6 — Extract process control**
   - **Reqs:** REQ-ARCH-003, REQ-ARCH-007
