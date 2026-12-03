@@ -1,0 +1,181 @@
+//! Route table, auth/request-id layers and the listener (extracted from `control_api` in T2.3).
+//! Spawn from the start-up code: `tokio::spawn(proxy::serve(api, addr));`
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    extract::{Extension, State},
+    http::StatusCode,
+    response::IntoResponse,
+    response::sse::{Event as SseEvent, KeepAlive, Sse},
+    routing::{MethodRouter, get, post},
+};
+use tokio::sync::mpsc;
+use tokio_stream::{StreamExt, wrappers::ReceiverStream};
+
+use super::ControlApi;
+use super::ensure::{EnsureOutcome, EnsureRequest, EnsureResponse, ProgressSink, Stage};
+use super::envelope::{EnvelopeJson, EnvelopeQuery, oracle_rejected};
+use super::health::{h_health, h_status};
+use super::openai::{h_chat, h_models, h_not_supported};
+use super::streaming::{self, RequestId};
+use crate::error::{ApiError, ErrorCode};
+use crate::events::Event;
+
+async fn h_ensure(
+    State(api): State<Arc<ControlApi>>,
+    Extension(rid): Extension<RequestId>,
+    EnvelopeJson(req): EnvelopeJson<EnsureRequest>,
+) -> axum::response::Response {
+    let rid = rid.0;
+    let profile = req.profile.clone();
+    match api.ensure(req, &ProgressSink::None).await {
+        EnsureOutcome::Loaded {
+            model,
+            endpoint,
+            load_ms,
+            vram_estimate_gb,
+        } => (
+            StatusCode::OK,
+            Json(EnsureResponse {
+                status: "loaded".into(),
+                model,
+                endpoint,
+                load_ms: Some(load_ms),
+                vram_estimate_gb,
+                detail: None,
+            }),
+        )
+            .into_response(),
+        EnsureOutcome::AlreadyResident { model, endpoint } => (
+            StatusCode::OK,
+            Json(EnsureResponse {
+                status: "already_resident".into(),
+                model,
+                endpoint,
+                load_ms: None,
+                vram_estimate_gb: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+        EnsureOutcome::Oom(i) => oracle_rejected(
+            format!(
+                "need ~{:.1}GB VRAM (have {:.1}) / ~{:.1}GB RAM (have {:.1})",
+                i.need_vram_gb, i.total_vram_gb, i.need_ram_gb, i.total_ram_gb
+            ),
+            &i,
+        )
+        .request_id(&rid)
+        .into_response(),
+        EnsureOutcome::Bad(e) => ApiError::new(
+            ErrorCode::ModelNotFound,
+            format!("unknown model '{profile}': {e}"),
+        )
+        .request_id(&rid)
+        .into_response(),
+        EnsureOutcome::Err(e) => {
+            ApiError::new(ErrorCode::RuntimeStartFailed, format!("load failed: {e}"))
+                .request_id(&rid)
+                .into_response()
+        }
+    }
+}
+
+async fn h_ensure_stream(
+    State(api): State<Arc<ControlApi>>,
+    EnvelopeQuery(req): EnvelopeQuery<EnsureRequest>,
+) -> axum::response::Response {
+    let (ptx, prx) = mpsc::channel::<Stage>(16);
+    let a = api.clone();
+    tokio::spawn(async move {
+        let outcome = a.ensure(req, &ProgressSink::Chan(ptx.clone())).await;
+        let _ = ptx.send(Stage::from_outcome(outcome)).await; // terminal frame
+    });
+    let stream = ReceiverStream::new(prx).map(|s| SseEvent::default().json_data(&s));
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+/// Every path `router()` can serve. Must equal the policy's path set (REQ-SEC-001/AC3).
+pub const HANDLER_PATHS: &[&str] = &[
+    "/healthz",
+    "/v1/models",
+    "/v1/status",
+    "/v1/chat/completions",
+    "/v1/ensure",
+    "/v1/ensure/stream",
+];
+
+fn handler_for(path: &str) -> Option<MethodRouter<Arc<ControlApi>>> {
+    Some(match path {
+        "/healthz" => get(h_health),
+        "/v1/models" => get(h_models),
+        "/v1/status" => get(h_status),
+        "/v1/chat/completions" => post(h_chat),
+        "/v1/ensure" => post(h_ensure),
+        "/v1/ensure/stream" => get(h_ensure_stream),
+        _ => return None,
+    })
+}
+
+/// The router: one route per policy row, the auth layer over everything, default-deny fallback.
+pub fn router(api: Arc<ControlApi>, auth: Arc<crate::auth::AuthState>) -> Result<Router, String> {
+    let mut r = Router::new();
+    for p in crate::auth::POLICY {
+        let h =
+            handler_for(p.path).ok_or_else(|| format!("policy entry {} has no handler", p.path))?;
+        r = r.route(p.path, h);
+    }
+    Ok(r.fallback(h_not_supported)
+        .layer(axum::middleware::from_fn_with_state(
+            auth,
+            crate::auth::middleware,
+        ))
+        // Outermost (added last): the id exists before auth runs, so every envelope carries it.
+        .layer(axum::middleware::from_fn(streaming::request_id_middleware))
+        .with_state(api))
+}
+
+/// Spawn from main.rs: `tokio::spawn(control_api::serve(api, addr));`
+pub async fn serve(api: Arc<ControlApi>, addr: std::net::SocketAddr) {
+    let log_tx = api.tx.clone();
+    let api_tx = api.tx.clone();
+    let auth = crate::auth::AuthState::new(
+        api.control_token.clone(),
+        api.allow_query_token,
+        move |line| {
+            let _ = log_tx.try_send(Event::LogLine(line));
+        },
+    );
+    let app = match router(api, auth) {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = api_tx
+                .send(Event::Error {
+                    source: "control_api".into(),
+                    message: format!("cannot build router: {e}"),
+                })
+                .await;
+            return;
+        }
+    };
+    match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => {
+            let _ = axum::serve(
+                l,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await;
+        }
+        Err(e) => {
+            let _ = api_tx
+                .send(Event::Error {
+                    source: "control_api".into(),
+                    message: format!("bind {addr} failed: {e}"),
+                })
+                .await;
+        }
+    }
+}

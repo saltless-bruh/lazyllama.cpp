@@ -33,7 +33,7 @@ pub enum Event {
     },
     ApiStreamChunk(String),
     ApiStreamEnd {
-        metrics: crate::interrogate::Metrics,
+        metrics: crate::model::interrogate::Metrics,
         status: String,
     },
 

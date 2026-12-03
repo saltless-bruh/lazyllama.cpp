@@ -1,1 +1,109 @@
 //! HTTP proxy and control API handlers (extracted in T2.3).
+//!
+//! Saltnitor's headless control API sits in FRONT of llama.cpp's native router
+//! (`llama-server --models-preset presets.ini --models-max 1`). The router already does the
+//! hot-swap; this layer adds the VRAM/RAM oracle, a deterministic "ensure resident", a
+//! load-progress SSE stream and the guarded OpenAI-compatible chat proxy.
+//!
+//! Layout: `routes` (route table, `serve`), `ensure` (ensure/status core), `openai` (chat,
+//! models), `health`, `envelope` (error-envelope extractors), `auth`, `streaming`.
+
+use std::collections::HashMap;
+
+use serde::Deserialize;
+use tokio::sync::{Mutex, mpsc};
+
+use crate::events::Event;
+
+pub mod auth;
+mod ensure;
+mod envelope;
+mod health;
+mod openai;
+mod routes;
+pub mod streaming;
+#[cfg(test)]
+mod tests;
+
+pub use ensure::{EnsureOutcome, EnsureRequest, EnsureResponse, ProgressSink, Stage, StatusOut};
+pub use routes::{HANDLER_PATHS, router, serve};
+use streaming::ProxyLimits;
+
+// ───────────────────────── profile metadata (oracle only) ─────────────────────────
+// The router flags live in presets.ini. Here we only need what the ORACLE needs:
+// the model file name (to match the router's loaded list) and footprint hints.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ProfileMeta {
+    pub model: String, // gguf filename — must match presets.ini
+    #[serde(default)]
+    pub offload: bool, // true if the preset uses -ot exps=CPU
+    #[serde(default)]
+    pub est_vram_gb: Option<f64>,
+    #[serde(default)]
+    pub est_ram_gb: Option<f64>,
+}
+
+pub struct ControlApi {
+    profiles: HashMap<String, ProfileMeta>,
+    router_base: String,             // e.g. http://127.0.0.1:8080
+    infer_bearer: Option<String>,    // bearer the router expects, if any
+    control_token: Option<String>,   // bearer required on THIS API (None = open on localhost)
+    allow_query_token: bool,         // `?token=` compat on GET /v1/ensure/stream (REQ-SEC-005/AC3)
+    pub(crate) reserve_vram_gb: f64, // GPU headroom kept free (compute buffers)
+    pub(crate) reserve_ram_gb: f64,
+    tx: mpsc::Sender<Event>,
+    http: reqwest::Client,
+    limits: ProxyLimits,
+    ensure_lock: Mutex<()>, // serialize ensures (don't fire two loads at once)
+}
+
+impl ControlApi {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "ControlApi::new is replaced by the daemon config struct in T2.x"
+    )]
+    pub fn new(
+        profiles: HashMap<String, ProfileMeta>,
+        router_base: String,
+        infer_bearer: Option<String>,
+        control_token: Option<String>,
+        reserve_vram_gb: f64,
+        reserve_ram_gb: f64,
+        tx: mpsc::Sender<Event>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            profiles,
+            router_base,
+            infer_bearer,
+            control_token,
+            allow_query_token: false,
+            reserve_vram_gb,
+            reserve_ram_gb,
+            tx,
+            http: streaming::upstream_client(&ProxyLimits::default())?,
+            limits: ProxyLimits::default(),
+            ensure_lock: Mutex::new(()),
+        })
+    }
+
+    /// Proxy timeouts and body limit (REQ-PRX-010, REQ-PRX-017); rebuilds the upstream client.
+    pub fn limits(mut self, l: ProxyLimits) -> Result<Self, String> {
+        self.http = streaming::upstream_client(&l)?;
+        self.limits = l;
+        Ok(self)
+    }
+
+    /// Opt in to `?token=` on `GET /v1/ensure/stream` only (default off).
+    pub fn allow_query_token(mut self, allow: bool) -> Self {
+        self.allow_query_token = allow;
+        self
+    }
+
+    fn infer_endpoint(&self) -> String {
+        format!("{}/v1", self.router_base)
+    }
+
+    async fn log(&self, line: impl Into<String>) {
+        let _ = self.tx.send(Event::LogLine(line.into())).await;
+    }
+}

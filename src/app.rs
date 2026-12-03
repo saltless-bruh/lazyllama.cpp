@@ -110,7 +110,7 @@ pub struct App {
     /// The raw router's own `--api-key` (`infer_bearer`), used only for the direct hot-swap call.
     pub infer_bearer: Option<String>,
     /// Scrubs secrets from every log line and crash dump (REQ-SEC-006/AC1).
-    pub redactor: crate::auth::Redactor,
+    pub redactor: crate::proxy::auth::Redactor,
 
     // Help Menu State
     pub show_help: bool,
@@ -124,7 +124,7 @@ pub struct App {
     pub last_api_result: String,
     pub last_ttft: u128,
     /// Interrogator result: measured, estimated or `n/a` (REQ-TUI-006/007).
-    pub last_metrics: crate::interrogate::Metrics,
+    pub last_metrics: crate::model::interrogate::Metrics,
     /// Port of Saltnitor's own endpoint; the interrogator goes through it (REQ-TUI-007/AC1).
     pub control_port: u16,
 
@@ -166,7 +166,9 @@ impl App {
 
         let mut console_history = Vec::new();
         if let Ok(content) =
-            std::fs::read_to_string(crate::interrogate::history_path(&|k| std::env::var(k).ok()))
+            std::fs::read_to_string(crate::model::interrogate::history_path(&|k| {
+                std::env::var(k).ok()
+            }))
         {
             for line in content.lines() {
                 if !line.trim().is_empty() {
@@ -227,7 +229,7 @@ impl App {
             router_ini: None,
             client_bearer: None,
             infer_bearer: None,
-            redactor: crate::auth::Redactor::default(),
+            redactor: crate::proxy::auth::Redactor::default(),
             draft_model_idx: 0,
             console_focused: false,
             console_input:
@@ -238,7 +240,7 @@ impl App {
             history_index,
             last_api_result: "Ready. Press 'i' to focus console, Enter to fire.".to_string(),
             last_ttft: 0,
-            last_metrics: crate::interrogate::Metrics::default(),
+            last_metrics: crate::model::interrogate::Metrics::default(),
             control_port: 8765,
 
             // --- Bottom Deck State ---

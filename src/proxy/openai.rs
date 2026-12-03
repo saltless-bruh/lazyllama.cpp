@@ -1,0 +1,123 @@
+//! OpenAI-compatible handlers: model list, the ensure-then-forward chat proxy and the
+//! default-deny fallback (extracted from `control_api` in T2.3).
+use std::sync::Arc;
+
+use axum::{
+    Json,
+    body::Body,
+    extract::{Extension, State},
+    http::HeaderMap,
+    response::{IntoResponse, Response},
+};
+
+use super::ControlApi;
+use super::ensure::{EnsureOutcome, EnsureRequest, ProgressSink};
+use super::envelope::oracle_rejected;
+use super::streaming::{self, RequestId, content_length, read_body_limited, validate_chat_body};
+use crate::error::{ApiError, ErrorCode};
+use crate::events::Event;
+
+pub(super) async fn h_models(State(api): State<Arc<ControlApi>>) -> Json<serde_json::Value> {
+    // OpenAI-compatible model list, so any agent (Pi, OpenCode, ...) pointed at THIS
+    // control API as its baseUrl can enumerate models. The ids are the router section
+    // / profile names. Richer status (resident set, router url) lives at /v1/status.
+    let data: Vec<serde_json::Value> = api
+        .profiles
+        .keys()
+        .map(|id| serde_json::json!({ "id": id, "object": "model", "owned_by": "saltnitor" }))
+        .collect();
+    Json(serde_json::json!({ "object": "list", "data": data }))
+}
+
+/// OpenAI-compatible POST /v1/chat/completions PROXY with an ensure-then-forward step.
+/// Point an IDE/agent (Pi, OpenCode, Cline, ...) at THIS control API as its baseUrl,
+/// and every request first makes the requested model resident (idempotent, oracle-
+/// gated, evicting the incumbent) and is THEN forwarded to the router, with the reply
+/// streamed straight back. This is the path where the agent literally "calls Saltnitor
+/// to switch models" — one swap-orchestrating endpoint that works for any agent that
+/// speaks the OpenAI chat API. (Agents that don't want the oracle can still point at
+/// the router :8080 directly; the router's --models-max 1 auto-swaps on the model id.)
+pub(super) async fn h_chat(
+    State(api): State<Arc<ControlApi>>,
+    Extension(rid): Extension<RequestId>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let rid = rid.0;
+    let body =
+        match read_body_limited(body, content_length(&headers), api.limits.max_body_bytes).await {
+            Ok(b) => b,
+            Err(e) => return e.request_id(&rid).into_response(),
+        };
+    // Only the model id is read from the body; the original bytes are what gets forwarded.
+    let model = match validate_chat_body(&body) {
+        Ok(v) => v.model,
+        Err(e) => return e.request_id(&rid).into_response(),
+    };
+
+    // make it resident before forwarding. Idempotent: AlreadyResident is the fast path.
+    match api
+        .ensure(
+            EnsureRequest {
+                profile: model.clone(),
+                ..Default::default()
+            },
+            &ProgressSink::None,
+        )
+        .await
+    {
+        EnsureOutcome::Bad(e) => {
+            return ApiError::new(
+                ErrorCode::ModelNotFound,
+                format!("unknown model '{model}': {e}"),
+            )
+            .request_id(&rid)
+            .into_response();
+        }
+        EnsureOutcome::Oom(i) => {
+            return oracle_rejected(
+                format!(
+                    "'{model}' needs ~{:.1}GB VRAM (have {:.1}) / ~{:.1}GB RAM (have {:.1}); refusing to load (would OOM)",
+                    i.need_vram_gb, i.total_vram_gb, i.need_ram_gb, i.total_ram_gb
+                ),
+                &i,
+            )
+            .request_id(&rid)
+            .into_response();
+        }
+        EnsureOutcome::Err(e) => {
+            return ApiError::new(ErrorCode::RuntimeStartFailed, format!("load failed: {e}"))
+                .request_id(&rid)
+                .into_response();
+        }
+        EnsureOutcome::Loaded { .. } | EnsureOutcome::AlreadyResident { .. } => {}
+    }
+
+    let url = format!("{}/v1/chat/completions", api.router_base);
+    let tx = api.tx.clone();
+    streaming::forward(
+        &api.http,
+        &url,
+        api.infer_bearer.as_deref(),
+        &headers,
+        body,
+        &rid,
+        &api.limits,
+        move |l| {
+            let _ = tx.try_send(Event::LogLine(l));
+        },
+    )
+    .await
+}
+
+/// Any path no route claims: `/v1/*` endpoints we do not implement, and everything else (REQ-PRX-020).
+pub(super) async fn h_not_supported(
+    Extension(rid): Extension<RequestId>,
+    uri: axum::http::Uri,
+) -> ApiError {
+    ApiError::new(
+        ErrorCode::EndpointNotSupported,
+        format!("{} is not supported", uri.path()),
+    )
+    .request_id(rid.0)
+}

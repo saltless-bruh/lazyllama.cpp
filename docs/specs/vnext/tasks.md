@@ -358,7 +358,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Files:** `src/config/{mod,schema,loader,validation}.rs`, `src/main.rs`
   - **Done when:** `main.rs` holds no config types; tests are unchanged and green.
 
-- [ ] **T2.3 — Extract proxy/API and oracle**
+- [x] **T2.3 — Extract proxy/API and oracle**
   - **Reqs:** REQ-ARCH-003, REQ-ARCH-007
   - **Depends:** T2.2
   - **Files:** `src/proxy/{mod,routes,auth,streaming,openai,health}.rs`, `src/model/oracle.rs`

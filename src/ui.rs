@@ -631,7 +631,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             input_line.push(Span::raw(after));
         }
 
-        let (ttft, pp, tg) = crate::interrogate::render(&app.last_metrics);
+        let (ttft, pp, tg) = crate::model::interrogate::render(&app.last_metrics);
         let console_text = vec![
             Line::from(input_line),
             Line::from(vec![
