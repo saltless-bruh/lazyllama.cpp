@@ -83,16 +83,16 @@ It is one process. Everything flows through a single `tokio::mpsc::Sender<Event>
  key poller (tui/input) ─┐                                  ┌─▶ tui::draw(&App)  (modes/*/panel.rs)
  hw poller (telemetry/) ─┤                                  │
  journal follower ───────┼─▶ mpsc<Event> ─▶ tui/events.rs ─▶ App (tui/state)
- models poller · port audit ┤                                  │
+ models poller · audit ──┤                                  │
  proxy (axum :8765) ─────┘      key ─▶ tui/keys.rs ─▶ modes/*/keys.rs ─▶ Action ─▶ tui/dispatch.rs
         │                                                          └─▶ model/ · service/ · process/
         └ /v1/ensure → oracle → warm load → router :8080 (--models-max 1)
 ```
 
 - `src/main.rs` parses flags (`cli.rs`) and calls `startup::run`, which loads config, runs preflight, spawns the producers and hands off to `tui::run`. Layout: `config/ proxy/ model/ telemetry/ service/ process/ tui/{state,modes/<screen>/{keys,panel},action,dispatch}`; `tools/fake-llama-server/`, `tests/acceptance/` + `tests/fixtures/` (protected), `scripts/`, `docs/specs/vnext/`.
-- Only `src/tui/dispatch.rs` may cause side effects from the TUI (`tui-boundary`). Files over 400 lines before `#[cfg(test)]`, banned names such as `utils`/`helpers`, and functions over 100 lines fail CI. Old top-level files (`app`, `auth`, `control_api`, `gpu`, `hotswap`, `interrogate`, `proc_keys`, `proxy_stream`, `systemctl`, `config_v1`, `ui`) are one-line `pub use` shims; write new code at the new path.
+- Only `src/tui/dispatch.rs` may cause side effects from the TUI (`tui-boundary`). Files over 400 lines before `#[cfg(test)]`, banned names such as `utils`/`helpers`, and functions over 100 lines fail CI. Old top-level files (`app`, `auth`, `control_api`, `gpu`, `hotswap`, `interrogate`, `proc_keys`, `proxy_stream`, `systemctl`, `config_v1`, `ui`) are `pub use` shims (`ui`, `config_v1`, `interrogate` still hold tests pinned to their path); write new code at the new path. All file persistence lives in `src/storage/`.
 - `src/proxy/` is the oracle and proxy. Its model ids are `router.ini` **section names**, matched to `[profiles.<id>]` in `~/.config/saltnitor/config.toml`. The oracle is a filename heuristic (`parse_params_b`/`parse_bpw`) unless `est_vram_gb` is set. `ensure_lock` serializes loads.
-- Config: `~/.config/saltnitor/config.toml` (under `sudo`, `/home/$SUDO_USER/...` is used). CLI flags override it. Parse errors silently fall back to defaults (BD-01).
+- Config: `~/.config/saltnitor/config.toml` (under `sudo`, `/home/$SUDO_USER/...` is used). CLI flags override it. Invalid config exits 2 with a `file:line:col` diagnostic (BD-01 fixed in P1).
 
 ---
 
