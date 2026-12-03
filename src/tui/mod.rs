@@ -1,8 +1,11 @@
 //! Terminal UI: state, panels, keys and dispatch (extracted in T2.7).
 pub mod action;
 pub mod dispatch;
+pub mod events;
+pub mod input;
 pub mod keys;
 pub mod modes;
+pub mod run;
 pub mod state;
 pub mod widgets;
 
@@ -14,6 +17,8 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 use state::App;
+
+pub use run::run;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     // --- NEW: Minimum height lowered to 16 since we don't stack popups ---

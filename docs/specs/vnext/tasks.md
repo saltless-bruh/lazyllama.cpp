@@ -391,7 +391,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** one input handler per mode (inspectors, tuner, console, hot-swap, help, search, dashboard) returning actions; renderers split into screens and widgets.
   - **Done when:** snapshots are unchanged and green.
 
-- [ ] **T2.8 — Thin `main.rs` and function-size limit**
+- [x] **T2.8 — Thin `main.rs` and function-size limit**
   - **Reqs:** REQ-ARCH-001, REQ-ARCH-004
   - **Depends:** T2.7
   - **Files:** `src/main.rs`, `clippy.toml`, `Cargo.toml` `[lints]`

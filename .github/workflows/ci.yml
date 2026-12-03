@@ -73,11 +73,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.95.0
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --test acceptance --locked -- --skip g2_
-      # G2 structural checks (T2.0) are red until T2.8 by design; informational until G2 sign-off,
-      # when this step loses continue-on-error and the --skip above goes (same pattern as CR-9 at G1).
-      - run: cargo test --test acceptance --locked g2_
-        continue-on-error: true
+      - run: cargo test --test acceptance --locked
 
   invariants:
     runs-on: ubuntu-latest

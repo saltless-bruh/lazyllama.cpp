@@ -34,6 +34,12 @@ pub fn render_gpu(f: &mut Frame, area: Rect, app: &mut App) {
     f.render_widget(left_block, chunks[0]);
     f.render_widget(right_block, chunks[1]);
 
+    render_gpu_stats(f, left_inner, app);
+    render_gpu_processes(f, right_inner, app);
+}
+
+/// Left half of the GPU inspector: stat lines and the two gauges.
+fn render_gpu_stats(f: &mut Frame, left_inner: Rect, app: &App) {
     let l_chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(2), Constraint::Length(3)])
@@ -98,10 +104,17 @@ pub fn render_gpu(f: &mut Frame, area: Rect, app: &mut App) {
     ];
     f.render_widget(Paragraph::new(stats_text), l_chunks[0]);
 
+    render_gpu_gauges(f, l_chunks[1], app);
+}
+
+/// Compute and VRAM gauges.
+fn render_gpu_gauges(f: &mut Frame, area: Rect, app: &App) {
+    let measured = app.gpu_measured;
+    let na = || "n/a".to_string();
     let gauge_chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Length(1)])
-        .split(l_chunks[1]);
+        .split(area);
 
     let gpu_u_val = if measured {
         app.gpu_util.trim().parse::<f64>().unwrap_or(0.0) / 100.0
@@ -146,7 +159,10 @@ pub fn render_gpu(f: &mut Frame, area: Rect, app: &mut App) {
             na()
         });
     f.render_widget(v_gauge, v_row[1]);
+}
 
+/// Right half of the GPU inspector: the VRAM process list.
+fn render_gpu_processes(f: &mut Frame, right_inner: Rect, app: &mut App) {
     // --- GPU List Rendering ---
     let mut items = Vec::new();
     if app.gpu_processes.is_empty() {
@@ -202,6 +218,13 @@ pub fn render_cpu(f: &mut Frame, area: Rect, app: &mut App) {
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(2), Constraint::Min(0)])
         .split(left_inner);
+    render_memory_lines(f, l_chunks[0], app);
+    render_core_bars(f, l_chunks[1], app);
+    render_ram_processes(f, right_inner, app);
+}
+
+/// RAM and swap gauges (left half of the CPU inspector).
+fn render_memory_lines(f: &mut Frame, area: Rect, app: &App) {
     let swap_color = if app.swap_used > 1.0 {
         Color::Red
     } else {
@@ -213,7 +236,7 @@ pub fn render_cpu(f: &mut Frame, area: Rect, app: &mut App) {
     let stat_lines = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Length(1)])
-        .split(l_chunks[0]);
+        .split(area);
 
     // Line 1: Uptime & RAM Gauge
     let l1_split = Layout::default()
@@ -292,7 +315,10 @@ pub fn render_cpu(f: &mut Frame, area: Rect, app: &mut App) {
         .ratio(swp_ratio)
         .label(format!("{:.0}%", swp_ratio * 100.0));
     f.render_widget(swp_gauge, l2_split[2]);
+}
 
+/// Per-core load bar chart.
+fn render_core_bars(f: &mut Frame, area: Rect, app: &App) {
     let labels: Vec<String> = (0..app.cpu_cores.len())
         .map(|i| format!("C{}", i))
         .collect();
@@ -316,8 +342,11 @@ pub fn render_cpu(f: &mut Frame, area: Rect, app: &mut App) {
         .bar_gap(2)
         .value_style(Style::default().fg(Color::White).bg(Color::Magenta))
         .bar_style(Style::default().fg(Color::Magenta));
-    f.render_widget(cpu_barchart, l_chunks[1]);
+    f.render_widget(cpu_barchart, area);
+}
 
+/// Right half of the CPU inspector: the top RAM process list.
+fn render_ram_processes(f: &mut Frame, right_inner: Rect, app: &mut App) {
     // --- Right Panel: Expanded Process Width ---
     let mut items = Vec::new();
     if app.sys_processes.is_empty() {

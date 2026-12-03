@@ -24,151 +24,168 @@ pub fn on_key(app: &mut App, key: &KeyEvent) -> Option<Action> {
                 app.tuner_selected += 1;
             }
         }
-        KeyCode::Left | KeyCode::Right => {
-            let is_right = key.code == KeyCode::Right;
-            match app.tuner_page {
-                0 => match app.tuner_selected {
-                    0 => {
-                        if is_right && app.current_ngl < 99 {
-                            app.current_ngl += 1;
-                        } else if !is_right && app.current_ngl > 0 {
-                            app.current_ngl -= 1;
-                        }
-                    }
-                    1 => {
-                        if is_right && app.current_ctx < 131072 {
-                            app.current_ctx += 1024;
-                        } else if !is_right && app.current_ctx > 1024 {
-                            app.current_ctx -= 1024;
-                        }
-                    }
-                    2 => {
-                        if is_right && app.current_threads < app.cpu_core_count {
-                            app.current_threads += 1;
-                        } else if !is_right && app.current_threads > 1 {
-                            app.current_threads -= 1;
-                        }
-                    }
-                    3 => {
-                        if is_right && app.current_batch < 8192 {
-                            app.current_batch *= 2;
-                        } else if !is_right && app.current_batch > 128 {
-                            app.current_batch /= 2;
-                        }
-                    }
-                    4 => {
-                        if is_right && app.current_parallel < 16 {
-                            app.current_parallel += 1;
-                        } else if !is_right && app.current_parallel > 1 {
-                            app.current_parallel -= 1;
-                        }
-                    }
-                    5 => {
-                        app.flash_attn = !app.flash_attn;
-                    }
-                    6 => {
-                        app.mlock = !app.mlock;
-                    }
-                    7 => {
-                        app.no_mmap = !app.no_mmap;
-                    }
-                    8 => {
-                        if is_right && app.cache_k_idx < 8 {
-                            app.cache_k_idx += 1;
-                        } else if !is_right && app.cache_k_idx > 0 {
-                            app.cache_k_idx -= 1;
-                        }
-                    }
-                    9 => {
-                        if is_right && app.cache_v_idx < 8 {
-                            app.cache_v_idx += 1;
-                        } else if !is_right && app.cache_v_idx > 0 {
-                            app.cache_v_idx -= 1;
-                        }
-                    }
-                    _ => {}
-                },
-                1 => match app.tuner_selected {
-                    0 => {
-                        if is_right {
-                            app.rope_base += 10000;
-                        } else if !is_right && app.rope_base > 10000 {
-                            app.rope_base -= 10000;
-                        }
-                    }
-                    1 => {
-                        if is_right {
-                            app.rope_scale += 0.5;
-                        } else if !is_right && app.rope_scale > 1.0 {
-                            app.rope_scale -= 0.5;
-                        }
-                    }
-                    2 => {
-                        if is_right && app.defrag_thold < 1.0 {
-                            app.defrag_thold += 0.1;
-                        } else if !is_right && app.defrag_thold > -1.0 {
-                            app.defrag_thold -= 0.1;
-                        }
-                    }
-                    3 => {
-                        if is_right {
-                            app.draft_max += 1;
-                        } else if !is_right && app.draft_max > 1 {
-                            app.draft_max -= 1;
-                        }
-                    }
-                    4 => {
-                        if is_right {
-                            app.draft_min += 1;
-                        } else if !is_right && app.draft_min > 1 {
-                            app.draft_min -= 1;
-                        }
-                    }
-                    5 => {
-                        if is_right && app.draft_model_idx < app.available_models.len() {
-                            app.draft_model_idx += 1;
-                        } else if !is_right && app.draft_model_idx > 0 {
-                            app.draft_model_idx -= 1;
-                        }
-                    }
-                    _ => {}
-                },
-                2 => match app.tuner_selected {
-                    0 => {
-                        if is_right && app.threads_batch < app.cpu_core_count {
-                            app.threads_batch += 1;
-                        } else if !is_right && app.threads_batch > 1 {
-                            app.threads_batch -= 1;
-                        }
-                    }
-                    1 => {
-                        if is_right && app.ubatch_size < app.current_batch {
-                            app.ubatch_size *= 2;
-                        } else if !is_right && app.ubatch_size > 32 {
-                            app.ubatch_size /= 2;
-                        }
-                    }
-                    2 => {
-                        app.cont_batching = !app.cont_batching;
-                    }
-                    3 => {
-                        app.ctx_shift = !app.ctx_shift;
-                    }
-                    4 => {
-                        app.metrics = !app.metrics;
-                    }
-                    5 => {
-                        app.api_key = !app.api_key;
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
+        KeyCode::Left | KeyCode::Right => adjust_field(app, key.code == KeyCode::Right),
         KeyCode::Enter => return apply(app),
         _ => {}
     }
     None
+}
+
+/// Left/Right on the selected field of the current page.
+fn adjust_field(app: &mut App, is_right: bool) {
+    match app.tuner_page {
+        0 => adjust_page0(app, is_right),
+        1 => adjust_page1(app, is_right),
+        2 => adjust_page2(app, is_right),
+        _ => {}
+    }
+}
+
+/// Left/Right on a page-0 field.
+fn adjust_page0(app: &mut App, is_right: bool) {
+    match app.tuner_selected {
+        0 => {
+            if is_right && app.current_ngl < 99 {
+                app.current_ngl += 1;
+            } else if !is_right && app.current_ngl > 0 {
+                app.current_ngl -= 1;
+            }
+        }
+        1 => {
+            if is_right && app.current_ctx < 131072 {
+                app.current_ctx += 1024;
+            } else if !is_right && app.current_ctx > 1024 {
+                app.current_ctx -= 1024;
+            }
+        }
+        2 => {
+            if is_right && app.current_threads < app.cpu_core_count {
+                app.current_threads += 1;
+            } else if !is_right && app.current_threads > 1 {
+                app.current_threads -= 1;
+            }
+        }
+        3 => {
+            if is_right && app.current_batch < 8192 {
+                app.current_batch *= 2;
+            } else if !is_right && app.current_batch > 128 {
+                app.current_batch /= 2;
+            }
+        }
+        4 => {
+            if is_right && app.current_parallel < 16 {
+                app.current_parallel += 1;
+            } else if !is_right && app.current_parallel > 1 {
+                app.current_parallel -= 1;
+            }
+        }
+        5 => {
+            app.flash_attn = !app.flash_attn;
+        }
+        6 => {
+            app.mlock = !app.mlock;
+        }
+        7 => {
+            app.no_mmap = !app.no_mmap;
+        }
+        8 => {
+            if is_right && app.cache_k_idx < 8 {
+                app.cache_k_idx += 1;
+            } else if !is_right && app.cache_k_idx > 0 {
+                app.cache_k_idx -= 1;
+            }
+        }
+        9 => {
+            if is_right && app.cache_v_idx < 8 {
+                app.cache_v_idx += 1;
+            } else if !is_right && app.cache_v_idx > 0 {
+                app.cache_v_idx -= 1;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Left/Right on a page-1 field.
+fn adjust_page1(app: &mut App, is_right: bool) {
+    match app.tuner_selected {
+        0 => {
+            if is_right {
+                app.rope_base += 10000;
+            } else if !is_right && app.rope_base > 10000 {
+                app.rope_base -= 10000;
+            }
+        }
+        1 => {
+            if is_right {
+                app.rope_scale += 0.5;
+            } else if !is_right && app.rope_scale > 1.0 {
+                app.rope_scale -= 0.5;
+            }
+        }
+        2 => {
+            if is_right && app.defrag_thold < 1.0 {
+                app.defrag_thold += 0.1;
+            } else if !is_right && app.defrag_thold > -1.0 {
+                app.defrag_thold -= 0.1;
+            }
+        }
+        3 => {
+            if is_right {
+                app.draft_max += 1;
+            } else if !is_right && app.draft_max > 1 {
+                app.draft_max -= 1;
+            }
+        }
+        4 => {
+            if is_right {
+                app.draft_min += 1;
+            } else if !is_right && app.draft_min > 1 {
+                app.draft_min -= 1;
+            }
+        }
+        5 => {
+            if is_right && app.draft_model_idx < app.available_models.len() {
+                app.draft_model_idx += 1;
+            } else if !is_right && app.draft_model_idx > 0 {
+                app.draft_model_idx -= 1;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Left/Right on a page-2 field.
+fn adjust_page2(app: &mut App, is_right: bool) {
+    match app.tuner_selected {
+        0 => {
+            if is_right && app.threads_batch < app.cpu_core_count {
+                app.threads_batch += 1;
+            } else if !is_right && app.threads_batch > 1 {
+                app.threads_batch -= 1;
+            }
+        }
+        1 => {
+            if is_right && app.ubatch_size < app.current_batch {
+                app.ubatch_size *= 2;
+            } else if !is_right && app.ubatch_size > 32 {
+                app.ubatch_size /= 2;
+            }
+        }
+        2 => {
+            app.cont_batching = !app.cont_batching;
+        }
+        3 => {
+            app.ctx_shift = !app.ctx_shift;
+        }
+        4 => {
+            app.metrics = !app.metrics;
+        }
+        5 => {
+            app.api_key = !app.api_key;
+        }
+        _ => {}
+    }
 }
 
 /// Enter: build today's key/value set for the active model's router section (v0.2.0 `main.rs`

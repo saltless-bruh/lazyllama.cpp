@@ -1,7 +1,8 @@
 //! Saltnitor library surface (CR-7, REQ-ARCH-002). Integration tests and the acceptance suite
-//! import from here; `src/main.rs` owns the TUI loop and imports these same modules.
+//! import from here; `src/main.rs` only parses flags and calls `startup::run`.
 pub mod app;
 pub mod auth;
+pub mod cli;
 pub mod config;
 pub mod config_v1;
 pub mod control_api;
@@ -16,6 +17,7 @@ pub mod process;
 pub mod proxy;
 pub mod proxy_stream;
 pub mod service;
+pub mod startup;
 pub mod systemctl;
 pub mod telemetry;
 pub mod tui;

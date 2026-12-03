@@ -39,106 +39,10 @@ pub fn render(f: &mut Frame, screen: Rect, app: &mut App) {
         Line::from(""),
     ];
 
-    let cache_types = [
-        "f16", "f32", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1",
-    ];
-
     let items: Vec<(&str, String)> = match app.tuner_page {
-        0 => vec![
-            ("GPU Layers (ngl)", app.current_ngl.to_string()),
-            ("Context Size (ctx)", app.current_ctx.to_string()),
-            ("CPU Threads (threads)", app.current_threads.to_string()),
-            ("Batch Size (n_batch)", app.current_batch.to_string()),
-            ("Parallel Slots (np)", app.current_parallel.to_string()),
-            (
-                "Flash Attention",
-                if app.flash_attn {
-                    "ON".to_string()
-                } else {
-                    "OFF".to_string()
-                },
-            ),
-            (
-                "Memory Lock (mlock)",
-                if app.mlock {
-                    "ON".to_string()
-                } else {
-                    "OFF".to_string()
-                },
-            ),
-            (
-                "No Mem Map (no_mmap)",
-                if app.no_mmap {
-                    "ON".to_string()
-                } else {
-                    "OFF".to_string()
-                },
-            ),
-            (
-                "KV Cache (K-Type)",
-                cache_types[app.cache_k_idx].to_string(),
-            ),
-            (
-                "KV Cache (V-Type)",
-                cache_types[app.cache_v_idx].to_string(),
-            ),
-        ],
-        1 => {
-            let draft_model_str = if app.draft_model_idx == 0 || app.available_models.is_empty() {
-                "None".to_string()
-            } else {
-                let m = &app.available_models[app.draft_model_idx.saturating_sub(1)];
-                if m.len() > 18 {
-                    format!("{}...", &m[..15])
-                } else {
-                    m.clone()
-                }
-            };
-            vec![
-                ("RoPE Base", app.rope_base.to_string()),
-                ("RoPE Scale", format!("{:.1}", app.rope_scale)),
-                ("Defrag Threshold", format!("{:.1}", app.defrag_thold)),
-                ("Draft Max", app.draft_max.to_string()),
-                ("Draft Min", app.draft_min.to_string()),
-                ("Draft Model (-md)", draft_model_str),
-            ]
-        }
-        _ => vec![
-            ("Threads per Batch", app.threads_batch.to_string()),
-            ("U-Batch Size", app.ubatch_size.to_string()),
-            (
-                "Continuous Batching",
-                if app.cont_batching {
-                    "ON".to_string()
-                } else {
-                    "OFF".to_string()
-                },
-            ),
-            (
-                "Context Shift",
-                if app.ctx_shift {
-                    "ON".to_string()
-                } else {
-                    "OFF".to_string()
-                },
-            ),
-            (
-                "Metrics",
-                if app.metrics {
-                    "ON".to_string()
-                } else {
-                    "OFF".to_string()
-                },
-            ),
-            (
-                "API Key",
-                if app.api_key {
-                    "ON".to_string()
-                } else {
-                    "OFF".to_string()
-                },
-            ),
-        ],
+        0 => page0_items(app),
+        1 => page1_items(app),
+        _ => page2_items(app),
     };
 
     for (i, (label, val)) in items.iter().enumerate() {
@@ -182,6 +86,114 @@ pub fn render(f: &mut Frame, screen: Rect, app: &mut App) {
         .alignment(ratatui::layout::Alignment::Center);
 
     f.render_widget(tuner_block, area);
+}
+
+/// Compute & memory fields.
+fn page0_items(app: &App) -> Vec<(&'static str, String)> {
+    let cache_types = [
+        "f16", "f32", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1",
+    ];
+    vec![
+        ("GPU Layers (ngl)", app.current_ngl.to_string()),
+        ("Context Size (ctx)", app.current_ctx.to_string()),
+        ("CPU Threads (threads)", app.current_threads.to_string()),
+        ("Batch Size (n_batch)", app.current_batch.to_string()),
+        ("Parallel Slots (np)", app.current_parallel.to_string()),
+        (
+            "Flash Attention",
+            if app.flash_attn {
+                "ON".to_string()
+            } else {
+                "OFF".to_string()
+            },
+        ),
+        (
+            "Memory Lock (mlock)",
+            if app.mlock {
+                "ON".to_string()
+            } else {
+                "OFF".to_string()
+            },
+        ),
+        (
+            "No Mem Map (no_mmap)",
+            if app.no_mmap {
+                "ON".to_string()
+            } else {
+                "OFF".to_string()
+            },
+        ),
+        (
+            "KV Cache (K-Type)",
+            cache_types[app.cache_k_idx].to_string(),
+        ),
+        (
+            "KV Cache (V-Type)",
+            cache_types[app.cache_v_idx].to_string(),
+        ),
+    ]
+}
+
+/// Context & speculation fields.
+fn page1_items(app: &App) -> Vec<(&'static str, String)> {
+    let draft_model_str = if app.draft_model_idx == 0 || app.available_models.is_empty() {
+        "None".to_string()
+    } else {
+        let m = &app.available_models[app.draft_model_idx.saturating_sub(1)];
+        if m.len() > 18 {
+            format!("{}...", &m[..15])
+        } else {
+            m.clone()
+        }
+    };
+    vec![
+        ("RoPE Base", app.rope_base.to_string()),
+        ("RoPE Scale", format!("{:.1}", app.rope_scale)),
+        ("Defrag Threshold", format!("{:.1}", app.defrag_thold)),
+        ("Draft Max", app.draft_max.to_string()),
+        ("Draft Min", app.draft_min.to_string()),
+        ("Draft Model (-md)", draft_model_str),
+    ]
+}
+
+/// Orchestration & security fields.
+fn page2_items(app: &App) -> Vec<(&'static str, String)> {
+    vec![
+        ("Threads per Batch", app.threads_batch.to_string()),
+        ("U-Batch Size", app.ubatch_size.to_string()),
+        (
+            "Continuous Batching",
+            if app.cont_batching {
+                "ON".to_string()
+            } else {
+                "OFF".to_string()
+            },
+        ),
+        (
+            "Context Shift",
+            if app.ctx_shift {
+                "ON".to_string()
+            } else {
+                "OFF".to_string()
+            },
+        ),
+        (
+            "Metrics",
+            if app.metrics {
+                "ON".to_string()
+            } else {
+                "OFF".to_string()
+            },
+        ),
+        (
+            "API Key",
+            if app.api_key {
+                "ON".to_string()
+            } else {
+                "OFF".to_string()
+            },
+        ),
+    ]
 }
 
 /// The VRAM Oracle Math Engine (Heuristic Estimator)

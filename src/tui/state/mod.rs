@@ -11,6 +11,7 @@ pub enum ProcPane {
     Sys,
 }
 
+#[derive(Default)]
 pub struct App {
     pub should_quit: bool,
 
@@ -162,23 +163,7 @@ impl App {
         default_ngl: i32,
         default_ctx: i32,
     ) -> Self {
-        let mut log_state = ListState::default();
-        log_state.select(Some(0));
-        let port_status = format!("Port {}: SCANNING...", port);
-
-        let mut console_history = Vec::new();
-        let history_file = crate::model::interrogate::history_path(&|k| std::env::var(k).ok()); // invariants: allow tui-boundary — App::new loads console history at construction (v0.2.0 behavior), not a key-driven side effect
-        if let Ok(content) = std::fs::read_to_string(history_file) {
-            for line in content.lines() {
-                if !line.trim().is_empty() {
-                    console_history.push(line.to_string());
-                }
-            }
-        }
-        let history_index = console_history.len();
-
-        Self {
-            should_quit: false,
+        let mut app = Self {
             cpu_name,
             cpu_core_count,
             gpu_name,
@@ -186,90 +171,74 @@ impl App {
             vram_total,
             ram_total,
             host,
-            port,
             service_name,
-            vram_used: 0.0,
-            vram_util: "0%".to_string(),
-            ram_used: 0.0,
-            cpu_history: vec![0; 100],
-            cpu_cores: vec![0.0; 16],
-            gpu_measured: false,
-            gpu_temp: 0,
-            gpu_power: "0W".to_string(),
-            gpu_processes: Vec::new(),
-            gpu_util: "0%".to_string(),
-            gpu_fan: "0%".to_string(),
-            gpu_clocks: "0 MHz".to_string(),
-            logs: VecDeque::with_capacity(100),
-            show_tuner: false,
-            tuner_page: 0,
-            tuner_selected: 0,
             current_ngl: default_ngl,
             current_ctx: default_ctx,
-            current_threads: cpu_core_count.saturating_sub(1).max(1),
-            current_batch: 512,
-            current_parallel: 1,
-            flash_attn: false,
-            mlock: false,
-            no_mmap: false,
-            cache_k_idx: 0,
-            cache_v_idx: 0,
-            rope_base: 10000,
-            rope_scale: 1.0,
-            defrag_thold: -1.0,
-            draft_max: 16,
-            draft_min: 5,
-            threads_batch: cpu_core_count,
-            ubatch_size: 128,
-            cont_batching: true,
-            ctx_shift: true,
-            metrics: false,
-            api_key: false,
-            router_ini: None,
-            client_bearer: None,
-            infer_bearer: None,
-            redactor: crate::proxy::auth::Redactor::default(),
-            draft_model_idx: 0,
-            console_focused: false,
-            console_input:
-                r#"{"model": "None", "messages": [{"role": "user", "content": "ping"}]}"#
-                    .to_string(),
-            console_cursor: 69,
-            console_history,
-            history_index,
-            last_api_result: "Ready. Press 'i' to focus console, Enter to fire.".to_string(),
-            last_ttft: 0,
-            last_metrics: crate::model::interrogate::Metrics::default(),
-            control_port: 8765,
+            port,
+            port_status: format!("Port {}: SCANNING...", port),
+            ..Self::default()
+        };
+        app.init_telemetry();
+        app.init_tuner();
+        app.init_console();
+        app.init_deck();
+        app
+    }
 
-            // --- Bottom Deck State ---
-            bottom_tab_mode: 0,
-            hot_swap_state: ListState::default(),
-            available_models: Vec::new(),
-            active_model: "None".to_string(),
-            last_error: None,
+    /// Telemetry panes start empty: nothing measured yet.
+    fn init_telemetry(&mut self) {
+        self.vram_util = "0%".to_string();
+        self.cpu_history = vec![0; 100];
+        self.cpu_cores = vec![0.0; 16];
+        self.gpu_power = "0W".to_string();
+        self.gpu_util = "0%".to_string();
+        self.gpu_fan = "0%".to_string();
+        self.gpu_clocks = "0 MHz".to_string();
+        self.logs = VecDeque::with_capacity(100);
+        self.swap_total = 1.0;
+        self.sys_uptime = 0;
+        self.term_grace_ms = crate::config::ProcessCfg::default().term_grace_ms;
+        self.auto_scroll = true;
+        self.log_state.select(Some(0));
+    }
 
-            port_status,
-            log_state,
-            auto_scroll: true,
-            show_help: false,
-            is_searching: false,
-            search_query: String::new(),
-            swap_used: 0.0,
-            swap_total: 1.0,
-            sys_processes: Vec::new(),
-            users: HashMap::new(),
-            pending_kill: None,
-            confirm_line: None,
-            term_grace_ms: crate::config::ProcessCfg::default().term_grace_ms,
-            sys_uptime: 0,
-            gpu_proc_state: ListState::default(),
-            sys_proc_state: ListState::default(),
-            gpu_selected_pid: None,
-            sys_selected_pid: None,
-            show_gpu_inspector: false,
-            show_sys_inspector: false,
+    /// Tuner defaults derived from the host's core count plus the fixed first-run values.
+    fn init_tuner(&mut self) {
+        self.current_threads = self.cpu_core_count.saturating_sub(1).max(1);
+        self.current_batch = 512;
+        self.current_parallel = 1;
+        self.rope_base = 10000;
+        self.rope_scale = 1.0;
+        self.defrag_thold = -1.0;
+        self.draft_max = 16;
+        self.draft_min = 5;
+        self.threads_batch = self.cpu_core_count;
+        self.ubatch_size = 128;
+        self.cont_batching = true;
+        self.ctx_shift = true;
+    }
+
+    /// Console input line, history from disk, and the Interrogator placeholder text.
+    fn init_console(&mut self) {
+        let history_file = crate::model::interrogate::history_path(&|k| std::env::var(k).ok()); // invariants: allow tui-boundary — App::new loads console history at construction (v0.2.0 behavior), not a key-driven side effect
+        if let Ok(content) = std::fs::read_to_string(history_file) {
+            for line in content.lines() {
+                if !line.trim().is_empty() {
+                    self.console_history.push(line.to_string());
+                }
+            }
         }
+        self.history_index = self.console_history.len();
+        self.console_input =
+            r#"{"model": "None", "messages": [{"role": "user", "content": "ping"}]}"#.to_string();
+        self.console_cursor = 69;
+        self.last_api_result = "Ready. Press 'i' to focus console, Enter to fire.".to_string();
+    }
+
+    /// Bottom deck (Interrogator vs Hot-Swap) and control-plane defaults.
+    fn init_deck(&mut self) {
+        self.control_port = 8765;
+        self.active_model = "None".to_string();
     }
 
     /// Take one poll's nvidia-smi sample. `None` leaves the old numbers in place but marks them
