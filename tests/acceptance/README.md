@@ -22,6 +22,7 @@ so plain `cargo test` never runs it while it is red. Run it with `cargo test --t
 | `g1_config.rs` | malformed config → exit 2, full diagnostic, port free (REQ-CFG-003, -004/AC1) |
 | `g1_process.rs` | terminate by PID leaves a same-named process alive (REQ-PROC-003/AC1, AC3) |
 | `g1_compositional.rs` | auth + request ID + streaming + cancellation in one flow (REQ-TST-014) |
+| `g2_structure.rs` | `main.rs` ≤ 150 lines (REQ-ARCH-001/AC1); `too-many-lines-threshold = 100`, `too_many_lines` denied in `Cargo.toml` and enforced by clippy on lib + bins (REQ-ARCH-004/AC1) |
 
 Run everything: `cargo test --test acceptance`. Until the process-control API exists, build without
 `g1_process` with
@@ -208,3 +209,79 @@ Why each result is what it is today:
 | `g1_cancel::dropping_the_client_…` | red | the fake records no `disconnect` within 1.1 s; the proxy keeps draining the upstream |
 | `g1_compositional::…` | red | fails at step 1: unauthenticated `POST /v1/chat/completions` answers 200 |
 | `g1_process::…` | does not compile | `saltnitor::process` does not exist (T1.8 lib.rs, T1.13 module) |
+
+## G2 structural checks (T2.0)
+`scripts/gate.sh G2` runs these rows. The baseline is the tag `v0.2.0` (G1 PASSED).
+
+| Row | Check | Where |
+|---|---|---|
+| 2 | `main.rs` ≤ 150 lines; `clippy.toml` threshold 100; `too_many_lines` = deny for the package (`[lints.clippy]` or `[workspace.lints.clippy]` via `[lints] workspace = true`); `cargo clippy -p saltnitor --lib --bins -- -D clippy::too_many_lines` succeeds | `g2_structure.rs` |
+| 3 | every `v0.2.0` test still exists with the same normalized body, attributes and cfg gate; every `v0.2.0` snapshot is byte-identical at the same path | `docs/specs/vnext/tools/preserve_tests.py v0.2.0 HEAD` |
+| 3a | the diff can fail: one rejection case per forbidden change, one acceptance case per allowed change, plus a two-commit git repo | `docs/specs/vnext/tools/test_preserve_tests.py` (also run by `unittest discover` in CI) |
+| 4a | no `std::process::Command` under `src/telemetry/`; no `Command::new("sh")` + `-c` whose command is not one string literal (REQ-ARCH-006/AC2) | `row_async_grep` in `gate.sh` |
+| 5 | `spec_lint.py --tests --phase P2` | |
+
+Run the diff against your working tree while you work: `python3 docs/specs/vnext/tools/preserve_tests.py v0.2.0 .`
+
+### Diff decisions (interpretations of the brief)
+- **Identity** is the bare fn name. A name used twice in one tree fails. Tests are `#[test]`, `#[tokio::test]`
+  (any `…::test` attribute path) and the `#[test]` fns inside `proptest! {}`.
+- **Body** is everything from the parameter list to the closing brace, plus `async`. Normalized: comments and
+  whitespace are gone; `use` items are removed anywhere; trailing commas before `)`/`]`/`}` are dropped; in a path,
+  every *module* segment is dropped: `crate`, `super`, `self`, and lowercase identifiers that are not primitive
+  types. So `crate::ui::render(x)` and `crate::tui::modes::render(x)` both become `render(x)`, and
+  `saltnitor::control_api::Oracle::new()` becomes `Oracle::new()`. `String::new()` and `u32::MAX` are kept as is.
+  Blind spots: swapping two same-named items from different modules (`std::fs::read` ↔ `tokio::fs::read`) is not
+  seen. rustfmt wrapping a match arm in a block shows up as a body change.
+- **Attributes** are compared token for token, except doc comments and lint levels (`allow`/`expect`/`warn`/`deny`/
+  `forbid`). The design lets long tests carry `#[allow(clippy::too_many_lines)]`. A `#![proptest_config(..)]` on the
+  enclosing `proptest!` counts as an attribute, so a lower `cases` fails.
+- **cfg** is the set of `cfg(..)` predicates from the fn, its enclosing inline `mod`s, the `#[cfg] mod x;`
+  declarations from the crate root down, and inner `#![cfg]`, with `cfg(test)` removed. A base test that moves into a
+  file no crate root reaches through `mod` declarations is reported as *not compiled*. Crate roots are
+  `src/{lib,main}.rs`, `src/bin/*`, `tests/*.rs`, `tests/*/main.rs`, benches, examples and every `path =` target in
+  `Cargo.toml` and `tools/fake-llama-server/Cargo.toml`.
+- **Snapshots**: every `**/snapshots/*.snap` under `src/`, `tests/` and `tools/fake-llama-server/`. New tests and new
+  snapshots are listed, not failed.
+- **CI**: the `acceptance` job runs `-- --skip g2_` as blocking and `g2_` as `continue-on-error` until G2 sign-off
+  (the CR-9 pattern at G1). The change that turns row 2 green (T2.8) also drops the `--skip` and the
+  `continue-on-error`.
+
+## G2 red run (against `d52ce1c`, the vnext HEAD at T2.0)
+`scripts/gate.sh G2` at `d52ce1c` (exit 1):
+
+```
+| 1 | CI green | MANUAL | CI run on vnext HEAD: all jobs pass |
+| 2 | Structural checks: … | FAIL | `cargo test --test acceptance --locked g2_structure` |
+| 3 | Behavior preserved vs v0.2.0 (…) | PASS | `python3 docs/specs/vnext/tools/preserve_tests.py v0.2.0 HEAD` |
+| 3a | Behavior-diff self-test (the diff can fail) | PASS | `python3 -m unittest docs/specs/vnext/tools/test_preserve_tests.py` |
+| 4a | Async discipline grep: … | FAIL | `row_async_grep` |
+| 4 | Async discipline | MANUAL | … |
+| 5 | Traceability | PASS | `python3 docs/specs/vnext/tools/spec_lint.py --tests --phase P2` |
+| D1 | Smoke | MANUAL | … |
+| V | Independent verification and falsification | MANUAL | … |
+```
+
+Row 2, `cargo test --test acceptance --locked g2_structure`: 3 tests, 3 failed, each for the reason the brief expects:
+
+```
+g2_structure::main_rs_has_at_most_150_lines
+  src/main.rs has 1151 lines; arch.main_rs_max_lines is 150 (REQ-ARCH-001/AC1)
+g2_structure::clippy_config_sets_threshold_100_and_denies_too_many_lines
+  Cargo.toml: clippy::too_many_lines is not denied for the package ([lints] workspace = true;
+  [lints.clippy] level None; [workspace.lints.clippy] level None)
+g2_structure::clippy_with_too_many_lines_denied_passes_on_lib_and_bins
+  cargo clippy --lib --bins -- -D clippy::too_many_lines failed (exit status: 101), threshold 100:
+  error: this function has too many lines (104/100) --> src/app.rs:150:5
+  error: this function has too many lines (951/100) --> src/ui.rs:14:1
+```
+
+- `main.rs`: 1 151 lines, more than 150 (T2.8).
+- Config: `clippy.toml` already passes. The deny half fails because T2.8 has not added `too_many_lines = "deny"` yet.
+- Enforcement: clippy stops at the library crate (`ui::draw`, 951 lines; `App::new`, 104 lines). The binary is checked only once the library is clean, so `main()` (≈ 850 lines) will show up next.
+
+Row 3 at `d52ce1c`: `203 tests, 13 snapshots` on both sides, `0 test(s) moved`, `RESULT: PASS`. Row 3a: 33 tests OK.
+Row 4a: `src/telemetry does not exist yet (T2.4)` and two `sh -c` with a formatted command at `src/main.rs:104`
+(`command -v {}` preflight) and `src/main.rs:595` (`ss -lptn 'sport = :{}'` port audit). T2.4 replaces the port audit.
+The preflight at `:104` is also a REQ-ARCH-006/AC2 violation, which T2.4's Do field does not name. Whoever moves
+`main.rs`'s preflight (T2.2/T2.8) has to replace it with a direct exec or a `PATH` lookup.

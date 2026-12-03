@@ -22,3 +22,4 @@ mod g1_config;
 #[cfg(not(acceptance_without_process_api))]
 mod g1_process;
 mod g1_streaming;
+mod g2_structure;
