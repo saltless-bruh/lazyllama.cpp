@@ -8,15 +8,20 @@ use crossterm::{
 use events::Event;
 use proc_keys::ProcKey;
 use ratatui::{Terminal, backend::CrosstermBackend};
+use saltnitor::telemetry::{
+    self,
+    nvidia_smi::{GpuProbe, NVIDIA_SMI, probe_device},
+    system::{HostInfo, host_info},
+};
 use saltnitor::{
-    app, auth, config, control_api, events, gpu, hotswap, interrogate, proc_keys, process,
-    proxy_stream, systemctl, ui,
+    app, auth, config, control_api, events, hotswap, interrogate, proc_keys, process, proxy_stream,
+    systemctl, ui,
 };
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::{io, time::Duration};
-use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+use sysinfo::{CpuRefreshKind, System};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -232,13 +237,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sys.refresh_memory();
 
     // Get Dynamic CPU & RAM
-    let cpu_name = sys
-        .cpus()
-        .first()
-        .map(|c| c.brand().to_string())
-        .unwrap_or_else(|| "Unknown CPU".to_string());
-    let cpu_core_count = sys.cpus().len();
-    let ram_total = sys.total_memory() as f64 / 1_073_741_824.0;
+    let HostInfo {
+        cpu_name,
+        cpu_cores: cpu_core_count,
+        ram_total_gb: ram_total,
+    } = host_info(&sys);
 
     // Probing for NVIDIA GPU. `has_nvidia` only when the card's name and total VRAM were
     // actually read; otherwise the reason is logged and the GPU panes say n/a (INV-18).
@@ -247,32 +250,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut has_nvidia = false;
     let mut gpu_probe_note = None;
 
-    match std::process::Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=name,memory.total",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-    {
-        Ok(output) if output.status.success() => {
-            match gpu::parse_device(&String::from_utf8_lossy(&output.stdout)) {
-                Ok((name, total_gb)) => {
-                    gpu_name = name;
-                    vram_total = total_gb;
-                    has_nvidia = true;
-                }
-                Err(reason) => gpu_probe_note = Some(format!("GPU probe: {reason}")),
-            }
-        }
-        Ok(output) => {
-            gpu_probe_note = Some(format!(
-                "GPU probe: nvidia-smi exited with {}",
-                output.status
-            ));
+    match probe_device(NVIDIA_SMI).await {
+        GpuProbe::Found {
+            name,
+            vram_total_gb: total_gb,
+        } => {
+            gpu_name = name;
+            vram_total = total_gb;
+            has_nvidia = true;
         }
         // Not installed: a CPU-only host is legitimate, the header already says so.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => gpu_probe_note = Some(format!("GPU probe: cannot run nvidia-smi: {e}")),
+        GpuProbe::NotInstalled => {}
+        GpuProbe::Failed(note) => gpu_probe_note = Some(note),
     }
 
     // 3. Terminal Initialization
@@ -394,129 +383,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // Task B: Hardware Poller (CPU, RAM, VRAM)
-    let has_nvidia = app.has_nvidia; // Capture flag for the worker
-    let tx_hw = tx.clone();
-    tokio::spawn(async move {
-        // Note: sysinfo 0.30+ requires ProcessRefreshKind to get process memory
-        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
-        let mut sys = System::new_with_specifics(
-            RefreshKind::nothing()
-                .with_cpu(CpuRefreshKind::everything())
-                .with_memory(MemoryRefreshKind::everything())
-                .with_processes(ProcessRefreshKind::everything().without_tasks()),
-        );
-
-        let mut poll_count: u32 = 0;
-        let mut gpu_failing = false;
-        loop {
-            tokio::time::sleep(Duration::from_millis(1000)).await;
-            sys.refresh_cpu_specifics(CpuRefreshKind::everything());
-            sys.refresh_memory();
-            sys.refresh_processes_specifics(
-                ProcessesToUpdate::All,
-                true,
-                ProcessRefreshKind::everything().without_tasks(),
-            );
-
-            // System Metrics
-            let ram_used = sys.used_memory() as f64 / 1_073_741_824.0;
-            let swap_used = sys.used_swap() as f64 / 1_073_741_824.0;
-            let swap_total = sys.total_swap() as f64 / 1_073_741_824.0;
-            let sys_uptime = System::uptime();
-
-            let cpu_cores: Vec<f32> = sys.cpus().iter().map(|c| c.cpu_usage()).collect();
-            let cpu_load = cpu_cores.iter().sum::<f32>() / cpu_cores.len() as f32;
-
-            // One row per PID (BD-05): names are never a key.
-            let raw = process::snapshot_from_sysinfo(&sys);
-            // NVIDIA metrics: a failed query is `None` plus ONE error event on the transition to
-            // failing (not every second), never zeros (INV-18, REQ-ERR-005/AC1).
-            let mut gpu = None;
-            let mut gpu_apps = Vec::new();
-            let mut gpu_problem: Option<String> = None;
-            if has_nvidia {
-                // Expanded query to grab 9 specific data points at once
-                match std::process::Command::new("nvidia-smi")
-                    .args(["--query-gpu=memory.used,temperature.gpu,power.draw,power.limit,utilization.gpu,utilization.memory,fan.speed,clocks.gr,clocks.mem", "--format=csv,noheader,nounits"])
-                    .output()
-                {
-                    Ok(o) if o.status.success() => match gpu::parse_sample(&String::from_utf8_lossy(&o.stdout)) {
-                        Ok(sample) => gpu = Some(sample),
-                        Err(reason) => gpu_problem = Some(reason),
-                    },
-                    Ok(o) => gpu_problem = Some(format!("nvidia-smi exited with {}", o.status)),
-                    Err(e) => gpu_problem = Some(format!("cannot run nvidia-smi: {e}")),
-                }
-                // Processes: exact PIDs, merged into the table
-                match std::process::Command::new("nvidia-smi")
-                    .args([
-                        "--query-compute-apps=pid,process_name,used_memory",
-                        "--format=csv,noheader,nounits",
-                    ])
-                    .output()
-                {
-                    Ok(o) if o.status.success() => {
-                        gpu_apps = process::parse_compute_apps(&String::from_utf8_lossy(&o.stdout));
-                    }
-                    Ok(o) => {
-                        gpu_problem.get_or_insert(format!(
-                            "nvidia-smi (compute apps) exited with {}",
-                            o.status
-                        ));
-                    }
-                    Err(e) => {
-                        gpu_problem
-                            .get_or_insert(format!("cannot run nvidia-smi (compute apps): {e}"));
-                    }
-                }
-            }
-            match (&gpu_problem, gpu_failing) {
-                (Some(reason), false) => {
-                    let _ = tx_hw
-                        .send(Event::Error {
-                            source: "gpu".into(),
-                            message: reason.clone(),
-                        })
-                        .await;
-                }
-                (None, true) => {
-                    let _ = tx_hw
-                        .send(Event::LogLine(">>> GPU: telemetry restored".to_string()))
-                        .await;
-                }
-                _ => {}
-            }
-            gpu_failing = gpu_problem.is_some();
-            let processes = process::table(raw, &gpu_apps);
-
-            // uid → user name, refreshed on the first poll and every 30th after it
-            let users = if poll_count.is_multiple_of(30) {
-                sysinfo::Users::new_with_refreshed_list()
-                    .iter()
-                    .map(|u| (**u.id(), u.name().to_string()))
-                    .collect()
-            } else {
-                HashMap::new()
-            };
-            poll_count = poll_count.wrapping_add(1);
-
-            let _ = tx_hw
-                .send(Event::HardwareUpdate {
-                    ram_used,
-                    cpu_load: cpu_load as u64,
-                    gpu,
-                    cpu_cores,
-                    swap_used,
-                    swap_total,
-                    processes,
-                    users,
-                    sys_uptime,
-                })
-                .await;
-
-            let _ = tx_hw.send(Event::Tick).await;
-        }
-    });
+    telemetry::hw_poller::spawn_hw_poller(tx.clone(), app.has_nvidia);
 
     // Task C: Journalctl Log Streamer
     let service_c = final_svc.clone();
@@ -586,45 +453,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // Task E: Background Session & Port Auditor
-    let tx_port = tx.clone();
-    let port_e = final_port;
-    tokio::spawn(async move {
-        loop {
-            // Use 'ss' to dynamically look for processes holding our target port
-            let cmd = format!("ss -lptn 'sport = :{}'", port_e);
-            let output = tokio::process::Command::new("sh")
-                .arg("-c")
-                .arg(&cmd)
-                .output()
-                .await;
-
-            let status_msg = if let Ok(out) = output {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let port_str = port_e.to_string();
-
-                if stdout.trim().is_empty() || !stdout.contains(&port_str) {
-                    format!("Port {}: OFFLINE (Daemon Down)", port_e)
-                } else if stdout.contains("llama-server") || stdout.contains("llama-se") {
-                    format!("Port {}: SECURE (llama-server bound)", port_e)
-                } else {
-                    // --- UPGRADED LOGIC: Extract the actual process name ---
-                    let mut proc_name = "UNKNOWN (Requires Sudo?)".to_string();
-                    if let Some(users_idx) = stdout.find("users:((\"") {
-                        let start = users_idx + 9;
-                        if let Some(end) = stdout[start..].find('\"') {
-                            proc_name = stdout[start..start + end].to_string();
-                        }
-                    }
-                    format!("Port {}: BLOCKED BY [{}]", port_e, proc_name)
-                }
-            } else {
-                format!("Port {}: AUDIT ERROR", port_e)
-            };
-
-            let _ = tx_port.send(Event::PortAudit(status_msg)).await;
-            tokio::time::sleep(Duration::from_secs(3)).await;
-        }
-    });
+    telemetry::port_audit::spawn_port_audit(tx.clone(), final_port);
 
     // 5. The Render & Control Loop
     loop {

@@ -364,7 +364,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Files:** `src/proxy/{mod,routes,auth,streaming,openai,health}.rs`, `src/model/oracle.rs`
   - **Done when:** `control_api.rs` is removed or a re-export shim; tests are unchanged and green.
 
-- [ ] **T2.4 — Extract telemetry with async discipline**
+- [x] **T2.4 — Extract telemetry with async discipline**
   - **Reqs:** REQ-ARCH-003, REQ-ARCH-006, REQ-ARCH-007
   - **Depends:** T2.3
   - **Files:** `src/telemetry/{mod,system,gpu,nvidia_smi}.rs`

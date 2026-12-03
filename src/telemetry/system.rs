@@ -20,3 +20,24 @@ fn meminfo_kb(key: &str) -> Option<f64> {
         .parse::<f64>()
         .ok()
 }
+
+/// Static host facts read once at start-up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostInfo {
+    pub cpu_name: String,
+    pub cpu_cores: usize,
+    pub ram_total_gb: f64,
+}
+
+/// The pre-flight hardware scan: CPU brand, logical core count and total RAM.
+pub fn host_info(sys: &sysinfo::System) -> HostInfo {
+    HostInfo {
+        cpu_name: sys
+            .cpus()
+            .first()
+            .map(|c| c.brand().to_string())
+            .unwrap_or_else(|| "Unknown CPU".to_string()),
+        cpu_cores: sys.cpus().len(),
+        ram_total_gb: sys.total_memory() as f64 / 1_073_741_824.0,
+    }
+}
