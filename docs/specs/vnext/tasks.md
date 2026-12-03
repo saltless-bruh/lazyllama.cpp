@@ -340,7 +340,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 **Entry:** G1 PASSED. **Read first:** BP §4.1, §7. **Rule:** no test assertion, expected value, or snapshot may change in this phase (REQ-ARCH-007).
 **Out of scope:** new features, renamed config keys, changed routes.
 
-- [ ] **T2.0 — G2 structural checks (red)** · *independent author* `[HUMAN]` approval
+- [x] **T2.0 — G2 structural checks (red)** · *independent author* `[HUMAN]` approval
   - **Reqs:** REQ-TST-012, REQ-ARCH-001, REQ-ARCH-004, REQ-ARCH-007
   - **Files:** `scripts/gate.sh` (G2 rows), `tests/acceptance/g2_structure.rs`
   - **Do:** checks for `main.rs` line count and the clippy `too_many_lines` config, plus a script that compares, between the G1 commit and HEAD, the set of test names, each test's normalized body (assertions and expected values), and snapshot contents. It tolerates tests moving between files and changed `use` lines.
