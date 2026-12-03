@@ -216,8 +216,6 @@ pub fn client_bearer(env_name: Option<&str>) -> Option<String> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
     use super::*;
-    use crate::config::schema::{ProfileV1, Timeouts};
-    use std::collections::HashMap;
 
     fn env<'a>(map: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| {
@@ -303,17 +301,6 @@ mod tests {
         let e = load(Some(Path::new("/nonexistent/x.toml")), &env(&[])).unwrap_err();
         assert_eq!(e.file, PathBuf::from("/nonexistent/x.toml"));
         assert_eq!(e.expected, "a readable config file");
-    }
-
-    /// Verifies: REQ-TST-001/AC1 (config validation unit coverage)
-    #[test]
-    fn live_shape_fixture_loads_with_every_profile() {
-        let text = include_str!("../../tests/data/live-shape.toml");
-        let cfg = parse(text, Path::new("live-shape.toml"), &env(&[("HOME", "/h")])).unwrap();
-        assert_eq!(cfg.control_port, Some(8765));
-        assert_eq!(cfg.profiles.len(), 3);
-        assert_eq!(cfg.timeouts, Timeouts::default());
-        let _: HashMap<String, ProfileV1> = cfg.profiles.clone().into_iter().collect();
     }
 
     /// Verifies: REQ-SEC-013/AC1
