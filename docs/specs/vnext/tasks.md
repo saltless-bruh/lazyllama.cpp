@@ -371,7 +371,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** run `nvidia-smi` via `tokio::process` or `spawn_blocking`; replace the `sh -c` port audit with a direct exec or `/proc/net/tcp` parsing.
   - **Done when:** `grep -rn "std::process::Command" src/telemetry` finds nothing on async paths; tests green.
 
-- [ ] **T2.5 — Extract service control and journal streaming**
+- [x] **T2.5 — Extract service control and journal streaming**
   - **Reqs:** REQ-ARCH-003, REQ-ARCH-006/AC2, REQ-ARCH-007
   - **Depends:** T2.4
   - **Files:** `src/service/{mod,systemd,journal,preflight}.rs`

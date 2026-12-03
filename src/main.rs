@@ -15,15 +15,12 @@ use saltnitor::telemetry::{
 };
 use saltnitor::{
     app, auth, config, control_api, events, hotswap, interrogate, proc_keys, process, proxy_stream,
-    systemctl, ui,
+    service, ui,
 };
 use std::collections::HashMap;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::{io, time::Duration};
 use sysinfo::{CpuRefreshKind, System};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::mpsc;
 
 /// Saltnitor: High-performance hybrid hardware monitor and LLM orchestrator.
@@ -99,75 +96,6 @@ fn confirm_kill(app: &mut App, target: process::Target, tx: &mpsc::Sender<Event>
     });
 }
 
-// --- Pre-Flight Dependency Checker ---
-fn check_dependencies() -> Result<(), String> {
-    let required_cmds = ["journalctl", "ss", "systemctl"];
-    let mut missing = Vec::new();
-
-    for cmd in required_cmds {
-        // Use the POSIX standard 'command -v' to safely check if a binary exists in the system PATH
-        let is_installed = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(format!("command -v {}", cmd))
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-
-        if !is_installed {
-            missing.push(cmd);
-        }
-    }
-
-    if !missing.is_empty() {
-        return Err(format!(
-            "Missing critical Linux dependencies: {}",
-            missing.join(", ")
-        ));
-    }
-    Ok(())
-}
-
-/// Upsert `kv` into the `[section]` block of an INI string, preserving every other
-/// line in that section (the `model = ` path, comments, `load-on-startup`,
-/// `override-tensor`, ...) and all other sections untouched. Returns the new file
-/// content, or None if the section header was not found.
-fn upsert_ini_section(content: &str, section: &str, kv: &[(String, String)]) -> Option<String> {
-    let header = format!("[{}]", section);
-    let lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
-
-    let start = lines.iter().position(|l| l.trim() == header)?;
-    let mut end = lines.len();
-    for (i, line) in lines.iter().enumerate().skip(start + 1) {
-        let t = line.trim();
-        if t.starts_with('[') && t.ends_with(']') {
-            end = i;
-            break;
-        }
-    }
-
-    let mut out: Vec<String> = lines[..=start].to_vec();
-    let mut remaining: Vec<(String, String)> = kv.to_vec();
-    for line in &lines[(start + 1)..end] {
-        let trimmed = line.trim_start();
-        let is_comment = trimmed.starts_with(';') || trimmed.starts_with('#');
-        let key = trimmed.split('=').next().map(str::trim).unwrap_or("");
-        if !is_comment
-            && !key.is_empty()
-            && let Some(pos) = remaining.iter().position(|(k, _)| k == key)
-        {
-            let (k, v) = remaining.remove(pos);
-            out.push(format!("{} = {}", k, v));
-            continue;
-        }
-        out.push(line.clone());
-    }
-    for (k, v) in remaining {
-        out.push(format!("{} = {}", k, v));
-    }
-    out.extend_from_slice(&lines[end..]);
-    Some(out.join("\n") + "\n")
-}
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 0. Parse Command Line Arguments
@@ -222,7 +150,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let final_ctx = toml_conf.default_ctx.unwrap_or(8192);
 
     // --- Enforce Pre-Flight Checks ---
-    if let Err(e) = check_dependencies() {
+    if let Err(e) = service::preflight::check_dependencies() {
         eprintln!("\n[!] SALTNITOR BOOT SEQUENCE HALTED");
         eprintln!("[!] {}", e);
         eprintln!(
@@ -386,43 +314,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::hw_poller::spawn_hw_poller(tx.clone(), app.has_nvidia);
 
     // Task C: Journalctl Log Streamer
-    let service_c = final_svc.clone();
-    tokio::spawn(async move {
-        // Stream the dynamic service logs asynchronously
-        let mut child = match Command::new("journalctl")
-            .args(["-u", &service_c, "-f", "-n", "30"])
-            .stdout(Stdio::piped())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = tx_logs
-                    .send(Event::Error {
-                        source: "journal".into(),
-                        message: format!("cannot spawn journalctl: {e}"),
-                    })
-                    .await;
-                return;
-            }
-        };
-
-        let Some(stdout) = child.stdout.take() else {
-            let _ = tx_logs
-                .send(Event::Error {
-                    source: "journal".into(),
-                    message: "cannot capture journalctl stdout".into(),
-                })
-                .await;
-            return;
-        };
-        let mut reader = BufReader::new(stdout).lines();
-
-        while let Ok(Some(line)) = reader.next_line().await {
-            if tx_logs.send(Event::LogLine(line)).await.is_err() {
-                break;
-            }
-        }
-    });
+    service::journal::spawn_journal_follower(tx_logs, final_svc.clone());
 
     // Task D: Background Model Discovery
     let tx_models = tx.clone();
@@ -567,23 +459,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         let svc_name = app.service_name.clone();
                                         let router_ini = app.router_ini.clone().unwrap_or_default();
                                         let tx_t = tx.clone();
-                                        tokio::spawn(async move {
-                                            let router_ini_path = router_ini.as_str();
-                                            match tokio::fs::read_to_string(router_ini_path).await {
-                                                Ok(content) => match upsert_ini_section(&content, &section, &kv) {
-                                                    Some(updated) => {
-                                                        if tokio::fs::write(router_ini_path, updated).await.is_ok() {
-                                                            let _ = tx_t.send(Event::LogLine(format!(">>> TUNER: [{}] updated. Restarting router...", section))).await;
-                                                            systemctl::run_and_report("sudo", "restart", &svc_name, &tx_t, &format!(">>> TUNER: router restarted. If it does not come back, a key may be unsupported - check: journalctl -u {svc_name}")).await;
-                                                        } else {
-                                                            let _ = tx_t.send(Event::LogLine(format!(">>> TUNER ERROR: cannot write {}", router_ini_path))).await;
-                                                        }
-                                                    }
-                                                    None => { let _ = tx_t.send(Event::LogLine(format!(">>> TUNER ERROR: section [{}] not found in router.ini", section))).await; }
-                                                },
-                                                Err(_) => { let _ = tx_t.send(Event::LogLine(format!(">>> TUNER ERROR: cannot read {}", router_ini_path))).await; }
-                                            }
-                                        });
+                                        tokio::spawn(service::tuner_apply::apply(std::path::PathBuf::from(router_ini), section, kv, svc_name, tx_t));
                                     }
                                 }
 
@@ -746,19 +622,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     let svc = app.service_name.clone();
                                     app.add_log(format!(">>> SYSTEMCTL: Starting {}...", svc));
                                     let tx_s = tx.clone();
-                                    tokio::spawn(async move { systemctl::run_and_report("sudo", "start", &svc, &tx_s, &format!(">>> SYSTEMCTL: {svc} started.")).await; });
+                                    tokio::spawn(async move { service::systemd::run_and_report("sudo", "start", &svc, &tx_s, &format!(">>> SYSTEMCTL: {svc} started.")).await; });
                                 }
                                 KeyCode::Char('X') => {
                                     let svc = app.service_name.clone();
                                     app.add_log(format!(">>> SYSTEMCTL: Stopping {}...", svc));
                                     let tx_s = tx.clone();
-                                    tokio::spawn(async move { systemctl::run_and_report("sudo", "stop", &svc, &tx_s, &format!(">>> SYSTEMCTL: {svc} stopped.")).await; });
+                                    tokio::spawn(async move { service::systemd::run_and_report("sudo", "stop", &svc, &tx_s, &format!(">>> SYSTEMCTL: {svc} stopped.")).await; });
                                 }
                                 KeyCode::Char('R') => {
                                     let svc = app.service_name.clone();
                                     app.add_log(format!(">>> SYSTEMCTL: Restarting {}...", svc));
                                     let tx_s = tx.clone();
-                                    tokio::spawn(async move { systemctl::run_and_report("sudo", "restart", &svc, &tx_s, &format!(">>> SYSTEMCTL: {svc} restarted.")).await; });
+                                    tokio::spawn(async move { service::systemd::run_and_report("sudo", "restart", &svc, &tx_s, &format!(">>> SYSTEMCTL: {svc} restarted.")).await; });
                                 }
                                 KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                                     // Kill-switch must STOP the unit. With Restart=always a bare SIGKILL is
@@ -767,7 +643,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     app.add_log(">>> TACTICAL KILL-SWITCH: stopping unit (frees VRAM, stays down)...".to_string());
                                     let tx_k = tx.clone();
                                     tokio::spawn(async move {
-                                        systemctl::run_and_report("sudo", "stop", &svc, &tx_k, ">>> KILL-SWITCH: unit stopped, VRAM freed. (Shift+S to restart.)").await;
+                                        service::systemd::run_and_report("sudo", "stop", &svc, &tx_k, ">>> KILL-SWITCH: unit stopped, VRAM freed. (Shift+S to restart.)").await;
                                     });
                                 }
                                 KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -896,85 +772,4 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("saltnitor: {e}");
     }
     Ok(())
-}
-#[cfg(test)]
-mod tests {
-    // tests may unwrap: a panic is the failure signal (REQ-CI-007 scopes the deny to non-test code)
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
-
-    use super::upsert_ini_section;
-
-    fn kv(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
-    /// Verifies: REQ-MIG-002/AC1, REQ-MIG-002/AC2
-    #[test]
-    fn upsert_replaces_appends_and_keeps_comments_and_other_sections() {
-        let ini = "[*]\nctx-size = 1\n\n[A]\nmodel = /m/a.gguf\nctx-size = 4096\n; ctx-size = 2\n# note\n\n[B]\nctx-size = 1\n";
-        let got = upsert_ini_section(
-            ini,
-            "A",
-            &kv(&[("ctx-size", "8192"), ("n-gpu-layers", "99")]),
-        );
-        assert_eq!(
-            got.as_deref(),
-            Some(
-                "[*]\nctx-size = 1\n\n[A]\nmodel = /m/a.gguf\nctx-size = 8192\n; ctx-size = 2\n# note\n\nn-gpu-layers = 99\n[B]\nctx-size = 1\n"
-            )
-        );
-    }
-
-    /// Verifies: REQ-MIG-002/AC1, REQ-MIG-002/AC2
-    #[test]
-    fn upsert_matches_keys_without_spaces_and_normalizes_the_line() {
-        assert_eq!(
-            upsert_ini_section("[A]\nctx-size=4096\n", "A", &kv(&[("ctx-size", "1")])).as_deref(),
-            Some("[A]\nctx-size = 1\n")
-        );
-    }
-
-    /// Verifies: REQ-MIG-002/AC1, REQ-MIG-002/AC2
-    #[test]
-    fn upsert_in_the_last_section_appends_and_ends_with_newline() {
-        assert_eq!(
-            upsert_ini_section("[A]\nmodel = x", "A", &kv(&[("n-gpu-layers", "99")])).as_deref(),
-            Some("[A]\nmodel = x\nn-gpu-layers = 99\n")
-        );
-    }
-
-    /// Verifies: REQ-MIG-002/AC1, REQ-MIG-002/AC2
-    #[test]
-    fn upsert_matches_a_header_with_surrounding_whitespace() {
-        assert_eq!(
-            upsert_ini_section("  [A]  \nk = 1\n", "A", &kv(&[("k", "2")])).as_deref(),
-            Some("  [A]  \nk = 2\n")
-        );
-    }
-
-    /// Verifies: REQ-MIG-002/AC1, REQ-MIG-002/AC2
-    #[test]
-    fn upsert_missing_section_is_none() {
-        assert_eq!(
-            upsert_ini_section("[A]\nk = 1\n", "B", &kv(&[("k", "2")])),
-            None
-        );
-    }
-
-    /// Verifies: REQ-MIG-002/AC1, REQ-MIG-002/AC2
-    #[test]
-    fn upsert_stops_at_the_next_section_when_several_follow() {
-        let ini = "[A]\nk = 1\n[B]\nn = 2\n[C]\nn = 3\n";
-        assert_eq!(
-            upsert_ini_section(ini, "A", &kv(&[("n", "7")])).as_deref(),
-            Some("[A]\nk = 1\nn = 7\n[B]\nn = 2\n[C]\nn = 3\n")
-        );
-        assert_eq!(
-            upsert_ini_section(ini, "B", &kv(&[("n", "7")])).as_deref(),
-            Some("[A]\nk = 1\n[B]\nn = 7\n[C]\nn = 3\n")
-        );
-    }
 }
