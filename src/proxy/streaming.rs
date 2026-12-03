@@ -371,3 +371,26 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
     }
     next.run(req).await
 }
+
+#[cfg(test)]
+mod tests {
+    // tests may unwrap: a panic is the failure signal (REQ-CI-007 scopes the deny to non-test code)
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    /// Verifies: REQ-PRX-002/AC3 (inspection, mechanised)
+    ///
+    /// `tests/proxy_streaming.rs::proxy_stream_never_buffers_an_upstream_body` reads
+    /// `src/proxy_stream.rs`, which became a re-export shim in T2.3. This guard reads the file
+    /// that now holds the streaming code, so the check keeps its teeth.
+    #[test]
+    fn proxy_streaming_module_never_buffers_an_upstream_body() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/proxy/streaming.rs");
+        let src = std::fs::read_to_string(path).expect("read src/proxy/streaming.rs");
+        let code = src.split("#[cfg(test)]").next().unwrap_or_default();
+        let re = regex::Regex::new(r"\.(bytes|text|json)\(\)").expect("valid regex");
+        assert!(
+            !re.is_match(code),
+            "src/proxy/streaming.rs must stream, not buffer"
+        );
+    }
+}
