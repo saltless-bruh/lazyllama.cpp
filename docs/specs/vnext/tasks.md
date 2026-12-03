@@ -378,7 +378,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** move the dependency preflight to `service/preflight.rs` and replace its `sh -c "command -v …"` with a `PATH` lookup in Rust (an executable regular file in some entry; same missing-dependency message) (r2.7, CR-12).
   - **Done when:** `main.rs` holds no `systemctl`/`journalctl` invocations; no `sh -c` with a formatted command remains in `src/` (G2 row 4a); tests green.
 
-- [ ] **T2.6 — Extract process control**
+- [x] **T2.6 — Extract process control**
   - **Reqs:** REQ-ARCH-003, REQ-ARCH-007
   - **Depends:** T2.5
   - **Files:** `src/process/**`
