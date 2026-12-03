@@ -11,6 +11,9 @@ declare -A FIX=(
   [home-path]="read the path from config (router_ini, XDG dirs) or an env var; never a user's home (INV-16)"
   [secret]="load the key from <key>_env / <key>_file (REQ-SEC-003); never a literal"
   [build-tool]="runtime channels are built by the operator; src/ never runs git/cmake/make (INV-12)"
+  [tui-boundary]="return an Action from the mode's keys.rs and do the work in src/tui/dispatch.rs (design §4)"
+  [file-size]="split the file by responsibility; 400 lines before #[cfg(test)] is the cap (design §5)"
+  [vague-name]="name the file for what it does (design §2 anti-goals)"
   [artifact]="untrack it (git rm --cached) and add it to .gitignore (REQ-REPO-002)"
 )
 hits=()   # "rule<TAB>file:line<TAB>message"
@@ -26,6 +29,33 @@ scan home-path    '/home/[a-z_][a-z0-9_-]*/' ':!docs/specs' ':!*.md' ':!tests/fi
 # tests/ is out of scope: the protected acceptance suite carries placeholder bearer tokens.
 scan secret       '(sk-[A-Za-z0-9]{8,}|Bearer [A-Za-z0-9._-]{12,}|api[_-]?key *= *"[^"$<]{8,}")' 'src/' 'scripts/' 'examples/' '.github/' 'tools/*/src/' 'README.md'
 scan build-tool   'Command::new\("(git|cmake|make)"\)' 'src/'
+# tui-boundary (design §5): only src/tui/dispatch.rs may do I/O or call side-effect functions.
+# Importing types (process::ProcessInfo, process::Target) stays allowed; only the calls below are banned.
+tui_banned_calls=(
+  'process::(terminate|terminate_guarded|kill|kill_guarded|runtime_tree)\('
+  'service::[a-z_:]+::(run|run_and_report|apply|spawn_[a-z_]+)\('
+  'model::(hotswap|interrogate)::[a-z_]+\('
+  '\.ensure\('
+)
+tui_banned_io='reqwest::|std::process::Command|tokio::process|rustix::process::kill|pidfd_send_signal|nix::sys::signal'
+tui_pat="$tui_banned_io"; for c in "${tui_banned_calls[@]}"; do tui_pat+="|$c"; done
+scan tui-boundary "$tui_pat" 'src/tui/' ':!src/tui/dispatch.rs'
+# vague-name (design §5): a file or directory under src/ named for nothing in particular.
+banned_names='utils util helpers helper common misc manager stuff shared'
+while IFS= read -r f; do
+  IFS=/ read -ra parts <<<"${f%.rs}"
+  for part in "${parts[@]}"; do
+    for b in $banned_names; do
+      [[ $part == "$b" ]] && { hits+=("vague-name"$'\t'"$f:1"$'\t'"vague name '$b'"); break 2; }
+    done
+  done
+done < <(git ls-files -- ':(glob)src/**/*.rs')
+# file-size (design §5): lines before the first column-0 #[cfg(test)]; tests.rs is exempt. Keyed at line 1.
+while IFS= read -r f; do
+  [[ ${f##*/} == tests.rs ]] && continue
+  n=$(awk '/^#\[cfg\(test\)\]/{print NR-1; f=1; exit} END{if(!f)print NR}' "$f")
+  (( n > 400 )) && hits+=("file-size"$'\t'"$f:1"$'\t'"$n lines before the test module (cap 400)")
+done < <(git ls-files -- ':(glob)src/**/*.rs')
 # `:(glob)**/` makes each pattern match at any depth, not only at the repository root (REQ-REPO-002/AC1).
 for f in $(git ls-files -- ':(glob)**/router.ini' '*.gguf' ':(glob)**/target/**' \
     ':(glob)**/saltnitor_crash_*' ':(glob)**/.saltnitor_history' ':(glob)**/crash_dump_*' \

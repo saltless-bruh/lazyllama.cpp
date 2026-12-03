@@ -346,7 +346,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** checks for `main.rs` line count and the clippy `too_many_lines` config, plus a script that compares, between the G1 commit and HEAD, the set of test names, each test's normalized body (assertions and expected values), and snapshot contents. It tolerates tests moving between files and changed `use` lines.
   - **Done when:** the checks fail on current code for the right reason, and the operator approves.
 
-- [ ] **T2.1 — Library skeleton**
+- [x] **T2.1 — Library skeleton**
   - **Reqs:** REQ-ARCH-002, REQ-ARCH-003
   - **Files:** `src/lib.rs`, empty modules `config`, `proxy`, `model`, `telemetry`, `service`, `process`, `tui`, `error`
   - **Do:** extend `src/lib.rs` (created in T1.8, CR-7) with the empty modules listed in Files.

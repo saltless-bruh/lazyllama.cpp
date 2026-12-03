@@ -37,6 +37,24 @@ check artifact     'tracked' src/nested/run.trace.csv
 check artifact     'tracked' src/nested/dev.local.toml
 check artifact     'tracked' src/nested/benchmark-results/r.json
 check artifact     'tracked' .vscode/settings.json
+# structure guards (design §5)
+mkdir -p src/tui/modes/demo src/proxy src/model
+check tui-boundary 'fn f() { let _ = reqwest::Client::new(); }' src/tui/modes/demo/keys.rs
+check tui-boundary 'fn f() { let _ = tokio::process::Command::new("x"); }' src/tui/modes/demo/panel.rs
+check tui-boundary 'fn f(t: &T) { let _ = crate::process::terminate(t, d); }' src/tui/modes/demo/keys.rs
+check vague-name   '//! x' src/proxy/helpers.rs
+check vague-name   '//! x' src/tui/common.rs
+check file-size    "$(seq 401 | sed 's|.*|// filler|')" src/model/big.rs
+quiet() { # rule, planted text, file: must NOT fire
+  printf '%s\n' "$2" >> "$3"
+  git add -f -- "$3"
+  if scripts/check-invariants.sh 2>&1 | grep -q "^RULE $1 $3:"; then echo "FAIL: $1 fired on an allowed case in $3"; fail=1
+  else echo "ok: $1 quiet for $3"; fi
+  git reset -q -- "$3"; git checkout -q -- "$3" 2>/dev/null || rm -f "$3"
+}
+quiet tui-boundary 'use crate::process::{ProcessInfo, Target};' src/tui/modes/demo/panel.rs
+quiet tui-boundary 'fn f() { let _ = reqwest::Client::new(); }' src/tui/dispatch.rs
+quiet file-size    "$(seq 401 | sed 's|.*|// filler|')" src/model/tests.rs
 # marker suppresses
 printf '%s\n' "const P: &str = \"$home/someone/x\"; // invariants: allow home-path — sanitizer test input" >> src/events.rs
 if scripts/check-invariants.sh >/dev/null 2>&1; then echo "ok: marker honoured"; else echo "FAIL: marker not honoured"; fail=1; fi
