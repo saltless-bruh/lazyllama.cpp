@@ -4,18 +4,100 @@ First off, thank you for considering contributing to Saltnitor!
 
 Saltnitor is built in Rust using the `ratatui` library. Our goal is to maintain a high-performance, visually dense, and hardware-agnostic terminal dashboard.
 
-## 🧠 Code Architecture (MVC)
+## Where things live
 
-The codebase is strictly separated using the Model-View-Controller (MVC) paradigm:
+Saltnitor is one process. Everything that changes what the screen shows arrives as an `Event` on one
+`tokio::mpsc` channel (`src/events.rs`). The screen never reads the outside world directly.
 
-- **`src/app.rs` (The Model)**: Holds the `App` struct. This is the single source of truth for all state (hardware metrics, logs, inputs, etc.).
-    
-- **`src/events.rs` (The Controller/Events)**: Defines the `Event` enum. All background threads communicate with the main loop by sending these events through a Tokio MPSC channel.
-    
-- **`src/ui.rs` (The View)**: Contains the `draw` function. It takes the current `App` state and paints the Ratatui widgets onto the terminal.
-    
-- **`src/main.rs` (The Engine)**: Handles the Tokio async runtime, spawns the hardware/log polling tasks, and manages the main event loop.
-    
+```
+src/
+ ├ main.rs            parse flags (cli.rs), call startup::run
+ ├ startup.rs         load config, preflight, build App, spawn producers, hand off to tui::run
+ ├ lib.rs             the library surface tests import
+ ├ events.rs          enum Event: the only path from background tasks to the UI
+ ├ error.rs           API error envelope and code catalog
+ ├ cli.rs             command-line flags
+ ├ config/            {mod, schema, loader, validation}.rs
+ ├ proxy/             {mod, routes, auth, ensure, envelope, streaming, openai, health}.rs  control API :8765
+ ├ model/             oracle.rs, hotswap.rs, interrogate.rs, discovery.rs
+ ├ telemetry/         {system, gpu, nvidia_smi, hw_poller, port_audit, error}.rs
+ ├ service/           {systemd, journal, preflight, tuner_apply, error}.rs
+ ├ process/           {table, identity, target, signal, runtime_tree, error}.rs
+ └ tui/
+    ├ run.rs          terminal setup and teardown, the event loop
+    ├ events.rs       fold an Event into App
+    ├ input.rs        key poller
+    ├ keys.rs         route_key: picks the active mode, fixed precedence
+    ├ action.rs       enum Action: everything a screen can ask for
+    ├ dispatch.rs     match Action and do the work (the only tui file allowed to)
+    ├ state/          App and shared state
+    ├ widgets/        drawing pieces used by more than one screen
+    └ modes/          one folder per screen, each with {mod, keys, panel}.rs
+        dashboard  hotswap  tuner  inspectors  console  help  search   (search has no panel.rs)
+```
+
+Other top-level files under `src/` (`app.rs`, `auth.rs`, `config_v1.rs`, `control_api.rs`, `gpu.rs`,
+`hotswap.rs`, `interrogate.rs`, `proc_keys.rs`, `proxy_stream.rs`, `systemctl.rs`, `ui.rs`) are shims,
+see "The shim rule". `src/ui.rs` also holds the insta snapshot tests, because the module path names
+the `.snap` files.
+
+### One key press
+
+```
+ key ─▶ tui/input.rs ─▶ Event::Key ─▶ tui/run.rs ─▶ tui/keys.rs (route_key)
+                                                        │ picks the active mode
+                                                        ▼
+                                      modes/hotswap/keys.rs ─▶ Some(Action::...)
+                                                        │
+                                      tui/dispatch.rs  ◀┘  match Action
+                                                        │
+                                  model/ · service/ · process/ do the work
+                                                        │
+                       Event back on the same mpsc channel ─▶ tui/events.rs ─▶ App ─▶ panel.rs redraws
+```
+
+A `keys.rs` only reads state and returns an `Action`. A `panel.rs` only draws. Side effects live in
+`dispatch.rs` and the work modules. Key precedence is fixed: pending kill confirm, inspectors, tuner,
+console (hot-swap deck, then input line), help, search, dashboard.
+
+### CI guards
+
+`scripts/check-invariants.sh` runs in CI. It has a ratchet file (`scripts/invariants-baseline.txt`) that
+may only shrink. Three of its rules protect this layout.
+
+| Rule | Fails when | How to fix |
+|---|---|---|
+| `tui-boundary` | A file under `src/tui/` other than `dispatch.rs` uses `reqwest`, spawns a process, sends a signal, or calls a side-effect function (`process::terminate`, `service::...::run`, `model::hotswap::...`, `.ensure(`) | Return an `Action` from the mode's `keys.rs` and do the work in `src/tui/dispatch.rs`. Importing types such as `process::ProcessInfo` is fine |
+| `file-size` | A `src/**/*.rs` file has more than 400 lines before its first column-0 `#[cfg(test)]` | Split the file by responsibility. A file named `tests.rs` is exempt |
+| `vague-name` | A file or directory under `src/` is named `utils`, `util`, `helpers`, `helper`, `common`, `misc`, `manager`, `stuff` or `shared` | Name it for what it does |
+
+Two more limits come from clippy: no function over 100 lines (`clippy::too_many_lines`, threshold in
+`clippy.toml`), and `src/main.rs` stays at or under 150 lines.
+
+### The shim rule
+
+When a module moves, tests and the acceptance suite still import the old path. The old file stays as a
+shim: its first line is `//! Moved to crate::<new::path>; this re-export keeps existing imports working.`
+and the rest is `pub use crate::<new::path>::*;` or a named list. Put no code in a shim. Write new code
+at the new path. Remove a shim only in a phase that may edit the tests that import it.
+
+### Standard Verification
+
+Run these before every commit, one at a time (cargo holds a lock):
+
+```bash
+cargo build --locked
+cargo test --all --locked
+cargo fmt --all --check
+cargo clippy --all-targets --all-features --locked -- -D warnings
+python3 docs/specs/vnext/tools/spec_lint.py
+scripts/check-invariants.sh
+scripts/test-check-invariants.sh
+python3 -m unittest discover -s docs/specs/vnext/tools      # spec_lint self-test
+```
+
+The project is spec-driven: read `CLAUDE.md` and `docs/specs/vnext/` before changing behavior. Do not
+change an existing test's name, assertions or snapshot to make a change pass.
 
 ## 🛠️ Development Setup
 

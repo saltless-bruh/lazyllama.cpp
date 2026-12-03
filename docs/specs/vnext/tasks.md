@@ -402,7 +402,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Depends:** T2.7
   - **Done when:** `thiserror` enums exist per module; every remaining `let _ =` has a justification comment, listed in `evidence/G2.md`.
 
-- [ ] **T2.10 — CONTRIBUTING architecture update** `[P]`
+- [x] **T2.10 — CONTRIBUTING architecture update** `[P]`
   - **Reqs:** REQ-DOC-003
   - **Depends:** T2.8
   - **Files:** `CONTRIBUTING.md`
