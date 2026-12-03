@@ -43,14 +43,14 @@ The guards in §5 exist to prevent both.
 
 - No test assertion, expected value or snapshot changes (REQ-ARCH-007). Tests may move between files
   and their `use` lines may change. The T2.0 diff script is the judge.
-- **The 13 insta snapshot files stay byte-identical, under their current names.** insta derives the
-  file name from the test's module path (`saltnitor__ui__tests__<name>.snap`). Moving the snapshot tests
-  out of `ui` would make insta look for new files and fail. The builder must pin the existing names and
-  path, for example with `insta::with_settings!` (`snapshot_path`, `prepend_module_to_snapshot`), and
-  must confirm the mechanism against insta's documentation for the version in `Cargo.toml`. Do not
-  regenerate or rename `.snap` files. Any mechanism that keeps the 13 files byte-identical at their
-  current paths is acceptable (design call). The insta settings route is preferred over keeping a
-  module literally named `ui` just for the tests.
+- **The 13 insta snapshot files stay byte-identical, under their current names.** insta names a
+  snapshot file `<module>__<name>.snap` from the test's module path (`saltnitor__ui__tests__<name>.snap`).
+  The snapshot tests therefore stay in `src/ui.rs`, byte-for-byte, as module `crate::ui::tests`.
+  `src/ui.rs` keeps only a doc line saying why, plus private `use` lines that bring the rendering
+  code from `crate::tui` into scope for the tests' `use super::*`. *Amended 2026-12-03 while
+  planning:* the earlier preference for `insta::with_settings!` is dropped. Wrapping an assertion
+  in it changes the test body, which REQ-ARCH-007 and the T2.0 diff forbid. Do not regenerate or
+  rename `.snap` files.
 - **`App`'s public surface is frozen.** `tests/process_selection.rs` and the snapshot fixture read and
   write `App`'s public fields directly (`app.sys_proc_state`, `app.console_history`, …), and they call
   `App::new(…)`, `set_processes` and `move_proc_cursor`. Changing those paths would edit test bodies,
@@ -161,8 +161,9 @@ and it has a ratchet baseline that may only shrink.
   `model::interrogate` entry points, and `ensure`. Importing *types* such as `process::ProcessInfo`
   and `process::Target` is allowed, because panels have to display them. The rule is a regex over
   identifiers, so the function list lives in the script next to the rule.
-- `file-size` baseline entries are keyed by path only (`file-size<TAB>src/ui.rs`), with no line
-  number. A file can shrink while still over the cap without churning the baseline. The entry is
+- `file-size` baseline entries are keyed at line 1 (`file-size<TAB>src/ui.rs:1`), so the key stays
+  stable while the file shrinks. Files named `tests.rs` (test modules split into their own file)
+  are exempt. A file can shrink while still over the cap without churning the baseline. The entry is
   removed when the file drops under 400 lines or disappears. The count is every line before the
   file's first column-0 `#[cfg(test)]`. clippy's `items_after_test_module` already keeps test modules
   at the end of a file. A file with no test module counts in full.
