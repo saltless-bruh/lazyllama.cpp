@@ -352,7 +352,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** extend `src/lib.rs` (created in T1.8, CR-7) with the empty modules listed in Files.
   - **Done when:** it builds and every test passes.
 
-- [ ] **T2.2 — Extract configuration**
+- [x] **T2.2 — Extract configuration**
   - **Reqs:** REQ-ARCH-003, REQ-ARCH-007
   - **Depends:** T2.1
   - **Files:** `src/config/{mod,schema,loader,validation}.rs`, `src/main.rs`

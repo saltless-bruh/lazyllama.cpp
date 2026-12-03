@@ -2,7 +2,7 @@
 //! INV-08). Bytes in, bytes out: the body is never parsed into a value, never re-serialized, and
 //! never buffered (no whole-body read helper of the HTTP client is called in this file —
 //! REQ-PRX-002/AC3, mechanised by `tests/proxy_streaming.rs`).
-use crate::config_v1::{DEFAULT_MAX_BODY_BYTES, Timeouts};
+use crate::config::{DEFAULT_MAX_BODY_BYTES, Timeouts};
 use crate::error::{ApiError, ErrorCode};
 use axum::body::{Body, Bytes};
 use axum::extract::Request;

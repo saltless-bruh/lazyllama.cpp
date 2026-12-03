@@ -9,7 +9,7 @@ use events::Event;
 use proc_keys::ProcKey;
 use ratatui::{Terminal, backend::CrosstermBackend};
 use saltnitor::{
-    app, auth, config_v1, control_api, events, gpu, hotswap, interrogate, proc_keys, process,
+    app, auth, config, control_api, events, gpu, hotswap, interrogate, proc_keys, process,
     proxy_stream, systemctl, ui,
 };
 use std::collections::HashMap;
@@ -40,7 +40,7 @@ struct Cli {
 }
 
 /// Oracle metadata per profile, in the shape `control_api` consumes.
-fn profile_metas(cfg: &config_v1::ConfigV1) -> HashMap<String, control_api::ProfileMeta> {
+fn profile_metas(cfg: &config::ConfigV1) -> HashMap<String, control_api::ProfileMeta> {
     cfg.profiles
         .iter()
         .map(|(id, p)| {
@@ -167,7 +167,7 @@ fn upsert_ini_section(content: &str, section: &str, kv: &[(String, String)]) -> 
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 0. Parse Command Line Arguments
     let cli = Cli::parse();
-    let loaded = match config_v1::load(cli.config.as_deref(), &|k| std::env::var(k).ok()) {
+    let loaded = match config::load(cli.config.as_deref(), &|k| std::env::var(k).ok()) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("saltnitor: invalid config (CONFIG_INVALID)\n{e}");
@@ -180,7 +180,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config_notes = loaded.notes.clone();
     let toml_conf = loaded.config;
     let mut token_notes = Vec::new();
-    let control_token = match config_v1::resolve_control_token(
+    let control_token = match config::resolve_control_token(
         &toml_conf,
         &loaded.path,
         &|k| std::env::var(k).ok(),
@@ -299,7 +299,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.router_ini = toml_conf.router_ini.clone();
     app.term_grace_ms = toml_conf.process.term_grace_ms;
     app.control_port = toml_conf.control_port.unwrap_or(8765);
-    app.client_bearer = config_v1::client_bearer(toml_conf.client_key_env.as_deref());
+    app.client_bearer = config::client_bearer(toml_conf.client_key_env.as_deref());
     app.infer_bearer = toml_conf.infer_bearer.clone();
     app.redactor = auth::Redactor::new(
         [

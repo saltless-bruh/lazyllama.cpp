@@ -1,5 +1,4 @@
 file-size	src/app.rs:1
-file-size	src/config_v1.rs:1
 file-size	src/control_api.rs:1
 file-size	src/main.rs:1
 file-size	src/process.rs:1

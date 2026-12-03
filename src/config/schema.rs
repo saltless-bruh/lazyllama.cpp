@@ -1,0 +1,111 @@
+//! Config schema types: the strict v1 shape, its defaults, and where a config was loaded from.
+
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+pub const SCHEMA_VERSION: u32 = 1;
+/// §6 default for `max_body_bytes` (32 MiB); consumed by the proxy body limit (REQ-PRX-017).
+pub const DEFAULT_MAX_BODY_BYTES: u64 = 33_554_432;
+
+#[derive(Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigV1 {
+    pub schema_version: Option<u32>,
+    pub port: Option<u16>,
+    pub host: Option<String>,
+    pub service_name: Option<String>,
+    pub default_ngl: Option<i32>,
+    pub default_ctx: Option<i32>,
+    pub control_port: Option<u16>,
+    pub control_token: Option<String>,
+    pub control_token_env: Option<String>,
+    pub control_token_file: Option<String>,
+    pub router_base: Option<String>,
+    pub infer_bearer: Option<String>,
+    pub reserve_vram_gb: Option<f64>,
+    pub reserve_ram_gb: Option<f64>,
+    pub router_ini: Option<String>,
+    pub client_key_env: Option<String>,
+    pub allow_query_token: Option<bool>,
+    pub max_body_bytes: Option<u64>,
+    #[serde(default)]
+    pub timeouts: Timeouts,
+    #[serde(default)]
+    pub process: ProcessCfg,
+    #[serde(default)]
+    pub profiles: BTreeMap<String, ProfileV1>,
+}
+
+/// §6 defaults: connect 5 000 ms, first byte 600 000 ms, idle between chunks 120 000 ms.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Timeouts {
+    pub connect_ms: u64,
+    pub first_byte_ms: u64,
+    pub idle_ms: u64,
+}
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            connect_ms: 5_000,
+            first_byte_ms: 600_000,
+            idle_ms: 120_000,
+        }
+    }
+}
+
+/// §6 default: `process.term_grace_ms` 5 000.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct ProcessCfg {
+    pub term_grace_ms: u64,
+}
+impl Default for ProcessCfg {
+    fn default() -> Self {
+        Self {
+            term_grace_ms: 5_000,
+        }
+    }
+}
+
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileV1 {
+    pub model: String,
+    #[serde(default)]
+    pub offload: bool,
+    pub est_vram_gb: Option<f64>,
+    pub est_ram_gb: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Flag,
+    Xdg,
+    Home,
+    Defaults,
+}
+impl Source {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Source::Flag => "--config",
+            Source::Xdg => "$XDG_CONFIG_HOME",
+            Source::Home => "~/.config",
+            Source::Defaults => "defaults",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+#[allow(
+    dead_code,
+    reason = "path/source are read by tests and by the daemon status work in later tasks; main logs `notes`"
+)]
+pub struct Loaded {
+    pub config: ConfigV1,
+    pub path: PathBuf,
+    pub source: Source,
+    /// Lines the caller logs at startup (resolved path, defaults notice, deprecations).
+    pub notes: Vec<String>,
+}

@@ -260,7 +260,7 @@ impl App {
             users: HashMap::new(),
             pending_kill: None,
             confirm_line: None,
-            term_grace_ms: crate::config_v1::ProcessCfg::default().term_grace_ms,
+            term_grace_ms: crate::config::ProcessCfg::default().term_grace_ms,
             sys_uptime: 0,
             gpu_proc_state: ListState::default(),
             sys_proc_state: ListState::default(),

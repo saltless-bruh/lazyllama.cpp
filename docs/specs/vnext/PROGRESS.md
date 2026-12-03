@@ -43,3 +43,4 @@ One line per completed task (Appendix A format): `date · task · sha · DONE|BL
 2026-12-03 · P2 · T2.0 · 3679a31 · DONE · G2 checks merged (PR #5), operator approved; red as expected: row 2 (main.rs 1151, deny unset, ui::draw 951, App::new 104), row 4a (sh -c main.rs:104, :595); rows 3/3a/5 PASS (203 tests, 13 snapshots vs v0.2.0); ci.yml runs g2_ informational until T2.8
 2026-12-03 · P2 · — · 14a5c3b · SPEC · CR-12 approved → r2.7 (T2.5 replaces the preflight sh -c; cites REQ-ARCH-006/AC2); deps: cargo update (7 RUSTSEC) + chrono→jiff (RUSTSEC-2026-0543), cargo deny clean
 2026-12-03 · P2 · T2.1 · — · DONE · library skeleton (config, proxy, model, telemetry, service, tui) plus tui-boundary, file-size, vague-name guards; ratchet seeded with 6 oversized files
+2026-12-03 · P2 · T2.2 · — · DONE · config extracted to config/{schema,loader,validation}; config_v1 is a shim; tests moved unchanged (187 pass, G1 acceptance 15 pass); ratchet entry for config_v1.rs removed
