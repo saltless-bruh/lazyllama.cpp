@@ -49,7 +49,10 @@ pub async fn run(mut app: App, mut rx: mpsc::Receiver<Event>, ctx: DispatchCtx) 
         None
     } else {
         let path = interrogate::history_path(&|k| std::env::var(k).ok());
-        interrogate::save_history(&path, &app.console_history.join("\n")).err()
+        let content = app.console_history.join("\n");
+        tokio::task::spawn_blocking(move || interrogate::save_history(&path, &content).err())
+            .await
+            .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
     };
 
     // 6. Clean Teardown

@@ -58,10 +58,19 @@ fn profile_metas(cfg: &config::ConfigV1) -> HashMap<String, control_api::Profile
 
 /// Run Saltnitor: everything between flag parsing and the TUI's exit.
 pub async fn run(cli: Cli) -> Result<(), BoxError> {
-    let settings = load_settings(cli);
-    preflight();
+    // Config, PATH and history reads are blocking file I/O: keep them off the async workers.
+    let settings = tokio::task::spawn_blocking(move || {
+        let settings = load_settings(cli);
+        preflight();
+        settings
+    })
+    .await?;
     let scan = scan_host().await;
-    let mut app = build_app(&settings, &scan);
+    let (settings, mut app) = tokio::task::spawn_blocking(move || {
+        let app = build_app(&settings, &scan);
+        (settings, app)
+    })
+    .await?;
     let (tx, rx) = mpsc::channel::<Event>(100);
     let ctx = tui::dispatch::DispatchCtx { tx: tx.clone() };
     spawn_control_api(&settings, &mut app, &tx)?;
@@ -148,12 +157,17 @@ fn preflight() {
 
 /// Pre-flight hardware scan: CPU, RAM and the NVIDIA GPU.
 async fn scan_host() -> HostScan {
-    let mut sys = System::new_all();
-    sys.refresh_cpu_specifics(CpuRefreshKind::everything());
-    sys.refresh_memory();
+    // sysinfo's full scan reads /proc and /sys synchronously: run it on the blocking pool.
+    let info = tokio::task::spawn_blocking(|| {
+        let mut sys = System::new_all();
+        sys.refresh_cpu_specifics(CpuRefreshKind::everything());
+        sys.refresh_memory();
 
-    // Get Dynamic CPU & RAM
-    let info = host_info(&sys);
+        // Get Dynamic CPU & RAM
+        host_info(&sys)
+    })
+    .await
+    .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()));
 
     // Probing for NVIDIA GPU. `has_nvidia` only when the card's name and total VRAM were
     // actually read; otherwise the reason is logged and the GPU panes say n/a (INV-18).

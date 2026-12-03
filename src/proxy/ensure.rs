@@ -153,7 +153,7 @@ impl ControlApi {
             endpoint: self.infer_endpoint(),
             vram_used_gb: round1(vram_used_gb().await),
             vram_total_gb: round1(vram_total_gb().await),
-            ram_free_gb: round1(free_ram_gb()),
+            ram_free_gb: round1(free_ram_gb().await),
             profiles: self.profiles.keys().cloned().collect(),
         }
     }

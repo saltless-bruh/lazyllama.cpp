@@ -22,7 +22,7 @@ impl ControlApi {
     pub(crate) async fn oracle(&self, prof: &ProfileMeta) -> Result<(f64, f64), OomInfo> {
         let (need_v, need_r) = estimate_footprint(prof);
         let total_v = vram_total_gb().await;
-        let total_r = total_ram_gb();
+        let total_r = total_ram_gb().await;
         let vram_ok = need_v + self.reserve_vram_gb <= total_v;
         let ram_ok = need_r + self.reserve_ram_gb <= total_r;
         if vram_ok && ram_ok {
