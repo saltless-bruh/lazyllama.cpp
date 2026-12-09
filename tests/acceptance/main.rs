@@ -23,3 +23,9 @@ mod g1_config;
 mod g1_process;
 mod g1_streaming;
 mod g2_structure;
+
+mod g3_cli;
+mod g3_compositional;
+mod g3_headless;
+mod g3_orphan;
+mod g3_survive;

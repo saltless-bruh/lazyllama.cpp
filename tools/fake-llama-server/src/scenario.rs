@@ -20,6 +20,10 @@ pub struct Scenario {
     pub replay_from: Option<PathBuf>,
     #[serde(default)]
     pub oom: Option<OomRule>,
+    /// Binary only: after binding, spawn one child copy of this process that stays alive until
+    /// killed and print `FAKE_WORKER <pid>` (a llama-server router with a model worker).
+    #[serde(default)]
+    pub fork_worker: bool,
     #[serde(default)]
     pub models: Vec<ModelSpec>,
     /// Faults keyed by `"METHOD /path"`, e.g. `"POST /v1/chat/completions"`.
@@ -199,6 +203,17 @@ delay_ms = 10
                 items: vec!["x".into()],
                 delay_ms: 10
             }
+        );
+    }
+
+    /// Verifies: REQ-TST-011/AC1
+    #[test]
+    fn fork_worker_defaults_to_false_and_parses_true() {
+        assert!(!Scenario::from_toml("").unwrap().fork_worker);
+        assert!(
+            Scenario::from_toml("fork_worker = true")
+                .unwrap()
+                .fork_worker
         );
     }
 

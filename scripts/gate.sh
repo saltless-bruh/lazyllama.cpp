@@ -247,12 +247,23 @@ gate_g2() {
   PROTECTED_SINCE=$g1
 }
 
+gate_g3() {
+  add_row 1 "CI green" MANUAL "CI run on vnext HEAD: all jobs pass"
+  run_row 2 "Acceptance suite (G3 tests from T3.0, unmodified)" cargo test --test acceptance --locked g3_
+  add_row 3 "UDS security" MANUAL "T3.3 tests pass (REQ-SEC-008): cargo test --locked uds"
+  run_row 4 "Traceability" python3 "$TOOLS/spec_lint.py" --tests --phase P3
+  add_row D1 "Real host [HW]" MANUAL "user unit with a real llama-server: start; TUI attach/detach; saltnitor status over SSH"
+  add_row V "Independent verification and falsification" MANUAL "verifier ≠ implementer; rubric clean; claims NOT_FALSIFIED: closing the TUI never stops inference; the daemon runs headless under systemd; the CLI works over SSH"
+  PROTECTED_SINCE=v0.2.0
+}
+
 case "${1:-}" in
   counts) suite_counts; exit $? ;;
   G0) gate_g0 ;;
   G1) gate_g1 ;;
   G2) gate_g2 ;;
-  *) echo "usage: scripts/gate.sh G0 | G1 | G2 | counts   (no rows defined for '${1:-}')" >&2; exit 2 ;;
+  G3) gate_g3 ;;
+  *) echo "usage: scripts/gate.sh G0 | G1 | G2 | G3 | counts   (no rows defined for '${1:-}')" >&2; exit 2 ;;
 esac
 
 echo "## Gate $1 — automated rows at $(git rev-parse --short HEAD)"

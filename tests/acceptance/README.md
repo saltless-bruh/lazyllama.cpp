@@ -285,3 +285,40 @@ Row 4a: `src/telemetry does not exist yet (T2.4)` and two `sh -c` with a formatt
 (`command -v {}` preflight) and `src/main.rs:595` (`ss -lptn 'sport = :{}'` port audit). T2.4 replaces the port audit.
 The preflight at `:104` is also a REQ-ARCH-006/AC2 violation, which T2.4's Do field does not name. Whoever moves
 `main.rs`'s preflight (T2.2/T2.8) has to replace it with a direct exec or a `PATH` lookup.
+
+## G3 (T3.0): daemon, clients, orphans
+| File | Proves |
+|---|---|
+| `g3_headless.rs` | `setsid saltnitor daemon </dev/null` (no pty) serves `/healthz` and `/v1/status` with `daemon_state`; no controlling terminal (REQ-DMN-001/AC1) |
+| `g3_survive.rs` | `q` in the TUI mid-stream (REQ-DMN-006/AC1); SIGKILL of a TUI plus a dropped second client mid-stream (REQ-DMN-005/AC1): stream completes, state and runtime PID unchanged |
+| `g3_cli.rs` | `status --json` exits 0 with `daemon_state` (REQ-CLI-001/AC1); with no daemon exit 3, `OFFLINE`, nothing started (REQ-CLI-003/AC1) |
+| `g3_orphan.rs` | SIGKILL and SIGTERM of the daemon: router, forked worker and their process groups gone within 2 s (REQ-SVC-002/AC1) |
+| `g3_compositional.rs` | daemon + CLI + stream + TUI SIGKILL + daemon SIGKILL in one flow (REQ-TST-014/AC1) |
+
+Harness decisions:
+- `Daemon::spawn` (G1) now runs `saltnitor daemon` and gives every daemon a fresh `XDG_RUNTIME_DIR`
+  (`/tmp/sn-<pid>-<n>`, mode 0700, short for the 108-byte socket limit). `run_to_exit` unsets `XDG_RUNTIME_DIR`.
+  No test inherits the real one.
+- G3 daemons are managed: config has `llama_server = <fake-llama-server>`, `runtime_process_mode = "managed"`,
+  `port` (runtime) and `control_port`. The fake binary is built on first use (`cargo build -p fake-llama-server`).
+  `FAKE_SCENARIO` and `FAKE_RECORD` are set on the daemon and reach the child. No `control_token`.
+- The runtime tree is found in `/proc` by the unique `--models-preset <router_ini>` path on its command line.
+  The router is the daemon's child; the worker (`fork_worker = true` in the scenario) is the router's child.
+  Zombies count as gone (they hold no VRAM). Signals go to exact PIDs only (INV-09).
+- "State unchanged" compares `daemon_state` sampled while a stream is in flight and the TUI is attached with the
+  value after the stream ends. Each test asserts the stream is still in flight when the client goes away.
+- Row 4 of gate G3 (`spec_lint.py --tests --phase P3`) stays red until later P3 tasks add their tests.
+
+## G3 red run (against `b040353`, vnext at T3.0)
+`cargo test --test acceptance --locked` (all 26 tests): 6 pass, 20 fail. Nothing fails for another reason.
+
+| Tests | Result | Reason |
+|---|---|---|
+| the 7 `g3_` tests that call `Site::launch` (headless, sigkill, sigterm, tui-quit, client-sigkill, compositional, status-json) | FAILED | `saltnitor daemon` exits 2: clap rejects the unknown subcommand. Panic text: ``exited during startup with ExitStatus(unix_wait_status(512))`` |
+| `g3_cli::g3_status_with_no_daemon_exits_3_*` | FAILED | `saltnitor status` exits 2 (`unexpected argument 'status' found`), expected 3 |
+| the 12 `g1_*` tests that use `Daemon::spawn` (auth x5, byte_exact x4, cancel, streaming, compositional) | FAILED | ``error: unexpected argument 'daemon' found``, exit 2, until T3.1 adds the subcommand |
+| `g1_config` x2, `g1_process`, `g2_structure` x3 | ok | do not start a daemon |
+
+(`cargo test --test acceptance --locked g3_` runs 8 tests and reports 8 failed.)
+CI runs the suite with `-- --skip g3_` as the blocking step and the `g3_` tests in a separate
+`continue-on-error` step until G3 is green.

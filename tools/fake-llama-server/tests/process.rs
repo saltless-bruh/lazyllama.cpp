@@ -211,3 +211,57 @@ fn record_cli_prints_a_liveness_table_and_exit_code() {
     let out = Command::new(BIN).args(["record"]).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+/// Verifies: REQ-TST-011/AC1
+#[test]
+fn fork_worker_spawns_one_surviving_child_that_does_not_fork_again() {
+    let dir = tmpdir("worker");
+    let scenario = dir.join("s.toml");
+    std::fs::write(&scenario, "fork_worker = true\n").unwrap();
+    let mut cmd = Command::new(BIN);
+    cmd.env("FAKE_SCENARIO", &scenario);
+    let mut child = cmd
+        .args(["--port", "0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.starts_with("FAKE_LISTENING "), "unexpected: {line:?}");
+    line.clear();
+    reader.read_line(&mut line).unwrap();
+    let worker: u32 = line
+        .trim()
+        .strip_prefix("FAKE_WORKER ")
+        .unwrap_or_else(|| panic!("unexpected: {line:?}"))
+        .parse()
+        .unwrap();
+    let stat = std::fs::read_to_string(format!("/proc/{worker}/stat")).unwrap();
+    // After the `(comm)` field: state, then the parent pid.
+    let after_comm = stat.rsplit_once(") ").unwrap().1;
+    let ppid: u32 = after_comm.split(' ').nth(1).unwrap().parse().unwrap();
+    assert_eq!(ppid, child.id(), "the worker's parent is not the server");
+    // One level only: no process has the worker as its parent.
+    let grandchildren = std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|e| std::fs::read_to_string(e.ok()?.path().join("stat")).ok())
+        .filter(|s| {
+            s.rsplit_once(") ")
+                .and_then(|(_, rest)| rest.split(' ').nth(1).map(str::to_string))
+                .is_some_and(|p| p == worker.to_string())
+        })
+        .count();
+    assert_eq!(grandchildren, 0, "the worker forked again");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // The worker outlives its parent until it is killed.
+    let alive = std::fs::read_to_string(format!("/proc/{worker}/stat"))
+        .map(|s| !s.contains(") Z "))
+        .unwrap_or(false);
+    let _ = Command::new("kill")
+        .args(["-KILL", &worker.to_string()])
+        .status();
+    assert!(alive, "the worker died with its parent");
+}
