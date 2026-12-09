@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Daemon admin API (T3.3): `/admin/*` on a Unix socket at `$XDG_RUNTIME_DIR/saltnitor/saltnitor.sock`
+  (dir 0700, socket 0600, peer UID must match) and on the loopback listener with a per-start
+  admin token in `$XDG_RUNTIME_DIR/saltnitor/admin.token` (0600). Inference keys get 403 there;
+  the admin token also works on `/v1/*`. The daemon refuses to start without `XDG_RUNTIME_DIR`
+  and refuses root unless `--allow-root`. Routes so far: `GET /admin/session`, `GET /admin/profiles`.
+- Headless daemon (T3.2): `saltnitor daemon` serves `/healthz` and `/v1/*` without a terminal;
+  `/v1/status` adds `daemon_state`, `version`, `api_version`, `runtime`, `resident`,
+  `telemetry`, `startup_residency` and `tasks` (the v0.2 fields stay). A port that cannot be
+  bound exits 1.
 - Subcommands (T3.1): `saltnitor daemon`, `saltnitor tui` (the default), `saltnitor config check`
   (validates and prints the effective config with secrets shown as `***`; exit 0 valid, 2
   invalid), global `--json`. Commands for later phases (`bench`, `runtime`, …) exit 1 with

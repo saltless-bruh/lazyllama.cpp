@@ -450,7 +450,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Files:** `src/daemon/{mod,server,state}.rs`
   - **Done when:** the daemon-state transition table (Appendix E) is fully tested; `/v1/status` is served from daemon state; `setsid saltnitor daemon </dev/null` serves `/healthz`; a daemon started with its port occupied exits non-zero; a background task killed by fault injection is reported in log and status and restarted where safe.
 
-- [ ] **T3.3 — Local admin transport**
+- [x] **T3.3 — Local admin transport**
   - **Reqs:** REQ-DMN-003, REQ-SEC-007/AC1, REQ-SEC-008, REQ-SEC-010
   - **Depends:** T3.2
   - **Files:** `src/daemon/admin.rs`

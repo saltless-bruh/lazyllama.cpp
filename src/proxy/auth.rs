@@ -111,8 +111,37 @@ pub const POLICY: &[RoutePolicy] = &[
     },
 ];
 
+/// Appendix A `/admin/*`: one rule for every admin route (UDS peer-cred or the admin token).
+/// Kept apart from `POLICY`, which is the proxy's route table (REQ-PRX-001/AC1); the admin
+/// routes live in the daemon (`daemon::admin`).
+pub const ADMIN_POLICY: RoutePolicy = RoutePolicy {
+    path: "/admin/*",
+    methods: &[Method::GET, Method::POST],
+    auth: Auth::Required,
+    scope: Scope::Admin,
+    query_token_compat: false,
+};
+
 pub fn policy_for(path: &str) -> Option<&'static RoutePolicy> {
+    if path.starts_with("/admin/") {
+        return Some(&ADMIN_POLICY);
+    }
     POLICY.iter().find(|p| p.path == path)
+}
+
+/// A connection accepted on the daemon's Unix socket; the listener already checked the peer
+/// UID (REQ-SEC-008/AC2), so such a request carries admin credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UdsPeer {
+    pub uid: u32,
+}
+
+/// The admin credential a request carried, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminCred {
+    None,
+    Uds,
+    Token,
 }
 
 /// What the request presented, reduced to booleans so the decision is a pure function.
@@ -125,12 +154,34 @@ pub struct Presented {
     pub is_get: bool,
 }
 
-/// The policy decision (REQ-SEC-001/AC2): `Ok` = pass, else the error code to render.
+/// The policy decision (REQ-SEC-001/AC2) for a request without admin credentials.
 pub fn decide(policy: &RoutePolicy, method: &Method, p: Presented) -> Result<(), ErrorCode> {
+    decide_with_admin(policy, method, p, AdminCred::None)
+}
+
+/// The policy decision (REQ-SEC-001/AC2, REQ-SEC-007/AC1): `Ok` = pass, else the error code.
+/// Admin credentials grant every scope; admin scope is never open, not even when no inference
+/// token is configured, and inference keys never grant it.
+pub fn decide_with_admin(
+    policy: &RoutePolicy,
+    method: &Method,
+    p: Presented,
+    admin: AdminCred,
+) -> Result<(), ErrorCode> {
     if !policy.methods.contains(method) {
         return Err(ErrorCode::EndpointNotSupported);
     }
-    if policy.auth == Auth::Public || !p.token_configured {
+    if policy.auth == Auth::Public || admin != AdminCred::None {
+        return Ok(());
+    }
+    if policy.scope == Scope::Admin {
+        return Err(if p.bearer_valid {
+            ErrorCode::AuthForbidden
+        } else {
+            ErrorCode::AuthRequired
+        });
+    }
+    if !p.token_configured {
         return Ok(());
     }
     let via_query = policy.query_token_compat && p.allow_query && p.is_get && p.query_valid;
@@ -139,7 +190,7 @@ pub fn decide(policy: &RoutePolicy, method: &Method, p: Presented) -> Result<(),
     }
     match policy.scope {
         Scope::None | Scope::Inference => Ok(()),
-        Scope::Admin => Err(ErrorCode::AuthForbidden), // inference keys never grant admin (P3 adds admin tokens)
+        Scope::Admin => Err(ErrorCode::AuthForbidden), // inference keys never grant admin
     }
 }
 
@@ -186,6 +237,8 @@ fn strip_query_token(uri: &Uri) -> Uri {
 
 pub struct AuthState {
     token: Option<String>,
+    /// The daemon's admin token; `None` on a listener without the admin API (nothing grants admin).
+    admin_token: Option<String>,
     allow_query_token: bool,
     log: Box<dyn Fn(String) + Send + Sync>,
     last_failure: Mutex<HashMap<IpAddr, Instant>>,
@@ -197,8 +250,19 @@ impl AuthState {
         allow_query_token: bool,
         log: impl Fn(String) + Send + Sync + 'static,
     ) -> Arc<Self> {
+        Self::with_admin(token, None, allow_query_token, log)
+    }
+
+    /// Like `new`, with the admin API enabled and guarded by `admin_token` (REQ-SEC-007).
+    pub fn with_admin(
+        token: Option<String>,
+        admin_token: Option<String>,
+        allow_query_token: bool,
+        log: impl Fn(String) + Send + Sync + 'static,
+    ) -> Arc<Self> {
         Arc::new(Self {
             token,
+            admin_token,
             allow_query_token,
             log: Box::new(log),
             last_failure: Mutex::new(HashMap::new()),
@@ -246,12 +310,19 @@ pub async fn middleware(
         ))
         .into_response();
     };
-    let bearer_valid = req
+    let bearer = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(bearer_from_header)
-        .is_some_and(|t| token_matches(auth.token.as_deref(), t));
+        .and_then(bearer_from_header);
+    let bearer_valid = bearer.is_some_and(|t| token_matches(auth.token.as_deref(), t));
+    let admin = if req.extensions().get::<ConnectInfo<UdsPeer>>().is_some() {
+        AdminCred::Uds
+    } else if bearer.is_some_and(|t| token_matches(auth.admin_token.as_deref(), t)) {
+        AdminCred::Token
+    } else {
+        AdminCred::None
+    };
     let query_valid =
         query_token(req.uri()).is_some_and(|t| token_matches(auth.token.as_deref(), &t));
     let presented = Presented {
@@ -261,7 +332,7 @@ pub async fn middleware(
         allow_query: auth.allow_query_token,
         is_get: method == Method::GET,
     };
-    match decide(policy, &method, presented) {
+    match decide_with_admin(policy, &method, presented, admin) {
         Ok(()) => {
             if query_valid {
                 *req.uri_mut() = strip_query_token(req.uri());

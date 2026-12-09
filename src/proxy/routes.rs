@@ -122,21 +122,32 @@ fn handler_for(path: &str) -> Option<MethodRouter<Arc<ControlApi>>> {
 }
 
 /// The router: one route per policy row, the auth layer over everything, default-deny fallback.
+/// `admin` holds the daemon's `/admin/*` routes; without it, admin paths are not registered.
 pub fn router(api: Arc<ControlApi>, auth: Arc<crate::auth::AuthState>) -> Result<Router, String> {
+    router_with_admin(api, auth, None)
+}
+
+pub fn router_with_admin(
+    api: Arc<ControlApi>,
+    auth: Arc<crate::auth::AuthState>,
+    admin: Option<Router>,
+) -> Result<Router, String> {
     let mut r = Router::new();
     for p in crate::auth::POLICY {
         let h =
             handler_for(p.path).ok_or_else(|| format!("policy entry {} has no handler", p.path))?;
         r = r.route(p.path, h);
     }
-    Ok(r.fallback(h_not_supported)
-        .layer(axum::middleware::from_fn_with_state(
-            auth,
-            crate::auth::middleware,
-        ))
-        // Outermost (added last): the id exists before auth runs, so every envelope carries it.
-        .layer(axum::middleware::from_fn(streaming::request_id_middleware))
-        .with_state(api))
+    let mut r = r.fallback(h_not_supported).with_state(api);
+    if let Some(admin) = admin {
+        r = r.merge(admin);
+    }
+    Ok(r.layer(axum::middleware::from_fn_with_state(
+        auth,
+        crate::auth::middleware,
+    ))
+    // Outermost (added last): the id exists before auth runs, so every envelope carries it.
+    .layer(axum::middleware::from_fn(streaming::request_id_middleware)))
 }
 
 /// The full app (auth, request ids, routes) over `api`, logging auth decisions to its event channel.
@@ -151,6 +162,25 @@ pub fn app(api: Arc<ControlApi>) -> Result<Router, String> {
         },
     );
     router(api, auth)
+}
+
+/// The daemon's app: `app` plus the admin routes, guarded by the admin token or a UDS peer.
+pub fn app_with_admin(
+    api: Arc<ControlApi>,
+    admin: Router,
+    admin_token: String,
+) -> Result<Router, String> {
+    let log_tx = api.tx.clone();
+    let auth = crate::auth::AuthState::with_admin(
+        api.control_token.clone(),
+        Some(admin_token),
+        api.allow_query_token,
+        move |line| {
+            // ignored: a full or closed log channel drops the line; logging must never block or fail the caller
+            let _ = log_tx.try_send(Event::LogLine(line));
+        },
+    );
+    router_with_admin(api, auth, Some(admin))
 }
 
 /// Spawn from the v0.2 start-up: `tokio::spawn(control_api::serve(api, addr));`

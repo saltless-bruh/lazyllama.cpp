@@ -26,7 +26,7 @@ pub mod streaming;
 mod tests;
 
 pub use ensure::{EnsureOutcome, EnsureRequest, EnsureResponse, ProgressSink, Stage, StatusOut};
-pub use routes::{HANDLER_PATHS, app, router, serve};
+pub use routes::{HANDLER_PATHS, app, app_with_admin, router, router_with_admin, serve};
 use streaming::ProxyLimits;
 
 // ───────────────────────── profile metadata (oracle only) ─────────────────────────

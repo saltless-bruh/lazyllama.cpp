@@ -52,6 +52,7 @@ pub struct DaemonProc {
     pub home: ShortDir,
     pub run: ShortDir,
     log: PathBuf,
+    env: Vec<(String, String)>,
 }
 
 impl DaemonProc {
@@ -76,27 +77,26 @@ impl DaemonProc {
         );
         std::fs::write(cfg_dir.join("config.toml"), config).unwrap();
         let log = home.0.join("daemon.log");
-        let out = std::fs::File::create(&log).unwrap();
-        let mut cmd = Command::new("setsid");
-        cmd.arg(env!("CARGO_BIN_EXE_saltnitor"))
-            .arg("daemon")
-            .env("HOME", &home.0)
-            .env("XDG_RUNTIME_DIR", &run.0)
-            .env_remove("XDG_CONFIG_HOME")
-            .stdin(Stdio::null())
-            .stdout(out.try_clone().unwrap())
-            .stderr(out);
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        let child = cmd.spawn().unwrap();
+        let env: Vec<(String, String)> = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let child = spawn(&home, &run, &log, &env);
         DaemonProc {
             child,
             control_port,
             home,
             run,
             log,
+            env,
         }
+    }
+
+    /// SIGKILL this daemon and start a new one with the same dirs, config and environment.
+    pub fn respawn(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.child = spawn(&self.home, &self.run, &self.log, &self.env);
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -126,6 +126,27 @@ impl DaemonProc {
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
+}
+
+fn spawn(home: &ShortDir, run: &ShortDir, log: &Path, env: &[(String, String)]) -> Child {
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .unwrap();
+    let mut cmd = Command::new("setsid");
+    cmd.arg(env!("CARGO_BIN_EXE_saltnitor"))
+        .arg("daemon")
+        .env("HOME", &home.0)
+        .env("XDG_RUNTIME_DIR", &run.0)
+        .env_remove("XDG_CONFIG_HOME")
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().unwrap())
+        .stderr(out);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.spawn().unwrap()
 }
 
 impl Drop for DaemonProc {

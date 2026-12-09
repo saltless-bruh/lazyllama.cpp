@@ -226,3 +226,43 @@ proptest! {
         prop_assert!(saltnitor::auth::token_matches(Some(TOKEN), TOKEN));
     }
 }
+
+/// Verifies: REQ-SEC-007/AC1
+#[test]
+fn admin_routes_need_a_uds_peer_or_the_admin_token() {
+    use saltnitor::auth::{AdminCred, decide_with_admin, policy_for};
+    use saltnitor::error::ErrorCode;
+    let admin = policy_for("/admin/session").expect("one row covers /admin/*");
+    let status = policy_for("/v1/status").unwrap();
+    let p = |token_configured, bearer_valid| Presented {
+        token_configured,
+        bearer_valid,
+        query_valid: false,
+        allow_query: false,
+        is_get: true,
+    };
+    let g = Method::GET;
+    assert_eq!(
+        decide_with_admin(admin, &g, p(false, false), AdminCred::Uds),
+        Ok(())
+    );
+    assert_eq!(
+        decide_with_admin(admin, &g, p(true, false), AdminCred::Token),
+        Ok(())
+    );
+    assert_eq!(
+        decide_with_admin(admin, &g, p(true, true), AdminCred::None),
+        Err(ErrorCode::AuthForbidden),
+        "an inference key never grants admin"
+    );
+    assert_eq!(
+        decide_with_admin(admin, &g, p(false, false), AdminCred::None),
+        Err(ErrorCode::AuthRequired),
+        "admin is never open, even with no inference token configured"
+    );
+    assert_eq!(
+        decide_with_admin(status, &g, p(true, false), AdminCred::Token),
+        Ok(()),
+        "admin scope includes inference scope"
+    );
+}

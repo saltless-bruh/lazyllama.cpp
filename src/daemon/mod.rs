@@ -1,8 +1,11 @@
 //! The headless daemon (REQ-DMN-001, REQ-DMN-002): owns state, the proxy and the runtime.
 //! Clients (TUI, CLI) only talk to it.
+pub mod admin;
+pub mod paths;
 pub mod server;
 pub mod state;
 pub mod tasks;
+pub mod token;
 pub mod wire;
 
 use crate::cli::{Cli, Exit};
@@ -24,7 +27,18 @@ pub struct DaemonOpts {
 }
 
 /// Run the daemon until SIGTERM/SIGINT. Bind failures exit non-zero (REQ-ERR-005/AC2).
-pub async fn run(cli: Cli, _opts: DaemonOpts) -> Exit {
+pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
+    if let Some(msg) = admin::root_refusal(rustix::process::geteuid().as_raw(), opts.allow_root) {
+        eprintln!("{msg}");
+        return Exit::Error;
+    }
+    let paths = match paths::RuntimePaths::from_env(&|k| std::env::var(k).ok()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("saltnitor: {e}");
+            return Exit::Error;
+        }
+    };
     let settings = match tokio::task::spawn_blocking(move || {
         let s = startup::load_settings(cli);
         startup::preflight();
@@ -55,22 +69,32 @@ pub async fn run(cli: Cli, _opts: DaemonOpts) -> Exit {
             return Exit::Error;
         }
     };
-    let app = match proxy_app(&settings, &tx, &shared) {
-        Ok(a) => a,
+    let (app, uds) = match admin_side(&paths, &settings, &tx, &shared) {
+        Ok(v) => v,
         Err(e) => {
             eprintln!("saltnitor: {e}");
             return Exit::Error;
         }
     };
+    let tcp_app = app.clone();
     let proxy = tokio::spawn(async move {
         // ignored: serve returns only when the listener fails; the watcher below reports that
         let _ = axum::serve(
             listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
+            tcp_app.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .await;
     });
     tasks::watch_once(shared.tasks.clone(), "proxy", tx.clone(), proxy);
+    let socket = tokio::spawn(async move {
+        // ignored: as above; the watcher reports the end of the socket listener
+        let _ = axum::serve(
+            uds,
+            app.into_make_service_with_connect_info::<crate::proxy::auth::UdsPeer>(),
+        )
+        .await;
+    });
+    tasks::watch_once(shared.tasks.clone(), "admin_socket", tx.clone(), socket);
     spawn_producers(&settings, &scan, &shared, &tx);
     shared.apply(Input::Started);
     shared.log(format!("saltnitor: daemon ready on {addr}"));
@@ -90,16 +114,61 @@ fn host_facts(scan: &HostScan) -> HostFacts {
     }
 }
 
-fn proxy_app(
+/// The runtime dir, the admin token, the socket and the full app (proxy + admin routes).
+fn admin_side(
+    paths: &paths::RuntimePaths,
     settings: &Settings,
     tx: &mpsc::Sender<Event>,
     shared: &Arc<Shared>,
-) -> Result<axum::Router, String> {
+) -> Result<(axum::Router, admin::PeerCheckedUds), String> {
+    let fail = |what: &str, e: std::io::Error| format!("{what}: {e}");
+    paths
+        .ensure_dir()
+        .map_err(|e| fail(&format!("cannot create {}", paths.dir.display()), e))?;
+    let token = token::AdminToken::generate_and_write(&paths.token)
+        .map_err(|e| fail(&format!("cannot write {}", paths.token.display()), e))?;
+    let uds = admin::bind_socket(&paths.socket)
+        .map_err(|e| fail(&format!("cannot bind {}", paths.socket.display()), e))?;
+    let uid = rustix::process::getuid().as_raw();
     let api = startup::control_api(settings, tx)?.status_source(shared.clone());
     if let Some(w) = startup::query_token_warning(settings) {
         shared.log(w.to_string());
     }
-    crate::proxy::app(Arc::new(api))
+    let ctx = Arc::new(admin_ctx(settings, shared));
+    let app = crate::proxy::app_with_admin(
+        Arc::new(api),
+        admin::routes(ctx),
+        token.secret().to_string(),
+    )?;
+    Ok((app, admin::PeerCheckedUds::new(uds, uid)))
+}
+
+fn admin_ctx(s: &Settings, shared: &Arc<Shared>) -> admin::AdminCtx {
+    let c = &s.toml_conf;
+    admin::AdminCtx {
+        shared: shared.clone(),
+        settings: admin::ClientSettings {
+            host: s.host.clone(),
+            port: s.port,
+            service_name: s.service_name.clone(),
+            default_ngl: s.ngl,
+            default_ctx: s.ctx,
+            router_ini: c.router_ini.clone(),
+            term_grace_ms: c.process.term_grace_ms,
+            control_port: c.control_port.unwrap_or(8765),
+        },
+        profiles: c
+            .profiles
+            .iter()
+            .map(|(id, p)| admin::ProfileInfo {
+                id: id.clone(),
+                model: p.model.clone(),
+                offload: p.offload,
+                est_vram_gb: p.est_vram_gb,
+                est_ram_gb: p.est_ram_gb,
+            })
+            .collect(),
+    }
 }
 
 fn spawn_producers(s: &Settings, scan: &HostScan, shared: &Arc<Shared>, tx: &mpsc::Sender<Event>) {
