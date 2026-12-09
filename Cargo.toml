@@ -46,6 +46,7 @@ hardware-tests = []   # REQ-CI-002: GPU / real-runtime tests sit behind this + #
 
 [dev-dependencies]
 fake-llama-server = { path = "tools/fake-llama-server", version = "0.0.0" }
+assert_cmd = "2"            # T3.1 names it: black-box CLI tests (REQ-CLI-*); MIT/Apache-2.0
 insta = "1.48.0"
 portable-pty = "0.9.0"
 proptest = "1.5"

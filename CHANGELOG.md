@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Subcommands (T3.1): `saltnitor daemon`, `saltnitor tui` (the default), `saltnitor config check`
+  (validates and prints the effective config with secrets shown as `***`; exit 0 valid, 2
+  invalid), global `--json`. Commands for later phases (`bench`, `runtime`, …) exit 1 with
+  "not available in this version". Exit codes: 0 ok, 1 error, 2 usage/config, 3 daemon
+  unreachable, 4 unauthorized, 5 rejected, 6 verification failed.
+
 ### Removed
 - `legacy.zip` (pre-control-API sources from May 2026): every file matched a committed
   revision of `src/` (checked with `git log --all -p -- src/`), so the archive was dropped

@@ -1,14 +1,24 @@
 //! Config schema types: the strict v1 shape, its defaults, and where a config was loaded from.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub const SCHEMA_VERSION: u32 = 1;
 /// §6 default for `max_body_bytes` (32 MiB); consumed by the proxy body limit (REQ-PRX-017).
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 33_554_432;
+/// §6 `shutdown_grace_ms`: how long in-flight requests may finish after SIGTERM (REQ-PRX-012).
+pub const SHUTDOWN_GRACE_MS: u64 = 30_000;
+/// §6 `timeouts.health_probe_ms`: one runtime `/health` probe (REQ-RT-016).
+pub const HEALTH_PROBE_MS: u64 = 2_000;
+/// §6 `timeouts.model_load_ms`: how long a runtime start may take to become healthy.
+pub const MODEL_LOAD_MS: u64 = 300_000;
+/// §6 `nfr.startup_ms`: daemon start to first accepted connection (REQ-NFR-004).
+pub const STARTUP_MS: u64 = 2_000;
+/// §6 `nfr.tui_input_latency_ms`: key press to render (REQ-NFR-003).
+pub const TUI_INPUT_LATENCY_MS: u64 = 100;
 
-#[derive(Deserialize, Debug, Clone, Default, PartialEq)]
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigV1 {
     pub schema_version: Option<u32>,
@@ -38,7 +48,7 @@ pub struct ConfigV1 {
 }
 
 /// §6 defaults: connect 5 000 ms, first byte 600 000 ms, idle between chunks 120 000 ms.
-#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Timeouts {
     pub connect_ms: u64,
@@ -56,7 +66,7 @@ impl Default for Timeouts {
 }
 
 /// §6 default: `process.term_grace_ms` 5 000.
-#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct ProcessCfg {
     pub term_grace_ms: u64,
@@ -69,7 +79,7 @@ impl Default for ProcessCfg {
     }
 }
 
-#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileV1 {
     pub model: String,

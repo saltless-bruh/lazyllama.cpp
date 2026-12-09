@@ -1,8 +1,8 @@
 use clap::Parser;
-use saltnitor::{cli::Cli, startup};
+use saltnitor::cli::{self, Cli};
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
-    startup::run(cli).await
+async fn main() {
+    let exit = cli::run(Cli::parse()).await;
+    std::process::exit(exit.code());
 }

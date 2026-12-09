@@ -102,7 +102,7 @@ you ALL=(root) NOPASSWD: /usr/bin/systemctl start llama-router, \
 ```
 
 ### 3. Tell Saltnitor about the models in `config.toml`
-Saltnitor reads `--config <path>`, else `$XDG_CONFIG_HOME/saltnitor/config.toml`, else `~/.config/saltnitor/config.toml`. The file is **strict**: a syntax error, a wrong type or an unknown key makes Saltnitor print the file, line, key and expectation and **exit with status 2**. It never falls back to defaults. CLI flags override the file. Profile keys **must match the `router.ini` section names**.
+Saltnitor reads `--config <path>`, else `$XDG_CONFIG_HOME/saltnitor/config.toml`, else `~/.config/saltnitor/config.toml`. The file is **strict**: a syntax error, a wrong type or an unknown key makes Saltnitor print the file, line, key and expectation and **exit with status 2**. It never falls back to defaults. CLI flags override the file. Profile keys **must match the `router.ini` section names**. Run `saltnitor config check [--config <path>]` to validate a file without starting anything.
 
 ```toml
 control_port = 8765

@@ -438,7 +438,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** black-box tests: the daemon serves with no TTY; the TUI quits mid-stream and the stream completes; `status --json` has `daemon_state`; SIGKILL of a client leaves the daemon unchanged; SIGKILL of the daemon leaves no runtime orphan within 2 s. Compositional: daemon + fake runtime + CLI + a streaming client + TUI detach in one flow.
   - **Done when:** red for the right reasons; operator-approved.
 
-- [ ] **T3.1 — CLI skeleton and `config check`**
+- [x] **T3.1 — CLI skeleton and `config check`**
   - **Reqs:** REQ-CLI-001, REQ-CLI-003, REQ-CLI-004, REQ-CLI-005, REQ-CFG-013
   - **Files:** `src/cli/**`, `src/main.rs`
   - **Do:** clap subcommands `daemon`, `tui` (default), `status`, `config check`, plus placeholders that exit 1 with "not available in this version"; global `--json`; `NO_COLOR`.
