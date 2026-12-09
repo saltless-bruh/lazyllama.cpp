@@ -444,7 +444,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** clap subcommands `daemon`, `tui` (default), `status`, `config check`, plus placeholders that exit 1 with "not available in this version"; global `--json`; `NO_COLOR`.
   - **Done when:** `assert_cmd` tests cover `config check` exit codes 0/2 and a placeholder exiting 1.
 
-- [ ] **T3.2 — Daemon core and state machine** · *test-first*
+- [x] **T3.2 — Daemon core and state machine** · *test-first*
   - **Reqs:** REQ-DMN-001, REQ-DMN-002, REQ-DMN-007/AC1, REQ-ARCH-005, REQ-PRX-015, REQ-ERR-004/AC2, REQ-ERR-005/AC2
   - **Depends:** T3.1
   - **Files:** `src/daemon/{mod,server,state}.rs`

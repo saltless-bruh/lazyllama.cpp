@@ -77,6 +77,7 @@ fn drop_nulls(v: Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
     use super::*;
 
     /// Verifies: REQ-CFG-013/AC1

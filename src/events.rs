@@ -41,9 +41,32 @@ pub enum Event {
     PortAudit(String),
     /// Control API → the currently-resident model changed (reflects headless swaps in the TUI)
     ActiveModelSet(String),
+    /// A supervised daemon task ended (REQ-ERR-004/AC2); `restartable` says whether it restarts.
+    TaskFailed {
+        name: String,
+        error: String,
+        restartable: bool,
+    },
+    /// Proxy → a model load began / ended (drives `daemon_state`, REQ-DMN-007/AC1).
+    LoadStarted {
+        profile: String,
+    },
+    LoadFinished {
+        profile: String,
+        outcome: LoadOutcome,
+    },
     /// A background failure the operator must see (REQ-ERR-005/AC1)
     Error {
         source: String,
         message: String,
     },
+}
+
+/// How a model load ended.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoadOutcome {
+    Ok,
+    Oom,
+    Failed(String),
 }

@@ -61,6 +61,8 @@ pub fn apply_event(app: &mut App, event: Event) {
             app.active_model = m.clone();
             app.add_log(format!(">>> EXTERNAL: resident model is now {}", m));
         }
+        // Daemon-side bookkeeping: the TUI sees its effects through log lines and status.
+        Event::TaskFailed { .. } | Event::LoadStarted { .. } | Event::LoadFinished { .. } => {}
         Event::Error { source, message } => {
             if source == "interrogator" {
                 // Show why the strike failed in the deck instead of leaving "Sending payload...".

@@ -26,7 +26,7 @@ pub mod streaming;
 mod tests;
 
 pub use ensure::{EnsureOutcome, EnsureRequest, EnsureResponse, ProgressSink, Stage, StatusOut};
-pub use routes::{HANDLER_PATHS, router, serve};
+pub use routes::{HANDLER_PATHS, app, router, serve};
 use streaming::ProxyLimits;
 
 // ───────────────────────── profile metadata (oracle only) ─────────────────────────
@@ -55,6 +55,13 @@ pub struct ControlApi {
     http: reqwest::Client,
     limits: ProxyLimits,
     ensure_lock: Mutex<()>, // serialize ensures (don't fire two loads at once)
+    /// Set by the daemon: `/v1/status` is then built from daemon state (REQ-PRX-015/AC1).
+    status_source: Option<std::sync::Arc<dyn StatusSource>>,
+}
+
+/// Daemon state as `/v1/status` fields (`daemon_state`, `runtime`, `resident`, …).
+pub trait StatusSource: Send + Sync {
+    fn status_fields(&self) -> serde_json::Map<String, serde_json::Value>;
 }
 
 impl ControlApi {
@@ -83,6 +90,7 @@ impl ControlApi {
             http: streaming::upstream_client(&ProxyLimits::default())?,
             limits: ProxyLimits::default(),
             ensure_lock: Mutex::new(()),
+            status_source: None,
         })
     }
 
@@ -97,6 +105,17 @@ impl ControlApi {
     pub fn allow_query_token(mut self, allow: bool) -> Self {
         self.allow_query_token = allow;
         self
+    }
+
+    /// Build `/v1/status` from daemon state (the daemon calls this; the TUI-era path does not).
+    pub fn status_source(mut self, src: std::sync::Arc<dyn StatusSource>) -> Self {
+        self.status_source = Some(src);
+        self
+    }
+
+    async fn emit(&self, ev: Event) {
+        // ignored: send fails only when the event receiver is gone (shutting down), so there is no one left to tell
+        let _ = self.tx.send(ev).await;
     }
 
     fn infer_endpoint(&self) -> String {

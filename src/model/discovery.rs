@@ -4,7 +4,11 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 /// Task D: ping the router's model manifest endpoint and publish the model ids.
-pub fn spawn_models_poller(tx: mpsc::Sender<Event>, host: String, port: u16) {
+pub fn spawn_models_poller(
+    tx: mpsc::Sender<Event>,
+    host: String,
+    port: u16,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let client = reqwest::Client::new();
         loop {
@@ -28,5 +32,5 @@ pub fn spawn_models_poller(tx: mpsc::Sender<Event>, host: String, port: u16) {
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
-    });
+    })
 }

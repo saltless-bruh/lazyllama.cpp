@@ -7,7 +7,10 @@ use std::time::Duration;
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 use tokio::sync::mpsc;
 
-pub fn spawn_hw_poller(tx_hw: mpsc::Sender<Event>, has_nvidia: bool) {
+pub fn spawn_hw_poller(
+    tx_hw: mpsc::Sender<Event>,
+    has_nvidia: bool,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // Note: sysinfo 0.30+ requires ProcessRefreshKind to get process memory
         use sysinfo::ProcessRefreshKind;
@@ -103,7 +106,7 @@ pub fn spawn_hw_poller(tx_hw: mpsc::Sender<Event>, has_nvidia: bool) {
             // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
             let _ = tx_hw.send(Event::Tick).await;
         }
-    });
+    })
 }
 
 /// One poll's synchronous host readings (blocking: runs on the blocking pool).

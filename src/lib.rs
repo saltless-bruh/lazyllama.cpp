@@ -6,6 +6,7 @@ pub mod cli;
 pub mod config;
 pub mod config_v1;
 pub mod control_api;
+pub mod daemon;
 pub mod error;
 pub mod events;
 pub mod gpu;

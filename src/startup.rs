@@ -17,29 +17,29 @@ use tokio::sync::mpsc;
 type BoxError = Box<dyn std::error::Error>;
 
 /// Settings resolved from the config file, the environment and the CLI flags.
-struct Settings {
-    toml_conf: ConfigV1,
-    config_notes: Vec<String>,
-    control_token: Option<String>,
-    proxy_limits: proxy_stream::ProxyLimits,
-    port: u16,
-    host: String,
-    service_name: String,
-    ngl: i32,
-    ctx: i32,
+pub(crate) struct Settings {
+    pub(crate) toml_conf: ConfigV1,
+    pub(crate) config_notes: Vec<String>,
+    pub(crate) control_token: Option<String>,
+    pub(crate) proxy_limits: proxy_stream::ProxyLimits,
+    pub(crate) port: u16,
+    pub(crate) host: String,
+    pub(crate) service_name: String,
+    pub(crate) ngl: i32,
+    pub(crate) ctx: i32,
 }
 
 /// What the host and GPU probe found.
-struct HostScan {
-    info: HostInfo,
-    gpu_name: String,
-    vram_total: f64,
-    has_nvidia: bool,
-    gpu_probe_note: Option<String>,
+pub(crate) struct HostScan {
+    pub(crate) info: HostInfo,
+    pub(crate) gpu_name: String,
+    pub(crate) vram_total: f64,
+    pub(crate) has_nvidia: bool,
+    pub(crate) gpu_probe_note: Option<String>,
 }
 
 /// Oracle metadata per profile, in the shape `control_api` consumes.
-fn profile_metas(cfg: &config::ConfigV1) -> HashMap<String, control_api::ProfileMeta> {
+pub(crate) fn profile_metas(cfg: &config::ConfigV1) -> HashMap<String, control_api::ProfileMeta> {
     cfg.profiles
         .iter()
         .map(|(id, p)| {
@@ -80,7 +80,7 @@ pub async fn run(cli: Cli) -> Result<(), BoxError> {
 }
 
 /// Load and validate the configuration; exits the process on invalid config or a bad HTTP setup.
-fn load_settings(cli: Cli) -> Settings {
+pub(crate) fn load_settings(cli: Cli) -> Settings {
     // 0. Parse Command Line Arguments (done by the caller)
     let loaded = match config::load(cli.config.as_deref(), &|k| std::env::var(k).ok()) {
         Ok(l) => l,
@@ -144,7 +144,7 @@ fn load_settings(cli: Cli) -> Settings {
 }
 
 /// Enforce pre-flight checks; exits the process when a required tool is missing.
-fn preflight() {
+pub(crate) fn preflight() {
     if let Err(e) = service::preflight::check_dependencies() {
         eprintln!("\n[!] SALTNITOR BOOT SEQUENCE HALTED");
         eprintln!("[!] {}", e);
@@ -156,7 +156,7 @@ fn preflight() {
 }
 
 /// Pre-flight hardware scan: CPU, RAM and the NVIDIA GPU.
-async fn scan_host() -> HostScan {
+pub(crate) async fn scan_host() -> HostScan {
     // sysinfo's full scan reads /proc and /sys synchronously: run it on the blocking pool.
     let info = tokio::task::spawn_blocking(|| {
         let mut sys = System::new_all();
@@ -239,6 +239,36 @@ fn build_app(s: &Settings, scan: &HostScan) -> App {
     app
 }
 
+/// Build the control API from settings (shared by the v0.2 start-up and the daemon).
+pub(crate) fn control_api(
+    s: &Settings,
+    tx: &mpsc::Sender<Event>,
+) -> Result<control_api::ControlApi, String> {
+    let conf = &s.toml_conf;
+    control_api::ControlApi::new(
+        profile_metas(conf),
+        conf.router_base
+            .clone()
+            .unwrap_or_else(|| format!("http://{}:{}", s.host, s.port)),
+        conf.infer_bearer.clone(),
+        s.control_token.clone(),
+        conf.reserve_vram_gb.unwrap_or(0.8),
+        conf.reserve_ram_gb.unwrap_or(1.0),
+        tx.clone(),
+    )
+    .and_then(|c| {
+        c.allow_query_token(conf.allow_query_token.unwrap_or(false))
+            .limits(s.proxy_limits)
+    })
+}
+
+/// The `allow_query_token` warning, when it applies.
+pub(crate) fn query_token_warning(s: &Settings) -> Option<&'static str> {
+    s.toml_conf.allow_query_token.unwrap_or(false).then_some(
+        "saltnitor: security: allow_query_token=true — ?token= is accepted on GET /v1/ensure/stream only; the value is redacted in logs",
+    )
+}
+
 /// Headless Control API (Saltcode native-router bridge). Sits in front of llama.cpp's native
 /// router (--models-preset). Provides the VRAM oracle + /v1/ensure that the router itself lacks.
 /// Binds 127.0.0.1 only.
@@ -247,30 +277,12 @@ fn spawn_control_api(
     app: &mut App,
     tx: &mpsc::Sender<Event>,
 ) -> Result<(), BoxError> {
-    let conf = &s.toml_conf;
-    let controller = Arc::new(
-        control_api::ControlApi::new(
-            profile_metas(conf),
-            conf.router_base
-                .clone()
-                .unwrap_or_else(|| format!("http://{}:{}", s.host, s.port)),
-            conf.infer_bearer.clone(),
-            s.control_token.clone(),
-            conf.reserve_vram_gb.unwrap_or(0.8),
-            conf.reserve_ram_gb.unwrap_or(1.0),
-            tx.clone(),
-        )
-        .and_then(|c| {
-            c.allow_query_token(conf.allow_query_token.unwrap_or(false))
-                .limits(s.proxy_limits)
-        })?,
-    );
-    if conf.allow_query_token.unwrap_or(false) {
-        let warning = "saltnitor: security: allow_query_token=true — ?token= is accepted on GET /v1/ensure/stream only; the value is redacted in logs";
+    let controller = Arc::new(control_api(s, tx)?);
+    if let Some(warning) = query_token_warning(s) {
         eprintln!("{warning}");
         app.add_log(warning.to_string());
     }
-    let control_port = conf.control_port.unwrap_or(8765);
+    let control_port = s.toml_conf.control_port.unwrap_or(8765);
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], control_port));
     tokio::spawn(async move {
         control_api::serve(controller, addr).await;

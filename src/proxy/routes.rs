@@ -139,10 +139,9 @@ pub fn router(api: Arc<ControlApi>, auth: Arc<crate::auth::AuthState>) -> Result
         .with_state(api))
 }
 
-/// Spawn from main.rs: `tokio::spawn(control_api::serve(api, addr));`
-pub async fn serve(api: Arc<ControlApi>, addr: std::net::SocketAddr) {
+/// The full app (auth, request ids, routes) over `api`, logging auth decisions to its event channel.
+pub fn app(api: Arc<ControlApi>) -> Result<Router, String> {
     let log_tx = api.tx.clone();
-    let api_tx = api.tx.clone();
     let auth = crate::auth::AuthState::new(
         api.control_token.clone(),
         api.allow_query_token,
@@ -151,7 +150,13 @@ pub async fn serve(api: Arc<ControlApi>, addr: std::net::SocketAddr) {
             let _ = log_tx.try_send(Event::LogLine(line));
         },
     );
-    let app = match router(api, auth) {
+    router(api, auth)
+}
+
+/// Spawn from the v0.2 start-up: `tokio::spawn(control_api::serve(api, addr));`
+pub async fn serve(api: Arc<ControlApi>, addr: std::net::SocketAddr) {
+    let api_tx = api.tx.clone();
+    let app = match app(api) {
         Ok(a) => a,
         Err(e) => {
             // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell

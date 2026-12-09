@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use super::ControlApi;
-use crate::events::Event;
+use crate::events::{Event, LoadOutcome};
 use crate::model::oracle::{OomInfo, basename, round1};
 use crate::telemetry::nvidia_smi::{vram_total_gb, vram_used_gb};
 use crate::telemetry::system::free_ram_gb;
@@ -124,10 +124,29 @@ impl ControlApi {
         ))
         .await;
         let start = Instant::now();
+        self.emit(Event::LoadStarted {
+            profile: req.profile.clone(),
+        })
+        .await;
         if let Err(e) = self.warm_load(&req.profile).await {
+            let outcome = if e.to_string().contains("out of memory") {
+                LoadOutcome::Oom
+            } else {
+                LoadOutcome::Failed(e.to_string())
+            };
+            self.emit(Event::LoadFinished {
+                profile: req.profile.clone(),
+                outcome,
+            })
+            .await;
             return EnsureOutcome::Err(format!("router load failed: {}", e));
         }
         let load_ms = start.elapsed().as_millis();
+        self.emit(Event::LoadFinished {
+            profile: req.profile.clone(),
+            outcome: LoadOutcome::Ok,
+        })
+        .await;
 
         // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
         let _ = self

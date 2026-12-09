@@ -3,7 +3,7 @@
 
 /// `--query-gpu=memory.used,temperature.gpu,power.draw,power.limit,utilization.gpu,
 /// utilization.memory,fan.speed,clocks.gr,clocks.mem` (csv, noheader, nounits).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GpuSample {
     pub vram_used_gb: f64,
     pub temp_c: i32,

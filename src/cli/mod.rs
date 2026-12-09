@@ -12,9 +12,11 @@ pub async fn run(mut cli: Cli) -> Exit {
         return all_in_one(cli).await;
     };
     match command {
-        // Transitional (Task 1 ruling): both run the v0.2 start-up until the daemon (T3.2) and
-        // the TUI client (T3.6) replace them.
-        Command::Daemon { .. } | Command::Tui => all_in_one(cli).await,
+        Command::Daemon { allow_root } => {
+            crate::daemon::run(cli, crate::daemon::DaemonOpts { allow_root }).await
+        }
+        // Transitional (Task 1 ruling): the v0.2 start-up until the TUI client (T3.6).
+        Command::Tui => all_in_one(cli).await,
         Command::Config(ConfigCmd::Check) => config_check::run(cli.config.as_deref(), cli.json),
         Command::Config(ConfigCmd::Migrate(_)) => output::not_available("config migrate"),
         Command::Config(ConfigCmd::Reload(_)) => output::not_available("config reload"),

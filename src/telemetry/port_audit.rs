@@ -27,7 +27,7 @@ pub fn port_status(port: u16, ss_stdout: Option<&str>) -> String {
 }
 
 /// Task E: audit `port` every 3 s and publish `Event::PortAudit`.
-pub fn spawn_port_audit(tx: mpsc::Sender<Event>, port: u16) {
+pub fn spawn_port_audit(tx: mpsc::Sender<Event>, port: u16) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             let output = tokio::process::Command::new("ss")
@@ -42,7 +42,7 @@ pub fn spawn_port_audit(tx: mpsc::Sender<Event>, port: u16) {
             let _ = tx.send(Event::PortAudit(status_msg)).await;
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
-    });
+    })
 }
 
 #[cfg(test)]

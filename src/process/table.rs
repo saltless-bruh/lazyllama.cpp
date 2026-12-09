@@ -1,7 +1,7 @@
 //! Process table rows: parsing, merging GPU rows, and the inspector row filters.
 use super::identity::identity;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProcessInfo {
     pub pid: u32,
     pub name: String,
