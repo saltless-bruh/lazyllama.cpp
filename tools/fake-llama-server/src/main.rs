@@ -9,10 +9,18 @@ const DEFAULT_HELP: &str = include_str!("../fixtures/help-default.txt");
 const DEFAULT_VERSION: &str = include_str!("../fixtures/version-default.txt");
 /// Only these environment variables are recorded, so secrets never reach the JSONL.
 const ENV_PREFIXES: &[&str] = &["LLAMA_", "GGML_", "CUDA_", "HIP_", "FAKE_"];
+/// Set on the forked worker copy so it does not fork again (`Scenario::fork_worker`).
+const WORKER_MARKER: &str = "FAKE_WORKER_CHILD";
 
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if std::env::var_os(WORKER_MARKER).is_some() {
+        // The forked worker: hold no port, do nothing, stay alive until a signal ends it.
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
+    }
     if args.get(1).map(String::as_str) == Some("record") {
         std::process::exit(record::cli(&args[2..]).await);
     }
@@ -63,6 +71,21 @@ async fn main() {
         listener.local_addr().expect("local addr")
     );
     let _ = std::io::stdout().flush();
+    if scenario.fork_worker {
+        // Same argv, so the worker's command line identifies the same runtime instance.
+        let me = std::env::current_exe()
+            .unwrap_or_else(|e| fail(1, &format!("cannot find own executable: {e}")));
+        let worker = std::process::Command::new(me)
+            .args(&args[1..])
+            .env(WORKER_MARKER, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap_or_else(|e| fail(1, &format!("cannot fork worker: {e}")));
+        println!("FAKE_WORKER {}", worker.id());
+        let _ = std::io::stdout().flush();
+    }
     if let Err(e) = serve_on(listener, scenario, recorder, CrashMode::ExitProcess).await {
         fail(1, &e.to_string());
     }
