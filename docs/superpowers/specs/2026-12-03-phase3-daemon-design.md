@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-03 · **Spec:** `saltnitor-vnext` r2.7 · **Phase:** P3 (tasks T3.0–T3.11, gate G3)
 - **Entry state:** G2 PASSED (signed 2026-12-03), `vnext` @ `4faaa21`, CI green
-- **Status:** DRAFT, awaiting the operator's approval
+- **Status:** APPROVED by the operator, 2026-12-09 ("approved, native"; §12 Q1 and Q2 answered by accepting both recommendations)
 
 This document says *how* Phase 3 is carried out. *What* Phase 3 must achieve is fixed by the Phase 3
 block of `docs/specs/vnext/tasks.md` and the requirements it cites. Where they disagree, the spec wins.
@@ -263,7 +263,7 @@ making it expensive: the runtime manager holds runtimes in a map keyed by a runt
 exactly one, `"default"`), and status reports `runtime` as one object whose type can become a list
 later. Nothing else is built for it.
 
-## 12. Questions for the operator
+## 12. Questions for the operator (answered 2026-12-09: both recommendations accepted)
 
 1. **Loopback admin token.** My call above is a per-start token file in `$XDG_RUNTIME_DIR` (0600),
    with no config key. The alternative is a configured admin key (`[[security.keys]]` with
