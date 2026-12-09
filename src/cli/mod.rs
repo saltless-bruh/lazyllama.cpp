@@ -29,7 +29,15 @@ pub async fn run(mut cli: Cli) -> Exit {
         Command::Bench(_) => output::not_available("bench"),
         Command::Trace(_) => output::not_available("trace"),
         Command::Tune(_) => output::not_available("tune"),
-        Command::RuntimeGuard(_) => output::not_available("runtime-guard"),
+        Command::RuntimeGuard(a) => match crate::runtime::guard::parse(&a.rest) {
+            Ok(g) => {
+                std::process::exit(crate::runtime::guard::run(g).await);
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                Exit::Usage
+            }
+        },
     }
 }
 

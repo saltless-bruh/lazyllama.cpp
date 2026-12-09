@@ -18,7 +18,7 @@ pub use loader::{
 };
 pub use schema::{
     ConfigV1, DEFAULT_MAX_BODY_BYTES, HEALTH_PROBE_MS, Loaded, MODEL_LOAD_MS, ProcessCfg,
-    ProfileV1, SCHEMA_VERSION, SHUTDOWN_GRACE_MS, STARTUP_MS, Source, TUI_INPUT_LATENCY_MS,
-    Timeouts,
+    ProcessMode, ProfileV1, SCHEMA_VERSION, SHUTDOWN_GRACE_MS, STARTUP_MS, Source,
+    TUI_INPUT_LATENCY_MS, Timeouts,
 };
 pub use validation::ConfigError;

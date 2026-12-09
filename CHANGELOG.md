@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Managed runtime (T3.5): new config keys `llama_server = "<path>"` and
+  `runtime_process_mode = "managed" | "external"`. With `llama_server` set, the daemon starts
+  `llama-server --models-preset <router_ini> --models-max 1 --host 127.0.0.1 --port <port>
+  --api-key <random per start>` under a `runtime-guard` process that ends the whole process tree
+  (router and per-model workers) within 2 s when the daemon dies, even by SIGKILL. Without it,
+  external mode keeps systemd in charge, as before. The runtime's output goes to the daemon log;
+  `/v1/status` shows its health. A busy runtime port fails the start with `RUNTIME_START_FAILED`
+  naming the PID that holds it. `POST /admin/runtime/{start,stop,restart,emergency-stop}`; the
+  emergency stop reports VRAM before and after.
 - Daemon admin API (T3.3): `/admin/*` on a Unix socket at `$XDG_RUNTIME_DIR/saltnitor/saltnitor.sock`
   (dir 0700, socket 0600, peer UID must match) and on the loopback listener with a per-start
   admin token in `$XDG_RUNTIME_DIR/saltnitor/admin.token` (0600). Inference keys get 403 there;

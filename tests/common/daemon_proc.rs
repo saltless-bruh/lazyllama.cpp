@@ -4,12 +4,22 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+/// A free loopback port never handed out before in this test process (parallel tests in one
+/// binary would otherwise race for a port the kernel just gave back).
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    loop {
+        let p = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut g = GIVEN.lock().unwrap();
+        if !g.contains(&p) {
+            g.push(p);
+            return p;
+        }
+    }
 }
 
 /// Wait up to `budget` for `child` to exit.
@@ -71,9 +81,13 @@ impl DaemonProc {
         let run = ShortDir::new("r");
         let cfg_dir = home.0.join(".config/saltnitor");
         std::fs::create_dir_all(&cfg_dir).unwrap();
+        let port_line = if extra.lines().any(|l| l.starts_with("port ")) {
+            String::new()
+        } else {
+            format!("port = {}\n", free_port())
+        };
         let config = format!(
-            "control_port = {control_port}\nport = {}\nservice_name = \"saltnitor-test-none\"\n{extra}\n",
-            free_port()
+            "control_port = {control_port}\n{port_line}service_name = \"saltnitor-test-none\"\n{extra}\n"
         );
         std::fs::write(cfg_dir.join("config.toml"), config).unwrap();
         let log = home.0.join("daemon.log");

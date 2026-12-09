@@ -39,12 +39,24 @@ pub struct ConfigV1 {
     pub client_key_env: Option<String>,
     pub allow_query_token: Option<bool>,
     pub max_body_bytes: Option<u64>,
+    /// `managed` (the daemon starts and owns `llama_server`) or `external` (systemd owns it).
+    /// Unset: managed when `llama_server` is set, else external (REQ-SVC-001/AC2).
+    pub runtime_process_mode: Option<ProcessMode>,
+    /// The `llama-server` executable for managed mode.
+    pub llama_server: Option<String>,
     #[serde(default)]
     pub timeouts: Timeouts,
     #[serde(default)]
     pub process: ProcessCfg,
     #[serde(default)]
     pub profiles: BTreeMap<String, ProfileV1>,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ProcessMode {
+    Managed,
+    External,
 }
 
 /// §6 defaults: connect 5 000 ms, first byte 600 000 ms, idle between chunks 120 000 ms.

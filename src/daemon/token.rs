@@ -38,7 +38,8 @@ impl AdminToken {
     }
 }
 
-fn random_hex() -> std::io::Result<String> {
+/// `TOKEN_BYTES` random bytes from the kernel, hex-encoded.
+pub(crate) fn random_hex() -> std::io::Result<String> {
     let mut buf = [0u8; TOKEN_BYTES];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())

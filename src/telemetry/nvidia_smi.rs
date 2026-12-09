@@ -23,6 +23,10 @@ async fn nvidia_query(field: &str) -> Option<f64> {
 pub(crate) async fn vram_total_gb() -> f64 {
     nvidia_query("memory.total").await.unwrap_or(1.0) / 1024.0
 }
+/// VRAM in use, MiB; `None` when it could not be read (INV-18).
+pub(crate) async fn vram_used_mb() -> Option<f64> {
+    nvidia_query("memory.used").await
+}
 pub(crate) async fn vram_used_gb() -> f64 {
     nvidia_query("memory.used").await.unwrap_or(0.0) / 1024.0
 }

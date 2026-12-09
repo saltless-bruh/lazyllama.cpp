@@ -462,7 +462,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Depends:** T3.3
   - **Done when:** a test with a stalled consumer shows the daemon keeps serving and the consumer gets `lagged`.
 
-- [ ] **T3.5 — Managed runtime process and external mode**
+- [x] **T3.5 — Managed runtime process and external mode**
   - **Reqs:** REQ-SVC-001, REQ-SVC-002, REQ-SVC-003, REQ-DMN-011, REQ-SEC-009/AC1, REQ-RT-016, REQ-PROC-008, REQ-MIG-007/AC5
   - **Depends:** T3.2
   - **Files:** `src/runtime/process.rs`, `src/service/systemd.rs`

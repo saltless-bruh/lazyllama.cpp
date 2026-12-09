@@ -29,6 +29,10 @@ pub struct Scenario {
     /// Faults keyed by `"METHOD /path"`, e.g. `"POST /v1/chat/completions"`.
     #[serde(default)]
     pub routes: HashMap<String, Fault>,
+    /// Like llama-server `--api-key`: every route but `/health` needs `Bearer <key>`. The binary
+    /// sets it from its argv; scenario files may set it too.
+    #[serde(default)]
+    pub api_key: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -90,3 +90,25 @@ fn json_flag_prints_json_only() {
     assert_eq!(v["valid"], true);
     assert_eq!(v["config"]["control_token"], "***");
 }
+
+/// Verifies: REQ-SVC-001/AC1, REQ-SVC-001/AC2
+#[test]
+fn managed_mode_without_llama_server_is_invalid() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config_file(&dir, "runtime_process_mode = \"managed\"\n");
+    let out = saltnitor(&dir)
+        .args(["config", "check", "--config"])
+        .arg(&cfg)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("llama_server"), "{stderr}");
+    let ok = config_file(&dir, "llama_server = \"/opt/llama-server\"\n");
+    let out = saltnitor(&dir)
+        .args(["config", "check", "--config"])
+        .arg(&ok)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+}

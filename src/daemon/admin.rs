@@ -125,6 +125,8 @@ pub struct ProfileInfo {
 
 pub struct AdminCtx {
     pub shared: Arc<Shared>,
+    /// `None` only in tests that serve the admin routes without a runtime.
+    pub runtime: Option<Arc<crate::runtime::Runtime>>,
     pub settings: ClientSettings,
     pub profiles: Vec<ProfileInfo>,
 }
@@ -135,6 +137,7 @@ pub fn routes(ctx: Arc<AdminCtx>) -> Router {
         .route("/admin/session", get(session))
         .route("/admin/profiles", get(profiles))
         .route("/admin/events", get(events))
+        .route("/admin/runtime/{verb}", axum::routing::post(runtime_verb))
         .with_state(ctx)
 }
 
@@ -149,6 +152,40 @@ async fn session(State(ctx): State<Arc<AdminCtx>>) -> Json<SessionInfo> {
 async fn events(State(ctx): State<Arc<AdminCtx>>) -> axum::response::Response {
     use axum::response::IntoResponse;
     super::events::sse(ctx.shared.events.subscribe()).into_response()
+}
+
+/// `POST /admin/runtime/{start,stop,restart,emergency-stop}` (REQ-SVC-005, REQ-PROC-008).
+async fn runtime_verb(
+    State(ctx): State<Arc<AdminCtx>>,
+    axum::extract::Path(verb): axum::extract::Path<String>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let Some(rt) = &ctx.runtime else {
+        return crate::error::ApiError::new(
+            crate::error::ErrorCode::RuntimeNotFound,
+            "no runtime is configured",
+        )
+        .into_response();
+    };
+    let result = match verb.as_str() {
+        "emergency-stop" => return Json(rt.emergency_stop().await).into_response(),
+        "start" => rt.start().await,
+        "stop" => rt.stop().await,
+        "restart" => rt.restart().await,
+        other => {
+            return crate::error::ApiError::new(
+                crate::error::ErrorCode::EndpointNotSupported,
+                format!("/admin/runtime/{other} is not supported"),
+            )
+            .into_response();
+        }
+    };
+    match result {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "verb": verb, "mode": rt.mode_name() }))
+            .into_response(),
+        Err(e) => crate::error::ApiError::new(crate::error::ErrorCode::RuntimeStartFailed, e)
+            .into_response(),
+    }
 }
 
 async fn profiles(State(ctx): State<Arc<AdminCtx>>) -> Json<Vec<ProfileInfo>> {

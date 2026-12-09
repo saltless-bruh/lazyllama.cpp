@@ -302,7 +302,12 @@ fn spawn_producers(s: &Settings, app: &App, tx: &mpsc::Sender<Event>) {
     service::journal::spawn_journal_follower(tx.clone(), s.service_name.clone());
 
     // Task D: Background Model Discovery
-    crate::model::discovery::spawn_models_poller(tx.clone(), s.host.clone(), s.port);
+    crate::model::discovery::spawn_models_poller(
+        tx.clone(),
+        s.host.clone(),
+        s.port,
+        s.toml_conf.infer_bearer.clone(),
+    );
 
     // Task E: Background Session & Port Auditor
     telemetry::port_audit::spawn_port_audit(tx.clone(), s.port);

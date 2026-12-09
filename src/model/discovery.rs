@@ -8,13 +8,18 @@ pub fn spawn_models_poller(
     tx: mpsc::Sender<Event>,
     host: String,
     port: u16,
+    bearer: Option<String>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let client = reqwest::Client::new();
         loop {
             // Ping the router's model manifest endpoint dynamically
             let url = format!("http://{}:{}/v1/models", host, port);
-            if let Ok(res) = client.get(&url).send().await
+            let mut req = client.get(&url);
+            if let Some(b) = &bearer {
+                req = req.bearer_auth(b);
+            }
+            if let Ok(res) = req.send().await
                 && let Ok(json) = res.json::<serde_json::Value>().await
                 && let Some(data) = json.get("data").and_then(|d| d.as_array())
             {

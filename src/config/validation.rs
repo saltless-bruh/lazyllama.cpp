@@ -65,6 +65,20 @@ pub(crate) fn validate(cfg: &mut ConfigV1, file: &Path, env: Env) -> Result<(), 
             expand_path(&p, base, env).map_err(|e| err("router_ini", "an expandable path", e))?,
         );
     }
+    if let Some(p) = cfg.llama_server.take() {
+        cfg.llama_server = Some(
+            expand_path(&p, base, env).map_err(|e| err("llama_server", "an expandable path", e))?,
+        );
+    }
+    if cfg.runtime_process_mode == Some(super::schema::ProcessMode::Managed)
+        && cfg.llama_server.is_none()
+    {
+        return Err(err(
+            "runtime_process_mode",
+            "\"external\", or set llama_server for managed mode",
+            "\"managed\" without llama_server".to_string(),
+        ));
+    }
     if let Some(p) = cfg.control_token_file.take() {
         cfg.control_token_file = Some(
             expand_path(&p, base, env)

@@ -22,6 +22,7 @@ fn shared() -> Arc<Shared> {
 async fn serve(shared: Arc<Shared>) -> String {
     let ctx = Arc::new(AdminCtx {
         shared,
+        runtime: None,
         settings: ClientSettings {
             host: "127.0.0.1".into(),
             port: 8080,

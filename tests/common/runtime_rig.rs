@@ -1,0 +1,155 @@
+//! Managed-mode rig: `fake-llama-server` as `llama_server`, and `/proc` helpers to find the
+//! runtime tree by the unique `--models-preset <router_ini>` path on its command line.
+use super::daemon_proc::{DaemonProc, free_port};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Build `fake-llama-server` into this target dir once and return its path.
+pub fn fake_bin() -> &'static Path {
+    static BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap();
+        let profile_dir = exe.parent().and_then(Path::parent).unwrap().to_path_buf();
+        let target_dir = profile_dir.parent().unwrap().to_path_buf();
+        let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            .args([
+                "build",
+                "-p",
+                "fake-llama-server",
+                "--locked",
+                "--target-dir",
+            ])
+            .arg(&target_dir)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        profile_dir.join("fake-llama-server")
+    })
+}
+
+pub struct Managed {
+    pub d: DaemonProc,
+    pub runtime_port: u16,
+    pub marker: String,
+}
+
+/// A managed-mode daemon whose fake runtime plays `scenario_toml`; `extra_env` adds variables.
+pub fn start_managed(scenario_toml: &str, extra_env: &[(&str, &str)]) -> Managed {
+    start_managed_with(scenario_toml, extra_env, free_port())
+}
+
+/// As `start_managed`, with the runtime port chosen by the caller.
+pub fn start_managed_on_port(scenario_toml: &str, runtime_port: u16) -> Managed {
+    start_managed_with(scenario_toml, &[], runtime_port)
+}
+
+fn start_managed_with(
+    scenario_toml: &str,
+    extra_env: &[(&str, &str)],
+    runtime_port: u16,
+) -> Managed {
+    let scen_dir = super::daemon_proc::ShortDir::new("s");
+    let scen = scen_dir.0.join("scenario.toml");
+    std::fs::write(&scen, scenario_toml).unwrap();
+    let ini = scen_dir.0.join("router.ini");
+    std::fs::write(&ini, "[A]\nmodel = a.gguf\n").unwrap();
+    let marker = ini.display().to_string();
+    let extra = format!(
+        "port = {runtime_port}\nllama_server = \"{}\"\nrouter_ini = \"{marker}\"\n\
+         runtime_process_mode = \"managed\"\n\n[profiles.A]\nmodel = \"a.gguf\"\n\
+         est_vram_gb = 1.0\nest_ram_gb = 1.0\n",
+        fake_bin().display()
+    );
+    let scen_s = scen.display().to_string();
+    let rec = scen_dir.0.join("fake.jsonl").display().to_string();
+    let mut env: Vec<(&str, &str)> = vec![("FAKE_SCENARIO", &scen_s), ("FAKE_RECORD", &rec)];
+    env.extend_from_slice(extra_env);
+    let d = DaemonProc::start_with(free_port(), &extra, &env);
+    std::mem::forget(scen_dir); // lives as long as the test process; removed with /tmp
+    Managed {
+        d,
+        runtime_port,
+        marker,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Proc {
+    pub pid: u32,
+    pub ppid: u32,
+    pub pgrp: u32,
+    pub zombie: bool,
+}
+
+pub fn proc_stat(pid: u32) -> Option<Proc> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut f = text.rsplit_once(") ")?.1.split(' ');
+    let state = f.next()?;
+    Some(Proc {
+        pid,
+        zombie: state == "Z" || state == "X",
+        ppid: f.next()?.parse().ok()?,
+        pgrp: f.next()?.parse().ok()?,
+    })
+}
+
+pub fn all_procs() -> Vec<Proc> {
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter_map(proc_stat)
+        .collect()
+}
+
+pub fn cmdline(pid: u32) -> String {
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
+        .unwrap_or_default()
+}
+
+/// Live (non-zombie) processes whose command line carries `marker`.
+pub fn live_with_marker(marker: &str) -> Vec<Proc> {
+    all_procs()
+        .into_iter()
+        .filter(|p| !p.zombie && cmdline(p.pid).contains(marker))
+        .collect()
+}
+
+/// Live processes in process group `pgrp`.
+pub fn live_in_group(pgrp: u32) -> Vec<Proc> {
+    all_procs()
+        .into_iter()
+        .filter(|p| !p.zombie && p.pgrp == pgrp)
+        .collect()
+}
+
+/// A fake `nvidia-smi` on `PATH`: memory.used reads `used_mb` lines in order (last repeats).
+pub fn fake_nvidia_smi(used_mb: &[u32]) -> super::daemon_proc::ShortDir {
+    let dir = super::daemon_proc::ShortDir::new("n");
+    let cnt = dir.0.join("count");
+    let mut arms = String::new();
+    for (i, v) in used_mb.iter().enumerate() {
+        let pat = if i + 1 == used_mb.len() {
+            "*".to_string()
+        } else {
+            (i + 1).to_string()
+        };
+        arms.push_str(&format!("{pat}) echo {v};; "));
+    }
+    let script = format!(
+        "#!/bin/sh
+case \"$1\" in\n\
+         --query-gpu=memory.used) n=$(cat {cnt} 2>/dev/null || echo 0); n=$((n+1)); \
+         echo $n > {cnt}; case $n in {arms} esac;;\n\
+         --query-gpu=name,memory.total) echo 'Fake GPU, 12288';;\n\
+         --query-gpu=memory.used,*) echo '1000, 40, 50.0, 170.0, 5, 3, 30, 1800, 7000';;\n\
+         *) ;;\nesac\n",
+        cnt = cnt.display()
+    );
+    let bin = dir.0.join("nvidia-smi");
+    std::fs::write(&bin, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    dir
+}

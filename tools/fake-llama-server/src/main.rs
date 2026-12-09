@@ -30,11 +30,14 @@ async fn main() {
     if args.iter().skip(1).any(|a| a == "--version") {
         return print_fixture("FAKE_VERSION_FIXTURE", DEFAULT_VERSION);
     }
-    let scenario = match std::env::var_os("FAKE_SCENARIO") {
+    let mut scenario = match std::env::var_os("FAKE_SCENARIO") {
         Some(p) => Scenario::from_file(Path::new(&p))
             .unwrap_or_else(|e| fail(2, &format!("bad scenario: {e}"))),
         None => Scenario::default(),
     };
+    if let Some(key) = arg_value(&args, "--api-key") {
+        scenario.api_key = Some(key);
+    }
     let recorder = match std::env::var_os("FAKE_RECORD") {
         Some(p) => Recorder::to_file(Path::new(&p))
             .unwrap_or_else(|e| fail(2, &format!("cannot open record file: {e}"))),
