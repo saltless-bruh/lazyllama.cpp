@@ -1,6 +1,7 @@
 //! The headless daemon (REQ-DMN-001, REQ-DMN-002): owns state, the proxy and the runtime.
 //! Clients (TUI, CLI) only talk to it.
 pub mod admin;
+pub mod events;
 pub mod paths;
 pub mod server;
 pub mod state;

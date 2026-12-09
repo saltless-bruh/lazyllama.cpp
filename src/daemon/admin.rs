@@ -134,6 +134,7 @@ pub fn routes(ctx: Arc<AdminCtx>) -> Router {
     Router::new()
         .route("/admin/session", get(session))
         .route("/admin/profiles", get(profiles))
+        .route("/admin/events", get(events))
         .with_state(ctx)
 }
 
@@ -143,6 +144,11 @@ async fn session(State(ctx): State<Arc<AdminCtx>>) -> Json<SessionInfo> {
         settings: ctx.settings.clone(),
         recent_logs: ctx.shared.recent_logs(),
     })
+}
+
+async fn events(State(ctx): State<Arc<AdminCtx>>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    super::events::sse(ctx.shared.events.subscribe()).into_response()
 }
 
 async fn profiles(State(ctx): State<Arc<AdminCtx>>) -> Json<Vec<ProfileInfo>> {

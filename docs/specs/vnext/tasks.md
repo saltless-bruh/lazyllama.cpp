@@ -457,7 +457,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** UDS at `$XDG_RUNTIME_DIR/saltnitor/saltnitor.sock` (dir 0700, socket 0600, `SO_PEERCRED` UID check), plus `/admin/*` on loopback with an admin token; refuse UID 0 without `--allow-root`.
   - **Done when:** tests cover the modes, peer-UID rejection (the predicate unit-tested where the environment prevents a real second UID), the admin token required on loopback, and an inference key rejected on `/admin/*`.
 
-- [ ] **T3.4 — Event stream**
+- [x] **T3.4 — Event stream**
   - **Reqs:** REQ-DMN-004
   - **Depends:** T3.3
   - **Done when:** a test with a stalled consumer shows the daemon keeps serving and the consumer gets `lagged`.
