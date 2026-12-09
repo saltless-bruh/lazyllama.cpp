@@ -432,7 +432,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 **Entry:** G2 PASSED. **Read first:** BP §5, §6, §22; TP §34.
 **Out of scope:** multiple runtimes and config v2 (P4). The managed runtime here is the single configured `llama-server` with the configured preset.
 
-- [ ] **T3.0 — G3 acceptance tests (red)** · *independent author* `[HUMAN]` approval
+- [x] **T3.0 — G3 acceptance tests (red)** · *independent author* `[HUMAN]` approval
   - **Reqs:** REQ-TST-012, REQ-TST-014
   - **Files:** `tests/acceptance/g3_*.rs`, `scripts/gate.sh` (G3 rows)
   - **Do:** black-box tests: the daemon serves with no TTY; the TUI quits mid-stream and the stream completes; `status --json` has `daemon_state`; SIGKILL of a client leaves the daemon unchanged; SIGKILL of the daemon leaves no runtime orphan within 2 s. Compositional: daemon + fake runtime + CLI + a streaming client + TUI detach in one flow.
