@@ -1,6 +1,6 @@
 [package]
 name = "saltnitor"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"   # sysinfo 0.39 requires 1.95; CI's msrv job builds with exactly this
 
