@@ -18,6 +18,9 @@ Restart=on-failure
 RestartSec=2
 # The daemon stops the managed runtime on SIGTERM; give it the drain time (shutdown_grace_ms)
 # plus the runtime's stop grace.
+# KillMode=mixed: `systemctl stop` sends SIGTERM to the daemon only, so it can drain streams
+# and stop the runtime itself; the default (control-group) would kill llama-server at once.
+KillMode=mixed
 TimeoutStopSec=45
 Environment=RUST_LOG=saltnitor=info
 

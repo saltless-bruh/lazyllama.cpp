@@ -20,6 +20,9 @@ Environment=XDG_RUNTIME_DIR=/run
 Environment=RUST_LOG=saltnitor=info
 Restart=on-failure
 RestartSec=2
+# KillMode=mixed: `systemctl stop` sends SIGTERM to the daemon only, so it can drain streams
+# and stop the runtime itself; the default (control-group) would kill llama-server at once.
+KillMode=mixed
 TimeoutStopSec=45
 NoNewPrivileges=true
 

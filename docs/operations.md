@@ -45,6 +45,13 @@ journalctl --user -u saltnitor -f            # logs (RUST_LOG filters them)
 and starts them only when you log in. With it, the daemon starts at boot and survives SSH
 logouts — which is what a headless inference box needs.
 
+**Stopping drains.** Both units set `KillMode=mixed`: `systemctl stop` sends SIGTERM to the
+daemon only. The daemon finishes the streams in flight (up to `shutdown_grace_ms`, 30 s), then
+stops the runtime (SIGTERM, SIGKILL after `process.term_grace_ms`). `TimeoutStopSec=45` covers
+both; after it systemd sends SIGKILL to every process in the unit. Without `KillMode=mixed`,
+systemd would SIGTERM llama-server at once and cut the streams. If you installed the unit
+before v0.3.0's G3 fix, copy it again and run `systemctl --user daemon-reload`.
+
 **Why a user unit cannot wait for Tailscale.** A user unit runs in your user's systemd manager,
 which cannot see or order itself after system units such as `tailscaled.service`. `After=` on
 a system unit from a user unit is silently ignored. So a user-unit daemon may start before
