@@ -101,13 +101,10 @@ async fn supervise(a: GuardArgs) -> i32 {
             2
         }
         _ = term.recv() => {
-            let daemon_alive = getppid().map(|p| p.as_raw_nonzero().get() as u32) == Some(a.parent);
-            if daemon_alive {
+            if parent_alive(a.parent) {
                 let _ = kill_process_group(group, Signal::TERM);
-                let grace = Duration::from_millis(a.term_grace_ms);
-                if tokio::time::timeout(grace, child.wait()).await.is_err() {
-                    let _ = kill_process_group(group, Signal::KILL);
-                }
+                graceful_wait(&mut child, a.parent, Duration::from_millis(a.term_grace_ms)).await;
+                let _ = kill_process_group(group, Signal::KILL);
             } else {
                 let _ = kill_process_group(group, Signal::KILL);
             }
@@ -117,6 +114,28 @@ async fn supervise(a: GuardArgs) -> i32 {
     let _ = kill_process_group(group, Signal::KILL);
     sweep(Duration::from_millis(a.term_grace_ms));
     code
+}
+
+/// Whether the daemon still runs: it is our parent and has not begun to exit.
+///
+/// The parent-death signal follows the daemon *thread* that started us. On a daemon SIGKILL that
+/// thread can die first; we are then re-parented to a sibling thread, so `getppid()` still names
+/// the daemon for a few milliseconds while it exits.
+fn parent_alive(parent: u32) -> bool {
+    getppid().map(|p| p.as_raw_nonzero().get() as u32) == Some(parent)
+}
+
+/// Wait up to `grace` for the router to exit after SIGTERM, but stop waiting as soon as the
+/// daemon is gone: a crash must still end the tree within REQ-SVC-002's 2 s.
+async fn graceful_wait(child: &mut tokio::process::Child, parent: u32, grace: Duration) {
+    let end = Instant::now() + grace;
+    while Instant::now() < end && parent_alive(parent) {
+        let tick =
+            Duration::from_millis(POLL_MS).min(end.saturating_duration_since(Instant::now()));
+        if tokio::time::timeout(tick, child.wait()).await.is_ok() {
+            return;
+        }
+    }
 }
 
 /// SIGKILL every descendant still alive (orphans are re-parented to us) and reap them all.
