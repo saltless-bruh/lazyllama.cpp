@@ -493,7 +493,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Files:** `examples/systemd/*.service`, `docs/operations.md`
   - **Done when:** `systemd-analyze verify` passes on both unit files; the doc covers lingering and the user-unit ordering limitation.
 
-- [ ] **T3.10 — Disconnect resilience**
+- [x] **T3.10 — Disconnect resilience**
   - **Reqs:** REQ-DMN-005, REQ-DMN-006
   - **Depends:** T3.6, T3.7
   - **Done when:** tests SIGKILL a TUI, a CLI, and an SSE client mid-stream; the stream completes and the daemon state is unchanged.
