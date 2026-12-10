@@ -57,6 +57,8 @@ pub struct ControlApi {
     ensure_lock: Mutex<()>, // serialize ensures (don't fire two loads at once)
     /// Set by the daemon: `/v1/status` is then built from daemon state (REQ-PRX-015/AC1).
     status_source: Option<std::sync::Arc<dyn StatusSource>>,
+    /// Managed mode: the runtime's health; `ensure` waits for `true` (up to `model_load_ms`).
+    upstream_ready: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 /// Daemon state as `/v1/status` fields (`daemon_state`, `runtime`, `resident`, …).
@@ -91,6 +93,7 @@ impl ControlApi {
             limits: ProxyLimits::default(),
             ensure_lock: Mutex::new(()),
             status_source: None,
+            upstream_ready: None,
         })
     }
 
@@ -111,6 +114,28 @@ impl ControlApi {
     pub fn status_source(mut self, src: std::sync::Arc<dyn StatusSource>) -> Self {
         self.status_source = Some(src);
         self
+    }
+
+    /// Wait for the managed runtime before resolving a request (see `upstream_ready`).
+    pub fn upstream_ready(mut self, rx: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.upstream_ready = Some(rx);
+        self
+    }
+
+    /// `Err` when the runtime did not become healthy within `model_load_ms`.
+    async fn wait_upstream(&self) -> Result<(), String> {
+        let Some(rx) = &self.upstream_ready else {
+            return Ok(());
+        };
+        let mut rx = rx.clone();
+        let budget = std::time::Duration::from_millis(crate::config::MODEL_LOAD_MS);
+        match tokio::time::timeout(budget, rx.wait_for(|healthy| *healthy)).await {
+            Ok(Ok(_)) => Ok(()),
+            _ => Err(format!(
+                "the runtime did not become healthy within {} ms",
+                crate::config::MODEL_LOAD_MS
+            )),
+        }
     }
 
     async fn emit(&self, ev: Event) {

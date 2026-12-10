@@ -315,3 +315,31 @@ async fn runtime_exit_moves_state_to_crashed_without_restart_loop() {
         "the runtime was restarted on its own: {again:?}"
     );
 }
+
+/// Verifies: REQ-RT-016/AC1, REQ-MIG-007/AC1
+#[tokio::test]
+async fn request_during_runtime_start_waits_for_health() {
+    // No GPU at all (like a CI runner): any request that reaches the oracle would be rejected.
+    let smi = common::ShortDir::new("ng");
+    let bin = smi.0.join("nvidia-smi");
+    std::fs::write(&bin, "#!/bin/sh\nexit 9\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", smi.0.display(), std::env::var("PATH").unwrap());
+    let scenario = "models_shape = \"legacy\"\n[[models]]\nid = \"A\"\nloaded = true\n";
+    let m = start_managed(scenario, &[("PATH", &path), ("FAKE_START_DELAY_MS", "800")]);
+    assert_eq!(m.d.wait_healthz(Duration::from_secs(10)).await, 200);
+    let r = reqwest::Client::new()
+        .post(m.d.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(r#"{"model":"A","messages":[{"role":"user","content":"x"}]}"#)
+        .send()
+        .await
+        .unwrap();
+    let code = r.status().as_u16();
+    let body = r.text().await.unwrap();
+    assert_eq!(
+        code, 200,
+        "a request during the runtime's start must wait, not fail: {body}"
+    );
+}

@@ -81,6 +81,9 @@ impl ControlApi {
         })
         .await;
 
+        if let Err(e) = self.wait_upstream().await {
+            return EnsureOutcome::Err(e);
+        }
         let _serialize = self.ensure_lock.lock().await; // one ensure at a time
 
         // idempotency — is this preset already loaded? The router reports SECTION NAMES

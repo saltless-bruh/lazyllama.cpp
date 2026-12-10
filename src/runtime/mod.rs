@@ -103,6 +103,8 @@ struct Managed {
     spawner: process::Spawner,
     guard_pid: Mutex<Option<u32>>,
     running: watch::Sender<bool>,
+    /// The last health probe passed; requests wait on it (see `ready_rx`).
+    healthy: watch::Sender<bool>,
     stopping: AtomicBool,
     ring: LogRing,
     http: reqwest::Client,
@@ -133,12 +135,19 @@ impl Runtime {
                 spawner: process::Spawner::start()?,
                 guard_pid: Mutex::new(None),
                 running: watch::channel(false).0,
+                healthy: watch::channel(false).0,
                 stopping: AtomicBool::new(false),
                 ring: LogRing::with_capacity(LOG_RING_LINES),
                 http: reqwest::Client::new(),
             }),
             shared,
         }))
+    }
+
+    /// Managed mode: `true` while the runtime answers `/health`. The proxy waits on it, so a
+    /// request that arrives while the runtime starts waits instead of failing.
+    pub fn ready_rx(&self) -> Option<watch::Receiver<bool>> {
+        self.managed.as_ref().map(|m| m.healthy.subscribe())
     }
 
     pub fn mode_name(&self) -> &'static str {
@@ -247,6 +256,7 @@ impl Runtime {
         let Some(m) = &self.managed else { return };
         *m.guard_pid.lock().await = None;
         m.running.send_replace(false);
+        m.healthy.send_replace(false);
         let how = match status {
             Ok(Ok(s)) => s.to_string(),
             Ok(Err(e)) => e.to_string(),
@@ -282,6 +292,7 @@ impl Runtime {
                 break;
             }
             ever_healthy |= verdict.is_ok();
+            m.healthy.send_replace(verdict.is_ok());
             // While it starts (up to `model_load_ms`), a failed probe is not a fault yet.
             let starting = !ever_healthy && started.elapsed() < load_budget;
             let text = match &verdict {

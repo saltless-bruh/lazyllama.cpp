@@ -304,7 +304,10 @@ fn admin_side(
     let uds = admin::bind_socket(&paths.socket)
         .map_err(|e| fail(&format!("cannot bind {}", paths.socket.display()), e))?;
     let uid = rustix::process::getuid().as_raw();
-    let api = startup::control_api(settings, tx)?.status_source(shared.clone());
+    let mut api = startup::control_api(settings, tx)?.status_source(shared.clone());
+    if let Some(rx) = rt.ready_rx() {
+        api = api.upstream_ready(rx);
+    }
     if let Some(w) = startup::query_token_warning(settings) {
         shared.log(w.to_string());
     }

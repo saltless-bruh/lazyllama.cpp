@@ -64,6 +64,13 @@ async fn main() {
         std::process::exit(1);
     }
 
+    // A real router takes a while to bind; tests that race its start set this.
+    if let Some(ms) = std::env::var("FAKE_START_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    }
     let host = arg_value(&args, "--host").unwrap_or_else(|| "127.0.0.1".into());
     let port = arg_value(&args, "--port").unwrap_or_else(|| "8080".into());
     let listener = tokio::net::TcpListener::bind(format!("{host}:{port}"))
