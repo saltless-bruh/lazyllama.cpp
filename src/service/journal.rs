@@ -9,11 +9,12 @@ use tokio::sync::mpsc;
 pub fn spawn_journal_follower(
     tx: mpsc::Sender<Event>,
     service: String,
+    scope: super::systemd::Scope,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // Stream the dynamic service logs asynchronously
         let mut child = match Command::new("journalctl")
-            .args(["-u", &service, "-f", "-n", "30"])
+            .args(super::systemd::journal_args(scope, &service))
             .stdout(Stdio::piped())
             .spawn()
         {

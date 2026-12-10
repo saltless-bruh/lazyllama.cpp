@@ -92,6 +92,8 @@ pub struct ManagedCfg {
 
 pub struct Runtime {
     pub mode: Mode,
+    /// External mode: where the unit lives (user or system manager).
+    pub scope: crate::service::systemd::Scope,
     managed: Option<Managed>,
     shared: Arc<Shared>,
 }
@@ -107,9 +109,14 @@ struct Managed {
 }
 
 impl Runtime {
-    pub fn external(unit: String, shared: Arc<Shared>) -> Arc<Runtime> {
+    pub fn external(
+        unit: String,
+        scope: crate::service::systemd::Scope,
+        shared: Arc<Shared>,
+    ) -> Arc<Runtime> {
         Arc::new(Runtime {
             mode: Mode::External { unit },
+            scope,
             managed: None,
             shared,
         })
@@ -120,6 +127,7 @@ impl Runtime {
             mode: Mode::Managed {
                 binary: cfg.binary.clone(),
             },
+            scope: crate::service::systemd::Scope::User,
             managed: Some(Managed {
                 cfg,
                 spawner: process::Spawner::start()?,
@@ -365,7 +373,7 @@ impl Runtime {
         let Mode::External { unit } = &self.mode else {
             return Ok(());
         };
-        let r = crate::service::systemd::run("sudo", verb, unit).await;
+        let r = crate::service::systemd::run_scoped(self.scope, "sudo", verb, unit).await;
         self.shared.log(format!(
             "runtime: systemctl {verb} {unit}: {}",
             r.as_ref().map_or_else(|e| e.clone(), |_| "ok".into())

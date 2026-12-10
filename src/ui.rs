@@ -212,7 +212,7 @@ pub(crate) mod tests {
         insta::assert_snapshot!("dashboard_with_error", render(&mut app, 100, 30));
     }
 
-    /// Verifies: REQ-MIG-005/AC1, REQ-TUI-009/AC1, REQ-MIG-007/AC4
+    /// Verifies: REQ-MIG-005/AC1, REQ-TUI-009/AC1, REQ-MIG-007/AC4, REQ-TUI-008/AC1
     #[test]
     fn too_small_terminal_is_refused() {
         insta::assert_snapshot!("too_small_79x16", render(&mut fixture(), 79, 16));

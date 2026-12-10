@@ -77,7 +77,11 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
         });
         shared.log(format!(">>> {note}"));
     }
-    let rt = match make_runtime(&mode, &mut settings, &shared) {
+    let scope = match &mode {
+        runtime::Mode::External { unit } => crate::service::systemd::detect_scope(unit).await,
+        runtime::Mode::Managed { .. } => crate::service::systemd::Scope::User,
+    };
+    let rt = match make_runtime(&mode, scope, &mut settings, &shared) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("saltnitor: {e}");
@@ -189,12 +193,17 @@ fn mode_name(m: &runtime::Mode) -> RuntimeModeName {
 /// proxy then uses instead of `infer_bearer`, and the runtime on loopback.
 fn make_runtime(
     mode: &runtime::Mode,
+    scope: crate::service::systemd::Scope,
     settings: &mut Settings,
     shared: &Arc<Shared>,
 ) -> Result<Arc<runtime::Runtime>, String> {
     let binary = match mode {
         runtime::Mode::External { unit } => {
-            return Ok(runtime::Runtime::external(unit.clone(), shared.clone()));
+            return Ok(runtime::Runtime::external(
+                unit.clone(),
+                scope,
+                shared.clone(),
+            ));
         }
         runtime::Mode::Managed { binary } => binary.clone(),
     };
@@ -379,8 +388,8 @@ fn spawn_producers(
     let runtime::Mode::External { unit } = &rt.mode else {
         return;
     };
-    let (t, unit) = (tx.clone(), unit.clone());
+    let (t, unit, scope) = (tx.clone(), unit.clone(), rt.scope);
     supervise(reg, "journal", true, tx.clone(), move || {
-        crate::service::journal::spawn_journal_follower(t.clone(), unit.clone())
+        crate::service::journal::spawn_journal_follower(t.clone(), unit.clone(), scope)
     });
 }

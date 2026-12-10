@@ -209,3 +209,36 @@ async fn no_color_when_not_a_tty() {
         assert!(!o.stdout.contains(&0x1b), "{args:?} printed an escape code");
     }
 }
+
+/// Verifies: REQ-CLI-004/AC1
+#[test]
+fn destructive_commands_never_prompt() {
+    let home = common::ShortDir::new("ph");
+    let run = common::ShortDir::new("pr");
+    for args in [&["service", "stop"][..], &["process", "kill", "1"][..]] {
+        let t = Instant::now();
+        let o = assert_cmd::Command::cargo_bin("saltnitor")
+            .unwrap()
+            .args(args)
+            .env("HOME", &home.0)
+            .env("XDG_RUNTIME_DIR", &run.0)
+            .write_stdin("y\n")
+            .timeout(Duration::from_secs(5))
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(2), "{args:?}: refused, not asked");
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "{args:?} waited for input"
+        );
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert!(
+            !all.contains("[y/N]") && !all.contains('?'),
+            "{args:?} printed a prompt: {all}"
+        );
+    }
+}

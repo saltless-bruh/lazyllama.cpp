@@ -59,3 +59,41 @@ async fn occupied_control_port_exits_non_zero() {
         "the exit must be the bind failure on {port}, not some other error:\n{log}"
     );
 }
+
+/// Verifies: REQ-DMN-011/AC2
+#[tokio::test]
+async fn external_mode_follows_the_unit_journal_and_managed_mode_does_not() {
+    let d = DaemonProc::start_setsid("");
+    d.wait_healthz(Duration::from_secs(10)).await;
+    let tasks = |v: serde_json::Value| -> Vec<String> {
+        v["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let v: serde_json::Value = reqwest::get(d.url("/v1/status"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        tasks(v).contains(&"journal".to_string()),
+        "external mode follows the journal"
+    );
+
+    let m = common::runtime_rig::start_managed("", &[]);
+    m.d.wait_healthz(Duration::from_secs(10)).await;
+    let v: serde_json::Value = reqwest::get(m.d.url("/v1/status"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        !tasks(v).contains(&"journal".to_string()),
+        "managed mode captures output instead"
+    );
+}
