@@ -16,6 +16,14 @@ fn text(v: &Value) -> String {
     }
 }
 
+/// A measured number with `decimals` places; an unmeasured one stays `n/a` (INV-18).
+fn num(v: &Value, decimals: usize) -> String {
+    match v.as_f64() {
+        Some(x) => format!("{x:.decimals$}"),
+        None => text(v),
+    }
+}
+
 fn human(v: &Value) -> String {
     let rt = &v["runtime"];
     let res = &v["resident"];
@@ -31,9 +39,29 @@ fn human(v: &Value) -> String {
         text(&res["profile"]),
         text(&res["since"]),
         text(&v["startup_residency"]),
-        text(&t["vram_used_mb"]),
-        text(&t["vram_total_mb"]),
-        text(&t["ram_used_gb"]),
-        text(&t["ram_total_gb"]),
+        num(&t["vram_used_mb"], 0),
+        num(&t["vram_total_mb"], 0),
+        num(&t["ram_used_gb"], 1),
+        num(&t["ram_total_gb"], 1),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// Verifies: REQ-CLI-001/AC1
+    #[test]
+    fn telemetry_prints_rounded_and_unmeasured_as_na() {
+        let v = serde_json::json!({
+            "telemetry": {"vram_used_mb": 8505.0, "vram_total_mb": 12288.0,
+                          "ram_used_gb": 11.215328216552734, "ram_total_gb": 30.945690155029297},
+        });
+        let out = human(&v);
+        assert!(out.contains("vram:      8505 / 12288 MiB\n"), "{out}");
+        assert!(out.contains("ram:       11.2 / 30.9 GB\n"), "{out}");
+        let none = human(&serde_json::json!({"telemetry": {"ram_used_gb": null}}));
+        assert!(none.contains("ram:       n/a / n/a GB\n"), "{none}");
+    }
 }
