@@ -1,6 +1,6 @@
 //! `saltnitor config check` (REQ-CFG-013): validate, print the effective config with secrets
 //! redacted, start nothing.
-use super::output::Exit;
+use super::output::{Exit, outln};
 use crate::config::{self, ConfigV1};
 use serde_json::{Map, Value, json};
 use std::path::Path;
@@ -26,16 +26,16 @@ pub fn run(flag: Option<&Path>, json_out: bool) -> Exit {
             "source": loaded.source.label(),
             "config": effective,
         });
-        println!("{out}");
+        outln(out);
         return Exit::Ok;
     }
-    println!(
+    outln(format!(
         "# valid: {} ({})",
         loaded.path.display(),
         loaded.source.label()
-    );
+    ));
     match toml::to_string_pretty(&effective) {
-        Ok(text) => print!("{text}"),
+        Ok(text) => super::output::out(&text),
         Err(e) => {
             eprintln!("saltnitor: cannot render the effective config: {e}");
             return Exit::Error;
@@ -46,9 +46,10 @@ pub fn run(flag: Option<&Path>, json_out: bool) -> Exit {
 
 fn invalid(diagnostic: &str, json_out: bool) -> Exit {
     if json_out {
-        println!("{}", json!({ "valid": false, "error": diagnostic }));
+        outln(json!({ "valid": false, "error": diagnostic }));
+    } else {
+        eprintln!("saltnitor: invalid config (CONFIG_INVALID)\n{diagnostic}");
     }
-    eprintln!("saltnitor: invalid config (CONFIG_INVALID)\n{diagnostic}");
     Exit::Usage
 }
 

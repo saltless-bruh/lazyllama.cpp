@@ -21,17 +21,17 @@ pub async fn run(mut cli: Cli) -> Exit {
         }
         Command::Tui => crate::tui::run::run_client(cli).await,
         Command::Config(ConfigCmd::Check) => config_check::run(cli.config.as_deref(), cli.json),
-        Command::Config(ConfigCmd::Migrate(_)) => output::not_available("config migrate"),
-        Command::Config(ConfigCmd::Reload(_)) => output::not_available("config reload"),
+        Command::Config(ConfigCmd::Migrate(_)) => output::not_available("config migrate", cli.json),
+        Command::Config(ConfigCmd::Reload(_)) => output::not_available("config reload", cli.json),
         Command::Status => status::run(cli.config.as_deref(), cli.json).await,
         Command::Model(c) => catalog::model(c, cli.config.as_deref(), cli.json).await,
         Command::Profile(c) => catalog::profile(c, cli.config.as_deref(), cli.json).await,
         Command::Service(c) => control::service(c, cli.config.as_deref(), cli.json).await,
         Command::Process(c) => control::process(c, cli.config.as_deref(), cli.json).await,
-        Command::Runtime(_) => output::not_available("runtime"),
-        Command::Bench(_) => output::not_available("bench"),
-        Command::Trace(_) => output::not_available("trace"),
-        Command::Tune(_) => output::not_available("tune"),
+        Command::Runtime(_) => output::not_available("runtime", cli.json),
+        Command::Bench(_) => output::not_available("bench", cli.json),
+        Command::Trace(_) => output::not_available("trace", cli.json),
+        Command::Tune(_) => output::not_available("tune", cli.json),
         Command::RuntimeGuard(a) => match crate::runtime::guard::parse(&a.rest) {
             Ok(g) => {
                 std::process::exit(crate::runtime::guard::run(g).await);

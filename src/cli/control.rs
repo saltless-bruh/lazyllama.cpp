@@ -9,7 +9,7 @@ use std::path::Path;
 pub async fn service(cmd: ServiceCmd, config: Option<&Path>, json: bool) -> Exit {
     let verb = match cmd {
         ServiceCmd::Start => "start",
-        ServiceCmd::Stop { yes: false } => return session::needs_yes("service stop"),
+        ServiceCmd::Stop { yes: false } => return session::needs_yes("service stop", json),
         ServiceCmd::Stop { yes: true } => "stop",
         ServiceCmd::Restart => "restart",
     };
@@ -42,7 +42,7 @@ pub async fn process(cmd: ProcessCmd, config: Option<&Path>, json: bool) -> Exit
             .await;
         }
         ProcessCmd::Term { pid } => (pid, "term"),
-        ProcessCmd::Kill { yes: false, .. } => return session::needs_yes("process kill"),
+        ProcessCmd::Kill { yes: false, .. } => return session::needs_yes("process kill", json),
         ProcessCmd::Kill { pid, yes: true } => (pid, "kill"),
     };
     let c = match session::connect(config, json).await {
@@ -58,7 +58,8 @@ pub async fn process(cmd: ProcessCmd, config: Option<&Path>, json: bool) -> Exit
         .as_array()
         .and_then(|r| r.iter().find(|p| p["pid"].as_u64() == Some(u64::from(pid))))
     else {
-        eprintln!("saltnitor: pid {pid} is not in the daemon's process table");
+        let msg = format!("pid {pid} is not in the daemon's process table");
+        super::output::report(json, "ERROR", &msg);
         return Exit::Error;
     };
     let body = json!({

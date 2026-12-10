@@ -38,9 +38,9 @@ pub async fn profile(cmd: ProfileCmd, config: Option<&Path>, json: bool) -> Exit
             })
             .await
         }
-        ProfileCmd::Show(_) => not_available("profile show"),
-        ProfileCmd::Apply(_) => not_available("profile apply"),
-        ProfileCmd::DeriveBaseline(_) => not_available("profile derive-baseline"),
+        ProfileCmd::Show(_) => not_available("profile show", json),
+        ProfileCmd::Apply(_) => not_available("profile apply", json),
+        ProfileCmd::DeriveBaseline(_) => not_available("profile derive-baseline", json),
     }
 }
 

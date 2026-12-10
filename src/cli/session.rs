@@ -1,6 +1,6 @@
 //! What every daemon command shares: find the daemon, map failures to exit codes
 //! (REQ-CLI-003), print JSON only with `--json` (REQ-CLI-002).
-use super::output::Exit;
+use super::output::{Exit, out, outln, report};
 use crate::client::{self, Client, ClientError};
 use serde_json::Value;
 use std::path::Path;
@@ -8,7 +8,11 @@ use std::path::Path;
 /// Connect as the TUI does (socket, then loopback). `Err` is the exit code, already reported.
 pub async fn connect(config: Option<&Path>, json: bool) -> Result<Client, Exit> {
     let loaded = crate::config::load(config, &|k| std::env::var(k).ok()).map_err(|e| {
-        eprintln!("saltnitor: invalid config (CONFIG_INVALID)\n{e}");
+        report(
+            json,
+            "CONFIG_INVALID",
+            &format!("invalid config (CONFIG_INVALID)\n{e}"),
+        );
         Exit::Usage
     })?;
     let port = loaded.config.control_port.unwrap_or(8765);
@@ -28,31 +32,27 @@ pub fn fail(e: &ClientError, json: bool) -> Exit {
         ClientError::Rejected(_) => (Exit::Rejected, "REJECTED"),
         ClientError::Http(..) | ClientError::Decode(_) => (Exit::Error, "ERROR"),
     };
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({ "error": label, "message": e.to_string() })
-        );
-    } else if code == Exit::Offline {
-        println!("OFFLINE");
+    if !json && code == Exit::Offline {
+        outln("OFFLINE");
     }
-    eprintln!("saltnitor: {e}");
+    report(json, label, &e.to_string());
     code
 }
 
 /// Print `v` as JSON, or `human(v)` as text.
 pub fn emit(v: &Value, json: bool, human: impl Fn(&Value) -> String) -> Exit {
     if json {
-        println!("{v}");
+        outln(v);
     } else {
-        print!("{}", human(v));
+        out(&human(v));
     }
     Exit::Ok
 }
 
 /// A destructive command without `--yes` (REQ-CLI-004/AC2): refused before connecting.
-pub fn needs_yes(what: &str) -> Exit {
-    eprintln!("saltnitor: `{what}` is destructive; add --yes to confirm (no prompts)");
+pub fn needs_yes(what: &str, json: bool) -> Exit {
+    let msg = format!("`{what}` is destructive; add --yes to confirm (no prompts)");
+    report(json, "USAGE", &msg);
     Exit::Usage
 }
 

@@ -20,7 +20,11 @@ Global flags: `--json` (print JSON only), `--config <file>`, and the v0.2 overri
 | 5 | rejected (`MODEL_BUSY`, `ORACLE_REJECTED`, capability missing) |
 | 6 | verification failed |
 
-With `--json`, a failure prints `{"error": "OFFLINE" | "UNAUTHORIZED" | "REJECTED" | "ERROR", "message": "…"}`.
+With `--json`, a failure prints `{"error": "OFFLINE" | "UNAUTHORIZED" | "REJECTED" | "USAGE" | "CONFIG_INVALID" | "ERROR", "message": "…"}`
+on stdout and nothing on stderr (`config check` keeps its `{"valid": false, "error": …}` shape).
+
+Pipes: when the reader closes stdout early (`saltnitor process list --json | head -c 200`), the
+command stops quietly with exit 0. Any other write error (for example a full disk) exits 1.
 
 ## Commands
 
