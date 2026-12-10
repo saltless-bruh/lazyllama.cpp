@@ -265,3 +265,46 @@ fn fork_worker_spawns_one_surviving_child_that_does_not_fork_again() {
         .status();
     assert!(alive, "the worker died with its parent");
 }
+
+/// An interrupted test run can leave the fake orphaned (its parent gone). It then exits by
+/// itself after `FAKE_ORPHAN_EXIT_MS` (default 30 s: far longer than any "no orphan within
+/// 2 s" budget, so it never hides a real orphan defect).
+#[test]
+fn an_orphaned_fake_exits_by_itself() {
+    let dir = tmpdir("orphan");
+    let pidfile = dir.join("pid");
+    // sh starts the fake in the background and exits 0.5 s later: the fake is orphaned.
+    let status = Command::new("sh")
+        .args([
+            "-c",
+            &format!(
+                "FAKE_ORPHAN_EXIT_MS=300 {BIN} --port 0 >/dev/null 2>&1 & echo $! > {}; sleep 0.5",
+                pidfile.display()
+            ),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let pid = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .to_string();
+    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+    let t = std::time::Instant::now();
+    let gone = |p: &PathBuf| {
+        std::fs::read_to_string(p.join("stat"))
+            .map(|s| s.rsplit(") ").next().is_some_and(|r| r.starts_with('Z')))
+            .unwrap_or(true)
+    };
+    while !gone(&proc_dir) && t.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let left = !gone(&proc_dir);
+    if left {
+        let _ = Command::new("kill").args(["-KILL", &pid]).status();
+    }
+    assert!(
+        !left,
+        "the orphaned fake (pid {pid}) was still running after 5 s"
+    );
+}

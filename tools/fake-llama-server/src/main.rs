@@ -12,8 +12,31 @@ const ENV_PREFIXES: &[&str] = &["LLAMA_", "GGML_", "CUDA_", "HIP_", "FAKE_"];
 /// Set on the forked worker copy so it does not fork again (`Scenario::fork_worker`).
 const WORKER_MARKER: &str = "FAKE_WORKER_CHILD";
 
+/// How long an orphaned fake lives before it exits by itself (see `orphan_watchdog`).
+const ORPHAN_EXIT_MS_DEFAULT: u64 = 30_000;
+
+/// An interrupted test run (the test process killed, so no `Drop` ran) can leave the fake
+/// orphaned. When its parent changes, it exits after `FAKE_ORPHAN_EXIT_MS` (default 30 s). The
+/// delay is far longer than any test's "no orphan within 2 s" budget, so it never hides a real
+/// orphan defect in Saltnitor; it only keeps aborted runs from leaving fakes behind for hours.
+fn orphan_watchdog() {
+    let parent = std::os::unix::process::parent_id();
+    let after = std::env::var("FAKE_ORPHAN_EXIT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(ORPHAN_EXIT_MS_DEFAULT);
+    std::thread::spawn(move || {
+        while std::os::unix::process::parent_id() == parent {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(after));
+        std::process::exit(0);
+    });
+}
+
 #[tokio::main]
 async fn main() {
+    orphan_watchdog();
     let args: Vec<String> = std::env::args().collect();
     if std::env::var_os(WORKER_MARKER).is_some() {
         // The forked worker: hold no port, do nothing, stay alive until a signal ends it.
