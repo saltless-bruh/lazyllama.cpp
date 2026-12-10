@@ -476,7 +476,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** connect UDS → loopback; render from status plus the event stream; perform every action through the admin API; OFFLINE screen with retry; keep the visuals and bindings (REQ-MIG-007/AC3–AC4). Add F-key navigation for the screens that exist now: F1 Overview (today's dashboard), F6 Processes (today's inspectors as a screen), F7 Logs. Later screens appear in their own phases; no placeholder screens.
   - **Done when:** existing snapshots pass unchanged; the new OFFLINE snapshot is human-approved; the T3.0 "TUI quits mid-stream" test passes.
 
-- [ ] **T3.7 — CLI commands for v0.3**
+- [x] **T3.7 — CLI commands for v0.3**
   - **Reqs:** REQ-CLI-001, REQ-CLI-002, REQ-CLI-003, REQ-CLI-006, REQ-SVC-005, REQ-DMN-007/AC2
   - **Depends:** T3.3
   - **Do:** `status`, `model list`, `profile list`, `service start|stop|restart`, `process list|term|kill`, each with `--json` and exit codes.

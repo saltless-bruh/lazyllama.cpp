@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- CLI commands (T3.7): `status`, `model list`, `profile list`, `service start|stop|restart`,
+  `process list|term|kill`, each with `--json`; `service stop` and `process kill` need `--yes`.
+  A missing daemon prints `OFFLINE` and exits 3; a bad admin token exits 4. Reference:
+  `docs/cli.md`.
 - TUI as a daemon client (T3.6): `saltnitor` / `saltnitor tui` connect to the daemon (socket,
   then loopback) and never serve or start anything; quitting the TUI leaves the daemon, the
   runtime and in-flight requests running. With no daemon it shows an OFFLINE screen listing

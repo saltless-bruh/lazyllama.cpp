@@ -1,7 +1,11 @@
 //! The `saltnitor` command line (REQ-CLI-001…005): one binary, subcommands, exit codes.
 pub mod args;
+pub mod catalog;
 pub mod config_check;
+pub mod control;
 pub mod output;
+pub mod session;
+pub mod status;
 
 pub use args::{Cli, Command, ConfigCmd};
 pub use output::Exit;
@@ -19,11 +23,11 @@ pub async fn run(mut cli: Cli) -> Exit {
         Command::Config(ConfigCmd::Check) => config_check::run(cli.config.as_deref(), cli.json),
         Command::Config(ConfigCmd::Migrate(_)) => output::not_available("config migrate"),
         Command::Config(ConfigCmd::Reload(_)) => output::not_available("config reload"),
-        Command::Status => output::not_available("status"),
-        Command::Model(_) => output::not_available("model"),
-        Command::Profile(_) => output::not_available("profile"),
-        Command::Service(_) => output::not_available("service"),
-        Command::Process(_) => output::not_available("process"),
+        Command::Status => status::run(cli.config.as_deref(), cli.json).await,
+        Command::Model(c) => catalog::model(c, cli.config.as_deref(), cli.json).await,
+        Command::Profile(c) => catalog::profile(c, cli.config.as_deref(), cli.json).await,
+        Command::Service(c) => control::service(c, cli.config.as_deref(), cli.json).await,
+        Command::Process(c) => control::process(c, cli.config.as_deref(), cli.json).await,
         Command::Runtime(_) => output::not_available("runtime"),
         Command::Bench(_) => output::not_available("bench"),
         Command::Trace(_) => output::not_available("trace"),

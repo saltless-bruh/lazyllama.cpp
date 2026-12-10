@@ -50,13 +50,17 @@ pub enum Command {
     #[command(subcommand)]
     Config(ConfigCmd),
     /// Model commands.
-    Model(Later),
+    #[command(subcommand)]
+    Model(ModelCmd),
     /// Profile commands.
-    Profile(Later),
-    /// Runtime lifecycle commands.
-    Service(Later),
-    /// Process inspection and signals.
-    Process(Later),
+    #[command(subcommand)]
+    Profile(ProfileCmd),
+    /// Runtime lifecycle: the daemon's child in managed mode, the unit in external mode.
+    #[command(subcommand)]
+    Service(ServiceCmd),
+    /// Process inspection and signals (exact PIDs, identity re-checked by the daemon).
+    #[command(subcommand)]
+    Process(ProcessCmd),
     /// Runtime channels.
     Runtime(Later),
     /// Benchmarks.
@@ -78,4 +82,44 @@ pub enum ConfigCmd {
     Migrate(Later),
     /// Ask the daemon to reload its config.
     Reload(Later),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ModelCmd {
+    /// The models the daemon serves (`/v1/models`).
+    List,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProfileCmd {
+    /// Configured profiles.
+    List,
+    Show(Later),
+    Apply(Later),
+    DeriveBaseline(Later),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ServiceCmd {
+    Start,
+    /// Stop the runtime (destructive: needs --yes).
+    Stop {
+        #[arg(long)]
+        yes: bool,
+    },
+    Restart,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProcessCmd {
+    /// The latest process table (GPU memory merged in).
+    List,
+    /// SIGTERM, then SIGKILL after the grace period.
+    Term { pid: u32 },
+    /// SIGKILL (destructive: needs --yes).
+    Kill {
+        pid: u32,
+        #[arg(long)]
+        yes: bool,
+    },
 }
