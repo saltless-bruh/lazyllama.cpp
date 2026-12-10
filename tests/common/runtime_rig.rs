@@ -78,6 +78,18 @@ fn start_managed_full(
     let scen_s = scen.display().to_string();
     let rec = scen_dir.0.join("fake.jsonl").display().to_string();
     let mut env: Vec<(&str, &str)> = vec![("FAKE_SCENARIO", &scen_s), ("FAKE_RECORD", &rec)];
+    // Never the host's GPU (CLAUDE.md §10): a fake 12 GB nvidia-smi unless the test brings its own.
+    let path;
+    if !extra_env.iter().any(|(k, _)| *k == "PATH") {
+        let smi = fake_nvidia_smi(&[1000]);
+        path = format!(
+            "{}:{}",
+            smi.0.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        std::mem::forget(smi); // lives as long as the test process
+        env.push(("PATH", &path));
+    }
     env.extend_from_slice(extra_env);
     let d = DaemonProc::start_with(free_port(), &extra, &env);
     std::mem::forget(scen_dir); // lives as long as the test process; removed with /tmp
@@ -157,6 +169,7 @@ case \"$1\" in\n\
          --query-gpu=memory.used) n=$(cat {cnt} 2>/dev/null || echo 0); n=$((n+1)); \
          echo $n > {cnt}; case $n in {arms} esac;;\n\
          --query-gpu=name,memory.total) echo 'Fake GPU, 12288';;\n\
+         --query-gpu=memory.total) echo 12288;;\n\
          --query-gpu=memory.used,*) echo '1000, 40, 50.0, 170.0, 5, 3, 30, 1800, 7000';;\n\
          *) ;;\nesac\n",
         cnt = cnt.display()
