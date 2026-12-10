@@ -61,6 +61,9 @@ pub struct Shared {
     pub mode: RuntimeModeName,
     pub runtime_health: RwLock<Option<String>>,
     pub startup_residency: RwLock<&'static str>,
+    startup_residency_reason: RwLock<Option<String>>,
+    /// Set when shutdown begins: listener ends are expected then, not failures.
+    pub stopping: std::sync::atomic::AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -81,6 +84,8 @@ impl Shared {
             mode,
             runtime_health: RwLock::new(None),
             startup_residency: RwLock::new("on_first_request"),
+            startup_residency_reason: RwLock::new(None),
+            stopping: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -124,6 +129,25 @@ impl Shared {
         l.push_back(line);
     }
 
+    /// Record how the startup preload ended (REQ-DMN-012/AC2).
+    pub fn set_residency(&self, r: Result<(), String>) {
+        let (state, reason) = match r {
+            Ok(()) => ("preloaded", None),
+            Err(e) => ("preload_failed", Some(e)),
+        };
+        if let Some(why) = &reason {
+            self.log(format!("daemon: startup preload failed: {why}"));
+        }
+        *self
+            .startup_residency
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = state;
+        *self
+            .startup_residency_reason
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = reason;
+    }
+
     pub fn recent_logs(&self) -> Vec<String> {
         lock(&self.logs).iter().cloned().collect()
     }
@@ -156,6 +180,8 @@ impl Shared {
                     LoadOutcome::Oom => Input::LoadOom,
                     LoadOutcome::Failed(_) => Input::LoadFailed,
                 });
+            }
+            Event::TaskFailed { .. } if self.stopping.load(std::sync::atomic::Ordering::SeqCst) => {
             }
             Event::TaskFailed {
                 name,
@@ -237,6 +263,7 @@ impl StatusSource for Shared {
             },
             "telemetry": self.telemetry(),
             "startup_residency": *self.startup_residency.read().unwrap_or_else(|p| p.into_inner()),
+            "startup_residency_reason": self.startup_residency_reason.read().unwrap_or_else(|p| p.into_inner()).clone(),
             "tasks": tasks,
         });
         match v {

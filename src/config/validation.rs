@@ -79,6 +79,15 @@ pub(crate) fn validate(cfg: &mut ConfigV1, file: &Path, env: Env) -> Result<(), 
             "\"managed\" without llama_server".to_string(),
         ));
     }
+    if let Some(p) = &cfg.preload_profile
+        && !cfg.profiles.contains_key(p)
+    {
+        return Err(err(
+            "preload_profile",
+            "the id of a profile in [profiles]",
+            format!("{p:?}"),
+        ));
+    }
     if let Some(p) = cfg.control_token_file.take() {
         cfg.control_token_file = Some(
             expand_path(&p, base, env)

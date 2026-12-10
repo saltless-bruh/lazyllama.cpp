@@ -16,11 +16,13 @@ pub fn wire_stream(rx: broadcast::Receiver<WireEvent>) -> impl Stream<Item = Wir
     })
 }
 
-/// One SSE message per event: `event: <kind>`, `data: <json>`.
+/// One SSE message per event: `event: <kind>`, `data: <json>`. The stream ends at the first
+/// event after `stopping()` turns true, so an attached client never holds a shutdown drain.
 pub fn sse(
     rx: broadcast::Receiver<WireEvent>,
+    stopping: impl Fn() -> bool + Send + 'static,
 ) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
-    let s = wire_stream(rx).map(|w| {
+    let s = wire_stream(rx).take_while(move |_| !stopping()).map(|w| {
         let ev = SseEvent::default().event(w.kind());
         Ok(ev
             .json_data(&w)

@@ -155,7 +155,11 @@ async fn session(State(ctx): State<Arc<AdminCtx>>) -> Json<SessionInfo> {
 
 async fn events(State(ctx): State<Arc<AdminCtx>>) -> axum::response::Response {
     use axum::response::IntoResponse;
-    super::events::sse(ctx.shared.events.subscribe()).into_response()
+    let shared = ctx.shared.clone();
+    super::events::sse(ctx.shared.events.subscribe(), move || {
+        shared.stopping.load(std::sync::atomic::Ordering::SeqCst)
+    })
+    .into_response()
 }
 
 /// `POST /admin/runtime/{start,stop,restart,emergency-stop}` (REQ-SVC-005, REQ-PROC-008).

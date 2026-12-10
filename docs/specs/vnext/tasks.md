@@ -482,7 +482,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** `status`, `model list`, `profile list`, `service start|stop|restart`, `process list|term|kill`, each with `--json` and exit codes.
   - **Done when:** `assert_cmd` tests cover every command and exit codes 0, 2, 3 (daemon down: prints `OFFLINE`), and 4.
 
-- [ ] **T3.8 — Single instance, shutdown, startup residency**
+- [x] **T3.8 — Single instance, shutdown, startup residency**
   - **Reqs:** REQ-DMN-008, REQ-DMN-009, REQ-DMN-012, REQ-PRX-012, REQ-NFR-004
   - **Depends:** T3.5
   - **Done when:** tests cover the second-instance refusal (prints PID and socket); SIGTERM drain (an in-flight fake stream completes inside the grace period, the socket is removed, the child is stopped); `preload_profile` loading at startup; startup ≤ `nfr.startup_ms`.

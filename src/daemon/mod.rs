@@ -3,8 +3,10 @@
 pub mod actions;
 pub mod admin;
 pub mod events;
+pub mod lock;
 pub mod paths;
 pub mod server;
+pub mod shutdown;
 pub mod state;
 pub mod tasks;
 pub mod token;
@@ -42,6 +44,10 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
             return Exit::Error;
         }
     };
+    let _lock = match take_lock(&paths) {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
     let mut settings = match tokio::task::spawn_blocking(move || {
         let s = startup::load_settings(cli);
         startup::preflight();
@@ -78,10 +84,13 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
     };
     let (tx, rx) = mpsc::channel::<Event>(PRODUCER_QUEUE);
     tokio::spawn(hub(shared.clone(), rx));
-    if let Err(e) = serve(&paths, &settings, &tx, &shared, &rt).await {
-        eprintln!("saltnitor: {e}");
-        return Exit::Error;
-    }
+    let (served, api) = match serve(&paths, &settings, &tx, &shared, &rt).await {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("saltnitor: {e}");
+            return Exit::Error;
+        }
+    };
     spawn_producers(&settings, &scan, &shared, &tx, &rt);
     shared.apply(Input::Started);
     shared.log(format!(
@@ -96,14 +105,71 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
             let _ = r.start().await;
         });
     }
-    wait_for_stop_signal().await;
-    shared.log("saltnitor: daemon stopping".to_string());
-    if matches!(rt.mode, runtime::Mode::Managed { .. })
-        && let Err(e) = rt.stop().await
-    {
-        shared.log(format!("saltnitor: {e}"));
+    if let Some(p) = settings.toml_conf.preload_profile.clone() {
+        tokio::spawn(preload(api, p, shared.clone()));
     }
+    shutdown::wait_for_signal().await;
+    shutdown::drain_and_stop(served, &rt, &shared, &paths).await;
     Exit::Ok
+}
+
+/// The runtime dir and the single-instance lock (REQ-DMN-008), before anything binds.
+fn take_lock(paths: &paths::RuntimePaths) -> Result<lock::LockGuard, Exit> {
+    if let Err(e) = paths.ensure_dir() {
+        eprintln!("saltnitor: cannot create {}: {e}", paths.dir.display());
+        return Err(Exit::Error);
+    }
+    match lock::acquire(&paths.lock) {
+        Ok(l) => Ok(l),
+        Err(lock::LockError::Held { pid }) => {
+            eprintln!(
+                "saltnitor: daemon already running (pid {}, socket {})",
+                pid.map_or("unknown".into(), |p| p.to_string()),
+                paths.socket.display()
+            );
+            Err(Exit::Error)
+        }
+        Err(lock::LockError::Io(e)) => {
+            eprintln!("saltnitor: cannot lock {}: {e}", paths.lock.display());
+            Err(Exit::Error)
+        }
+    }
+}
+
+/// Load `profile` at startup through the same path as a request (REQ-DMN-012/AC1), once the
+/// runtime is healthy; status says what happened (AC2).
+async fn preload(api: Arc<crate::proxy::ControlApi>, profile: String, shared: Arc<Shared>) {
+    let period = std::time::Duration::from_millis(crate::config::HEALTH_PROBE_MS);
+    let end = tokio::time::Instant::now()
+        + std::time::Duration::from_millis(crate::config::MODEL_LOAD_MS);
+    while shared.mode == RuntimeModeName::Managed
+        && shared
+            .runtime_health
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_deref()
+            != Some("healthy")
+        && tokio::time::Instant::now() < end
+    {
+        tokio::time::sleep(period).await;
+    }
+    let req = crate::proxy::EnsureRequest {
+        profile: profile.clone(),
+        force: None,
+    };
+    let outcome = api.ensure(req, &crate::proxy::ProgressSink::None).await;
+    let failure = match outcome {
+        crate::proxy::EnsureOutcome::Loaded { .. } => None,
+        crate::proxy::EnsureOutcome::AlreadyResident { .. } => {
+            shared.absorb(Event::ActiveModelSet(profile.clone()));
+            None
+        }
+        crate::proxy::EnsureOutcome::Oom(_) => {
+            Some("ORACLE_REJECTED: the oracle predicts it does not fit".to_string())
+        }
+        crate::proxy::EnsureOutcome::Bad(e) | crate::proxy::EnsureOutcome::Err(e) => Some(e),
+    };
+    shared.set_residency(failure.map_or(Ok(()), Err));
 }
 
 fn control_port(s: &Settings) -> u16 {
@@ -154,32 +220,44 @@ async fn serve(
     tx: &mpsc::Sender<Event>,
     shared: &Arc<Shared>,
     rt: &Arc<runtime::Runtime>,
-) -> Result<(), String> {
+) -> Result<(shutdown::Served, Arc<crate::proxy::ControlApi>), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], control_port(settings)));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| format!("cannot bind {addr}: {e} (LISTENER_BIND_FAILED)"))?;
-    let (app, uds) = admin_side(paths, settings, tx, shared, rt)?;
+    let (app, uds, api) = admin_side(paths, settings, tx, shared, rt)?;
+    let (stop, stop_rx) = tokio::sync::watch::channel(false);
+    let (done_tx, done) = mpsc::channel(2);
     let tcp_app = app.clone();
+    let (rx1, d1) = (stop_rx.clone(), done_tx.clone());
     let proxy = tokio::spawn(async move {
-        // ignored: serve returns only when the listener fails; the watcher below reports that
+        // ignored: serve returns when drained or when the listener fails; the watcher reports the latter
         let _ = axum::serve(
             listener,
             tcp_app.into_make_service_with_connect_info::<SocketAddr>(),
         )
+        .with_graceful_shutdown(shutdown::stopped(rx1))
         .await;
+        let _ = d1.send(()).await;
     });
     tasks::watch_once(shared.tasks.clone(), "proxy", tx.clone(), proxy);
     let socket = tokio::spawn(async move {
-        // ignored: as above; the watcher reports the end of the socket listener
+        // ignored: as above
         let _ = axum::serve(
             uds,
             app.into_make_service_with_connect_info::<crate::proxy::auth::UdsPeer>(),
         )
+        .with_graceful_shutdown(shutdown::stopped(stop_rx))
         .await;
+        let _ = done_tx.send(()).await;
     });
     tasks::watch_once(shared.tasks.clone(), "admin_socket", tx.clone(), socket);
-    Ok(())
+    let served = shutdown::Served {
+        stop,
+        done,
+        servers: 2,
+    };
+    Ok((served, api))
 }
 
 fn host_facts(scan: &HostScan) -> HostFacts {
@@ -200,11 +278,15 @@ fn admin_side(
     tx: &mpsc::Sender<Event>,
     shared: &Arc<Shared>,
     rt: &Arc<runtime::Runtime>,
-) -> Result<(axum::Router, admin::PeerCheckedUds), String> {
+) -> Result<
+    (
+        axum::Router,
+        admin::PeerCheckedUds,
+        Arc<crate::proxy::ControlApi>,
+    ),
+    String,
+> {
     let fail = |what: &str, e: std::io::Error| format!("{what}: {e}");
-    paths
-        .ensure_dir()
-        .map_err(|e| fail(&format!("cannot create {}", paths.dir.display()), e))?;
     let token = token::AdminToken::generate_and_write(&paths.token)
         .map_err(|e| fail(&format!("cannot write {}", paths.token.display()), e))?;
     let uds = admin::bind_socket(&paths.socket)
@@ -215,12 +297,10 @@ fn admin_side(
         shared.log(w.to_string());
     }
     let ctx = Arc::new(admin_ctx(settings, shared, rt, tx));
-    let app = crate::proxy::app_with_admin(
-        Arc::new(api),
-        admin::routes(ctx),
-        token.secret().to_string(),
-    )?;
-    Ok((app, admin::PeerCheckedUds::new(uds, uid)))
+    let api = Arc::new(api);
+    let app =
+        crate::proxy::app_with_admin(api.clone(), admin::routes(ctx), token.secret().to_string())?;
+    Ok((app, admin::PeerCheckedUds::new(uds, uid), api))
 }
 
 fn admin_ctx(
@@ -300,20 +380,4 @@ fn spawn_producers(
     supervise(reg, "journal", true, tx.clone(), move || {
         crate::service::journal::spawn_journal_follower(t.clone(), unit.clone())
     });
-}
-
-async fn wait_for_stop_signal() {
-    use tokio::signal::unix::{SignalKind, signal};
-    match (
-        signal(SignalKind::terminate()),
-        signal(SignalKind::interrupt()),
-    ) {
-        (Ok(mut term), Ok(mut int)) => {
-            tokio::select! {
-                _ = term.recv() => {}
-                _ = int.recv() => {}
-            }
-        }
-        _ => std::future::pending::<()>().await,
-    }
 }

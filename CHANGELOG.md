@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Daemon lifecycle (T3.8): one daemon per user — a second one exits 1 naming the running PID
+  and socket (`flock` on `$XDG_RUNTIME_DIR/saltnitor/daemon.lock`). SIGTERM/SIGINT stop
+  accepting, let in-flight requests finish for up to 30 s, stop the managed runtime and remove
+  the socket and token; attached TUIs are let go at once. New v1 key `preload_profile`: the
+  daemon loads that profile at startup; `/v1/status` `startup_residency` says
+  `preloaded`, `preload_failed` (with `startup_residency_reason`) or `on_first_request`.
 - CLI commands (T3.7): `status`, `model list`, `profile list`, `service start|stop|restart`,
   `process list|term|kill`, each with `--json`; `service stop` and `process kill` need `--yes`.
   A missing daemon prints `OFFLINE` and exits 3; a bad admin token exits 4. Reference:

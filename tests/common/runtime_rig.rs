@@ -44,10 +44,24 @@ pub fn start_managed_on_port(scenario_toml: &str, runtime_port: u16) -> Managed 
     start_managed_with(scenario_toml, &[], runtime_port)
 }
 
+/// As `start_managed`, with extra top-level config keys (placed before the profile table).
+pub fn start_managed_cfg(scenario_toml: &str, extra_cfg: &str) -> Managed {
+    start_managed_full(scenario_toml, &[], free_port(), extra_cfg)
+}
+
 fn start_managed_with(
     scenario_toml: &str,
     extra_env: &[(&str, &str)],
     runtime_port: u16,
+) -> Managed {
+    start_managed_full(scenario_toml, extra_env, runtime_port, "")
+}
+
+fn start_managed_full(
+    scenario_toml: &str,
+    extra_env: &[(&str, &str)],
+    runtime_port: u16,
+    extra_cfg: &str,
 ) -> Managed {
     let scen_dir = super::daemon_proc::ShortDir::new("s");
     let scen = scen_dir.0.join("scenario.toml");
@@ -56,7 +70,7 @@ fn start_managed_with(
     std::fs::write(&ini, "[A]\nmodel = a.gguf\n").unwrap();
     let marker = ini.display().to_string();
     let extra = format!(
-        "port = {runtime_port}\nllama_server = \"{}\"\nrouter_ini = \"{marker}\"\n\
+        "{extra_cfg}\nport = {runtime_port}\nllama_server = \"{}\"\nrouter_ini = \"{marker}\"\n\
          runtime_process_mode = \"managed\"\n\n[profiles.A]\nmodel = \"a.gguf\"\n\
          est_vram_gb = 1.0\nest_ram_gb = 1.0\n",
         fake_bin().display()

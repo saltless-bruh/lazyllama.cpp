@@ -44,6 +44,9 @@ pub struct ConfigV1 {
     pub runtime_process_mode: Option<ProcessMode>,
     /// The `llama-server` executable for managed mode.
     pub llama_server: Option<String>,
+    /// A profile the daemon loads at startup (REQ-DMN-012); unset: models load on first request.
+    /// P4's migration maps it to `daemon.preload_profile`.
+    pub preload_profile: Option<String>,
     #[serde(default)]
     pub timeouts: Timeouts,
     #[serde(default)]
