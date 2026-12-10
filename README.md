@@ -54,9 +54,14 @@ Designed for developers running `llama.cpp` on Linux, Saltnitor provides hardwar
     cargo build --release
     ```
 3. **Set up the router + hot-swap** — see [Hot-Swap Setup](#-hot-swap-setup-any-openai-compatible-ide--agent) below to create `router.ini`, `launch_router.sh`, and the `llama-router` service.
-4. **Run Saltnitor** (as your normal user once the sudoers drop-in below is in place)
+4. **Run Saltnitor** (as your normal user once the sudoers drop-in below is in place). Since
+   v0.3 the daemon serves and owns everything; the TUI and the CLI are clients you can open and
+   close at will (see [docs/operations.md](docs/operations.md) for the systemd user unit and
+   [docs/cli.md](docs/cli.md) for the commands):
     ```bash
-    ./target/release/saltnitor
+    ./target/release/saltnitor daemon &   # or: systemctl --user start saltnitor
+    ./target/release/saltnitor            # the TUI; F1 overview, F6 processes, F7 logs
+    ./target/release/saltnitor status     # from any shell, also over SSH
     ```
 
 ## 🔄 Hot-Swap Setup (Any OpenAI-Compatible IDE / Agent)

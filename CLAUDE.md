@@ -60,7 +60,7 @@ One task at a time keeps the model on one goal. A whole phase in one context pro
 
 ```bash
 cargo build --locked                         # release: cargo build --release --locked
-cargo run -- --port 8080 --service-name llama-router   # CLI flags override config.toml
+cargo run -- daemon            # then: cargo run -- tui | status | --help (docs/cli.md)
 cargo test --all --locked                    # single test: cargo test <name_substring> -- --nocapture
 cargo fmt --all --check
 cargo clippy --all-targets --all-features --locked -- -D warnings
@@ -75,22 +75,21 @@ These arrive with their tasks: `scripts/check-invariants.sh` (T1.5), `scripts/ga
 
 ---
 
-## 4. How the code works today (Phase 2 layout)
+## 4. How the code works today (Phase 3 layout)
 
-It is one process. Everything flows through a single `tokio::mpsc::Sender<Event>`, which is the only way state reaches the UI. Full module map and key-press flow: `CONTRIBUTING.md`.
+Two kinds of process: the **daemon** owns everything; the **TUI** and **CLI** are clients of its API (`docs/cli.md`, `docs/operations.md`). Full module map: `CONTRIBUTING.md`.
 
 ```
- key poller (tui/input) ─┐                                  ┌─▶ tui::draw(&App)  (modes/*/panel.rs)
- hw poller (telemetry/) ─┤                                  │
- journal follower ───────┼─▶ mpsc<Event> ─▶ tui/events.rs ─▶ App (tui/state)
- models poller · audit ──┤                                  │
- proxy (axum :8765) ─────┘      key ─▶ tui/keys.rs ─▶ modes/*/keys.rs ─▶ Action ─▶ tui/dispatch.rs
-        │                                                          └─▶ model/ · service/ · process/
-        └ /v1/ensure → oracle → warm load → router :8080 (--models-max 1)
+ producers (telemetry/ · model/discovery · port audit · journal [external]) ─┐
+ proxy/ensure (LoadStarted/Finished, ActiveModelSet) ────────────────────────┼─▶ mpsc<Event> ─▶ daemon::server::hub
+ runtime/ (guard ─▶ llama-server, managed) ─▶ logs · health ─────────────────┘        │ Shared (state machine, status)
+ axum: /healthz /v1/* /admin/* on 127.0.0.1:8765 + UDS (peer UID) ◀── admin token ──┘ └▶ broadcast<WireEvent> ─▶ /admin/events
+ saltnitor tui ─▶ client/ ─▶ tui/bridge (WireEvent → Event) ─▶ App ─▶ draw   keys ─▶ Action ─▶ tui/dispatch ─▶ POST /admin/*
 ```
 
-- `src/main.rs` parses flags (`cli.rs`) and calls `startup::run`, which loads config, runs preflight, spawns the producers and hands off to `tui::run`. Layout: `config/ proxy/ model/ telemetry/ service/ process/ tui/{state,modes/<screen>/{keys,panel},action,dispatch}`; `tools/fake-llama-server/`, `tests/acceptance/` + `tests/fixtures/` (protected), `scripts/`, `docs/specs/vnext/`.
-- Only `src/tui/dispatch.rs` may cause side effects from the TUI (`tui-boundary`). Files over 400 lines before `#[cfg(test)]`, banned names such as `utils`/`helpers`, and functions over 100 lines fail CI. Old top-level files (`app`, `auth`, `control_api`, `gpu`, `hotswap`, `interrogate`, `proc_keys`, `proxy_stream`, `systemctl`, `config_v1`, `ui`) are `pub use` shims (`ui`, `config_v1`, `interrogate` still hold tests pinned to their path); write new code at the new path. All file persistence lives in `src/storage/`.
+- `src/main.rs` → `cli::run`: `daemon` (`daemon::run`), `tui` (default, `tui::run::run_client`), `status`/`model`/`profile`/`service`/`process` (`cli/`), hidden `runtime-guard` (`runtime/guard.rs`). Layout: `cli/ client/ daemon/{state,server,tasks,admin,actions,events,lock,shutdown,paths,token} runtime/ config/ proxy/ model/ telemetry/ service/ process/ tui/{state,modes/<screen>/{keys,panel},bridge,offline,screens,dispatch}`; `tools/fake-llama-server/`, `tests/acceptance/` + `tests/fixtures/` (protected).
+- Only `src/tui/dispatch.rs` may cause side effects from the TUI (`tui-boundary`); its actions run in `daemon/actions.rs`. Files over 400 lines before `#[cfg(test)]`, banned names such as `utils`/`helpers`, and functions over 100 lines fail CI. Old top-level files (`app`, `auth`, `control_api`, `gpu`, `hotswap`, `interrogate`, `proc_keys`, `proxy_stream`, `systemctl`, `config_v1`, `ui`) are `pub use` shims; write new code at the new path. All file persistence lives in `src/storage/`.
+- Runtime files: `$XDG_RUNTIME_DIR/saltnitor/{saltnitor.sock,admin.token,daemon.lock}`. Managed mode when `llama_server` is set; the guard kills the router and its workers when the daemon dies.
 - `src/proxy/` is the oracle and proxy. Its model ids are `router.ini` **section names**, matched to `[profiles.<id>]` in `~/.config/saltnitor/config.toml`. The oracle is a filename heuristic (`parse_params_b`/`parse_bpw`) unless `est_vram_gb` is set. `ensure_lock` serializes loads.
 - Config: `~/.config/saltnitor/config.toml` (under `sudo`, `/home/$SUDO_USER/...` is used). CLI flags override it. Invalid config exits 2 with a `file:line:col` diagnostic (BD-01 fixed in P1).
 

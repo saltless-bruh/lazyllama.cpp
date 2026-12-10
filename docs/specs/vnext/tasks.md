@@ -487,7 +487,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Depends:** T3.5
   - **Done when:** tests cover the second-instance refusal (prints PID and socket); SIGTERM drain (an in-flight fake stream completes inside the grace period, the socket is removed, the child is stopped); `preload_profile` loading at startup; startup ≤ `nfr.startup_ms`.
 
-- [ ] **T3.9 — systemd units and operations doc (v0.3)** `[P]`
+- [x] **T3.9 — systemd units and operations doc (v0.3)** `[P]`
   - **Reqs:** REQ-SVC-004, REQ-DOC-002, REQ-DOC-004
   - **Depends:** T3.5
   - **Files:** `examples/systemd/*.service`, `docs/operations.md`

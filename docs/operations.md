@@ -1,0 +1,90 @@
+# Operating Saltnitor (v0.3)
+
+Saltnitor v0.3 is one binary with three roles:
+
+```
+saltnitor daemon ──owns──▶ proxy :8765 (/healthz, /v1/*, /admin/*)  +  socket $XDG_RUNTIME_DIR/saltnitor/saltnitor.sock
+      │                    state · telemetry · logs · event stream
+      └──(managed mode)──▶ saltnitor runtime-guard ──▶ llama-server router ──▶ one worker per loaded model
+saltnitor tui      ──client──▶ the daemon (socket, then loopback)   quitting it stops nothing
+saltnitor status … ──client──▶ the daemon (works over SSH)          see docs/cli.md
+```
+
+The daemon must run before the TUI or the CLI can do anything. A TUI without a daemon shows
+`OFFLINE` and retries every second; it never starts one.
+
+## Runtime ownership: managed or external
+
+| `config.toml` | Mode | Who starts `llama-server` |
+|---|---|---|
+| `llama_server = "/path/to/llama-server"` | managed | the daemon, with `--models-preset <router_ini> --models-max 1 --host 127.0.0.1 --port <port> --api-key <random per start>` |
+| no `llama_server` (v0.2 configs) | external | your systemd unit (for example `llama-router.service`); the daemon uses `systemctl` and follows its journal |
+| `runtime_process_mode = "external"` | external | as above, even when `llama_server` is set |
+
+In managed mode the runtime lives under `saltnitor runtime-guard`. If the daemon dies for any
+reason (including `kill -9`), the guard kills the router **and its per-model workers** within
+2 s, so no process keeps holding VRAM. `saltnitor service stop --yes` and Ctrl+K stop it on
+purpose; the emergency stop reports VRAM before and after.
+
+A managed start fails with `RUNTIME_START_FAILED … held by pid N` when the runtime port is
+busy — usually because the external unit still runs. Stop it first.
+
+## Install as a user unit (recommended)
+
+```bash
+cargo install --path .                       # → ~/.cargo/bin/saltnitor
+mkdir -p ~/.config/systemd/user
+cp examples/systemd/saltnitor.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now saltnitor
+loginctl enable-linger "$USER"               # keep it running after logout; start at boot
+journalctl --user -u saltnitor -f            # logs (RUST_LOG filters them)
+```
+
+**Lingering.** Without `enable-linger`, systemd stops user units when your last session ends
+and starts them only when you log in. With it, the daemon starts at boot and survives SSH
+logouts — which is what a headless inference box needs.
+
+**Why a user unit cannot wait for Tailscale.** A user unit runs in your user's systemd manager,
+which cannot see or order itself after system units such as `tailscaled.service`. `After=` on
+a system unit from a user unit is silently ignored. So a user-unit daemon may start before
+Tailscale has an address; the remote listener (P9) therefore retries its address detection
+instead of relying on unit ordering (REQ-REM-003/AC2). If you need strict ordering, use the
+system unit below.
+
+## Install as a system unit
+
+`examples/systemd/saltnitor-system.service` runs the daemon as a normal user (`User=`) with
+`After=network-online.target tailscaled.service`. It sets `RuntimeDirectory=saltnitor` and
+`Environment=XDG_RUNTIME_DIR=/run`, so the socket is `/run/saltnitor/saltnitor.sock`. Clients
+of the same user must export `XDG_RUNTIME_DIR=/run` to find it (or they fall back to loopback,
+which needs the admin token in that directory too). The daemon refuses to run as root unless
+`--allow-root`.
+
+## Switching from `llama-router.service` (the G3 host check)
+
+1. Stop the old unit and leave it installed for fallback: `sudo systemctl stop llama-router`.
+2. Add to `~/.config/saltnitor/config.toml`: `llama_server = "<path to llama-server>"` and
+   `runtime_process_mode = "managed"` (keep `router_ini`, `port`, `control_port`).
+3. `saltnitor config check`, then start the user unit.
+4. `saltnitor status` (also over SSH); open and quit `saltnitor tui` a few times — nothing
+   restarts, a stream in OpenCode keeps going.
+5. `kill -9 "$(systemctl --user show -p MainPID --value saltnitor)"` must leave `nvidia-smi` with no `llama-server` within 2 s.
+6. Fallback: stop the user unit, `sudo systemctl start llama-router`.
+
+Retire `llama-router.service` only after G3 passes.
+
+## Recovery
+
+| Symptom | Do |
+|---|---|
+| `saltnitor: daemon already running (pid N, socket S)` | one daemon per user; use the running one, or stop it (`systemctl --user stop saltnitor`) |
+| `XDG_RUNTIME_DIR is not set` | run from a login session, or use the units above |
+| `status` prints `OFFLINE` (exit 3) | the daemon is not running: `systemctl --user status saltnitor`, `journalctl --user -u saltnitor` |
+| exit 4 (unauthorized) from the CLI over loopback | the admin token changes at every daemon start; make sure the client sees the same `XDG_RUNTIME_DIR` |
+| `daemon_state` is `CRASHED` | the runtime exited on its own; the log shows its last lines; `saltnitor service start` |
+| `daemon_state` is `DEGRADED` | the runtime is unhealthy or a listener failed; see `tasks` in `saltnitor status --json` |
+| GPU memory still full after stopping | `nvidia-smi --query-compute-apps=pid,used_memory --format=csv`; in managed mode this should not happen — report it with the daemon log |
+
+The daemon removes its socket and token on a clean stop. After a crash a leftover socket is
+detected and replaced at the next start; the lock is released by the kernel.

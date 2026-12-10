@@ -11,12 +11,15 @@ Saltnitor is one process. Everything that changes what the screen shows arrives 
 
 ```
 src/
- ├ main.rs            parse flags (cli.rs), call startup::run
- ├ startup.rs         load config, preflight, build App, spawn producers, hand off to tui::run
+ ├ main.rs            parse the command line, call cli::run, exit with its code
+ ├ startup.rs         daemon start-up pieces: settings, preflight, host probe, control API
  ├ lib.rs             the library surface tests import
- ├ events.rs          enum Event: the only path from background tasks to the UI
+ ├ events.rs          enum Event: producers → daemon hub, and daemon bridge → TUI
  ├ error.rs           API error envelope and code catalog
- ├ cli.rs             command-line flags
+ ├ cli/               {args, output, session, status, catalog, control, config_check}.rs  exit codes, --json
+ ├ client/            {transport, events}.rs  socket → loopback client used by the TUI and the CLI
+ ├ daemon/            {state, server, tasks, wire, admin, actions, events, paths, token, lock, shutdown}.rs
+ ├ runtime/           {mod, guard, process, health, logs}.rs  managed llama-server under runtime-guard
  ├ config/            {mod, schema, loader, validation}.rs
  ├ proxy/             {mod, routes, auth, ensure, envelope, streaming, openai, health}.rs  control API :8765
  ├ model/             oracle.rs, hotswap.rs, interrogate.rs, discovery.rs
@@ -24,12 +27,14 @@ src/
  ├ service/           {systemd, journal, preflight, tuner_apply, error}.rs
  ├ process/           {table, identity, target, signal, runtime_tree, error}.rs
  └ tui/
-    ├ run.rs          terminal setup and teardown, the event loop
+    ├ run.rs          run_client (the `tui` command), terminal setup, the event pump
+    ├ bridge.rs       daemon events → Event; reconnects; the only producer besides keys
+    ├ offline.rs      the OFFLINE screen; screens.rs: F6 Processes, F7 Logs
     ├ events.rs       fold an Event into App
     ├ input.rs        key poller
     ├ keys.rs         route_key: picks the active mode, fixed precedence
     ├ action.rs       enum Action: everything a screen can ask for
-    ├ dispatch.rs     match Action and do the work (the only tui file allowed to)
+    ├ dispatch.rs     match Action → one admin API call (the only tui file with side effects)
     ├ state/          App and shared state
     ├ widgets/        drawing pieces used by more than one screen
     └ modes/          one folder per screen, each with {mod, keys, panel}.rs

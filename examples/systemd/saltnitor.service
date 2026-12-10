@@ -1,0 +1,25 @@
+# Saltnitor daemon as a systemd *user* unit (REQ-SVC-004/AC1).
+#   install:  cp saltnitor.service ~/.config/systemd/user/
+#             systemctl --user daemon-reload && systemctl --user enable --now saltnitor
+#   lingering (keep running after logout and start at boot): loginctl enable-linger "$USER"
+# systemd sets XDG_RUNTIME_DIR (/run/user/<uid>) for user units; the daemon keeps its socket,
+# lock and admin token in $XDG_RUNTIME_DIR/saltnitor/.
+# A user unit cannot order itself after tailscaled.service (a system unit); see
+# docs/operations.md.
+[Unit]
+Description=Saltnitor daemon (llama.cpp control plane)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.cargo/bin/saltnitor daemon
+Restart=on-failure
+RestartSec=2
+# The daemon stops the managed runtime on SIGTERM; give it the drain time (shutdown_grace_ms)
+# plus the runtime's stop grace.
+TimeoutStopSec=45
+Environment=RUST_LOG=saltnitor=info
+
+[Install]
+WantedBy=default.target
