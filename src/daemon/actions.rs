@@ -154,8 +154,12 @@ async fn tuner_apply(State(ctx): State<Arc<AdminCtx>>, Json(t): Json<TunerApply>
                     ),
                 );
                 if let Some(rt) = &ctx.runtime {
-                    let rt = rt.clone();
-                    tokio::spawn(async move { rt.restart().await });
+                    let (rt, shared) = (rt.clone(), ctx.shared.clone());
+                    tokio::spawn(async move {
+                        if let Err(e) = rt.restart().await {
+                            shared.log(format!(">>> TUNER ERROR: runtime restart failed: {e}"));
+                        }
+                    });
                 }
             }
             crate::storage::router_ini::Upsert::SectionMissing => log(

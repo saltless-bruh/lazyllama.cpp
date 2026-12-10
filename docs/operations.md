@@ -17,7 +17,7 @@ The daemon must run before the TUI or the CLI can do anything. A TUI without a d
 
 | `config.toml` | Mode | Who starts `llama-server` |
 |---|---|---|
-| `llama_server = "/path/to/llama-server"` | managed | the daemon, with `--models-preset <router_ini> --models-max 1 --host 127.0.0.1 --port <port> --api-key <random per start>` |
+| `llama_server = "/path/to/llama-server"` | managed | the daemon, with `--models-preset <router_ini> --models-max 1 --host 127.0.0.1 --port <port> --api-key-file <0600 file with a random per-start key>` |
 | no `llama_server` (v0.2 configs) | external | your systemd unit (for example `llama-router.service`); the daemon uses `systemctl` and follows its journal |
 | `runtime_process_mode = "external"` | external | as above, even when `llama_server` is set |
 

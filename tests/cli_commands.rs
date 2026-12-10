@@ -242,3 +242,32 @@ fn destructive_commands_never_prompt() {
         );
     }
 }
+
+/// Verifies: REQ-CLI-003/AC1, REQ-DMN-007/AC2
+#[test]
+fn a_wedged_daemon_is_reported_offline_not_waited_on_forever() {
+    let home = common::ShortDir::new("wh");
+    let run = common::ShortDir::new("wr");
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); // accepts, never answers
+    let port = silent.local_addr().unwrap().port();
+    std::fs::create_dir_all(home.0.join(".config/saltnitor")).unwrap();
+    std::fs::write(
+        home.0.join(".config/saltnitor/config.toml"),
+        format!("control_port = {port}\n"),
+    )
+    .unwrap();
+    let t = Instant::now();
+    let o = cli(&home.0, &run.0, &["status"]);
+    assert!(
+        t.elapsed() < Duration::from_secs(20),
+        "took {:?}",
+        t.elapsed()
+    );
+    assert_eq!(
+        o.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    drop(silent);
+}

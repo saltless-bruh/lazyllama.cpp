@@ -12,6 +12,10 @@
 use rustix::process::{Pid, Signal, getpid, getppid, kill_process, kill_process_group};
 use std::time::{Duration, Instant};
 
+/// The line the guard prints (stderr) with the runtime's process group, so the daemon can end
+/// the group itself if the guard is killed.
+pub const GROUP_LINE: &str = "runtime-guard: group ";
+
 /// How often the guard checks the router while it waits for a graceful exit.
 const POLL_MS: u64 = 20;
 
@@ -72,6 +76,14 @@ async fn supervise(a: GuardArgs) -> i32 {
     };
     let mut cmd = std::process::Command::new(&a.program);
     cmd.args(&a.args).process_group(0);
+    // SAFETY: runs in the child between fork and exec and only makes the prctl syscall
+    // (async-signal-safe). The guard forks from its main thread, which lives as long as it.
+    unsafe {
+        cmd.pre_exec(|| {
+            rustix::process::set_parent_process_death_signal(Some(Signal::KILL))
+                .map_err(std::io::Error::from)
+        });
+    }
     let mut child = match tokio::process::Command::from(cmd).spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -82,6 +94,7 @@ async fn supervise(a: GuardArgs) -> i32 {
     let Some(group) = child.id().and_then(|id| Pid::from_raw(id as i32)) else {
         return 1;
     };
+    eprintln!("{GROUP_LINE}{}", group.as_raw_nonzero());
     let code = tokio::select! {
         status = child.wait() => {
             eprintln!("runtime-guard: runtime exited: {}", status.map(|s| s.to_string()).unwrap_or_else(|e| e.to_string()));

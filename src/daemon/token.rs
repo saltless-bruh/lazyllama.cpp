@@ -20,22 +20,27 @@ impl AdminToken {
     /// Generate a token and replace `path` atomically (tmp file 0600, then rename).
     pub fn generate_and_write(path: &Path) -> std::io::Result<AdminToken> {
         let token = AdminToken(random_hex()?);
-        let tmp = path.with_extension("token.tmp");
-        let _ = std::fs::remove_file(&tmp);
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(token.0.as_bytes())?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)?;
+        write_private(path, &token.0)?;
         Ok(token)
     }
 
     pub fn secret(&self) -> &str {
         &self.0
     }
+}
+
+/// Replace `path` atomically with `secret`, mode 0600 (tmp file, then rename).
+pub(crate) fn write_private(path: &Path, secret: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    f.write_all(secret.as_bytes())?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)
 }
 
 /// `TOKEN_BYTES` random bytes from the kernel, hex-encoded.

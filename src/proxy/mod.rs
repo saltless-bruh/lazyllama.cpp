@@ -57,8 +57,20 @@ pub struct ControlApi {
     ensure_lock: Mutex<()>, // serialize ensures (don't fire two loads at once)
     /// Set by the daemon: `/v1/status` is then built from daemon state (REQ-PRX-015/AC1).
     status_source: Option<std::sync::Arc<dyn StatusSource>>,
-    /// Managed mode: the runtime's health; `ensure` waits for `true` (up to `model_load_ms`).
-    upstream_ready: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Managed mode: the runtime's state; `ensure` waits while it starts (up to
+    /// `model_load_ms`) and fails at once when it is down.
+    upstream_ready: Option<tokio::sync::watch::Receiver<UpstreamState>>,
+}
+
+/// The managed runtime as the proxy sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamState {
+    /// Not running (stopped, crashed, or its start failed): requests fail at once.
+    Down,
+    /// Started and not yet healthy: requests wait.
+    Starting,
+    /// Has answered `/health`: requests go through.
+    Up,
 }
 
 /// Daemon state as `/v1/status` fields (`daemon_state`, `runtime`, `resident`, …).
@@ -117,7 +129,7 @@ impl ControlApi {
     }
 
     /// Wait for the managed runtime before resolving a request (see `upstream_ready`).
-    pub fn upstream_ready(mut self, rx: tokio::sync::watch::Receiver<bool>) -> Self {
+    pub fn upstream_ready(mut self, rx: tokio::sync::watch::Receiver<UpstreamState>) -> Self {
         self.upstream_ready = Some(rx);
         self
     }
@@ -129,10 +141,11 @@ impl ControlApi {
         };
         let mut rx = rx.clone();
         let budget = std::time::Duration::from_millis(crate::config::MODEL_LOAD_MS);
-        match tokio::time::timeout(budget, rx.wait_for(|healthy| *healthy)).await {
-            Ok(Ok(_)) => Ok(()),
-            _ => Err(format!(
-                "the runtime did not become healthy within {} ms",
+        match tokio::time::timeout(budget, rx.wait_for(|s| *s != UpstreamState::Starting)).await {
+            Ok(Ok(s)) if *s == UpstreamState::Up => Ok(()),
+            Ok(_) => Err("RUNTIME_UNHEALTHY: the runtime is not running (stopped, crashed or failed to start)".into()),
+            Err(_) => Err(format!(
+                "RUNTIME_UNHEALTHY: the runtime did not become healthy within {} ms",
                 crate::config::MODEL_LOAD_MS
             )),
         }

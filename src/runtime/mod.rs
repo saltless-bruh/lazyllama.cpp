@@ -3,6 +3,7 @@
 pub mod guard;
 pub mod health;
 pub mod logs;
+mod monitor;
 pub mod process;
 
 use crate::config::{ConfigV1, ProcessMode};
@@ -13,7 +14,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::io::AsyncBufReadExt;
 use tokio::sync::{Mutex, watch};
 
 /// Runtime output lines copied into a crash note when the runtime dies on its own.
@@ -51,7 +51,9 @@ pub fn effective_mode(cfg: &ConfigV1, unit: &str) -> (Mode, String) {
 }
 
 /// The managed command line: the operator's `launch_router.sh`, plus a per-start API key.
-pub fn router_args(router_ini: Option<&str>, port: u16, api_key: &str) -> Vec<String> {
+/// The key is passed as a file (`--api-key-file`, 0600): a command line is readable by every
+/// local user through `/proc`, which would hand out the way around Saltnitor (REQ-SEC-009).
+pub fn router_args(router_ini: Option<&str>, port: u16, key_file: &str) -> Vec<String> {
     let mut a = Vec::new();
     if let Some(ini) = router_ini {
         a.extend(["--models-preset".to_string(), ini.to_string()]);
@@ -64,8 +66,8 @@ pub fn router_args(router_ini: Option<&str>, port: u16, api_key: &str) -> Vec<St
             "127.0.0.1",
             "--port",
             &port.to_string(),
-            "--api-key",
-            api_key,
+            "--api-key-file",
+            key_file,
         ]
         .map(String::from),
     );
@@ -87,6 +89,8 @@ pub struct ManagedCfg {
     pub router_ini: Option<String>,
     pub port: u16,
     pub api_key: String,
+    /// 0600 file holding `api_key`, passed to the runtime.
+    pub key_file: PathBuf,
     pub term_grace_ms: u64,
 }
 
@@ -104,7 +108,9 @@ struct Managed {
     guard_pid: Mutex<Option<u32>>,
     running: watch::Sender<bool>,
     /// The last health probe passed; requests wait on it (see `ready_rx`).
-    healthy: watch::Sender<bool>,
+    ready: watch::Sender<crate::proxy::UpstreamState>,
+    /// The runtime's process group, reported by the guard; killed if the guard itself dies.
+    group: std::sync::Mutex<Option<i32>>,
     stopping: AtomicBool,
     ring: LogRing,
     http: reqwest::Client,
@@ -135,10 +141,15 @@ impl Runtime {
                 spawner: process::Spawner::start()?,
                 guard_pid: Mutex::new(None),
                 running: watch::channel(false).0,
-                healthy: watch::channel(false).0,
+                // Managed mode starts the runtime right after the listeners: requests wait for it.
+                ready: watch::channel(crate::proxy::UpstreamState::Starting).0,
+                group: std::sync::Mutex::new(None),
                 stopping: AtomicBool::new(false),
                 ring: LogRing::with_capacity(LOG_RING_LINES),
-                http: reqwest::Client::new(),
+                http: reqwest::Client::builder()
+                    .no_proxy() // loopback only; a proxy from the environment must not see it
+                    .build()
+                    .map_err(std::io::Error::other)?,
             }),
             shared,
         }))
@@ -146,8 +157,25 @@ impl Runtime {
 
     /// Managed mode: `true` while the runtime answers `/health`. The proxy waits on it, so a
     /// request that arrives while the runtime starts waits instead of failing.
-    pub fn ready_rx(&self) -> Option<watch::Receiver<bool>> {
-        self.managed.as_ref().map(|m| m.healthy.subscribe())
+    pub fn ready_rx(&self) -> Option<watch::Receiver<crate::proxy::UpstreamState>> {
+        self.managed.as_ref().map(|m| m.ready.subscribe())
+    }
+
+    /// A start that did not happen: CRASHED from STARTING (after a manual start), else DEGRADED.
+    fn start_failed(&self, m: &Managed, msg: &str) {
+        self.shared.log(format!("runtime: {msg}"));
+        *self
+            .shared
+            .runtime_health
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some(format!("unhealthy: {msg}"));
+        m.ready.send_replace(crate::proxy::UpstreamState::Down);
+        self.shared
+            .apply(if self.shared.state() == DaemonState::Starting {
+                Input::Crash
+            } else {
+                Input::Degrade
+            });
     }
 
     pub fn mode_name(&self) -> &'static str {
@@ -175,19 +203,18 @@ impl Runtime {
                 "RUNTIME_START_FAILED: port {} is held by {who}; stop it first (for example llama-router.service)",
                 m.cfg.port
             );
-            self.shared.log(format!("runtime: {msg}"));
-            *self
-                .shared
-                .runtime_health
-                .write()
-                .unwrap_or_else(|p| p.into_inner()) = Some(format!("unhealthy: {msg}"));
-            self.shared.apply(Input::Degrade);
+            self.start_failed(m, &msg);
             return Err(msg);
         }
-        let mut child =
-            m.spawner.spawn(self.guard_command(m)).await.map_err(|e| {
-                format!("RUNTIME_START_FAILED: cannot start the runtime guard: {e}")
-            })?;
+        let mut child = match m.spawner.spawn(self.guard_command(m)).await {
+            Ok(c) => c,
+            Err(e) => {
+                let msg = format!("RUNTIME_START_FAILED: cannot start the runtime guard: {e}");
+                self.start_failed(m, &msg);
+                return Err(msg);
+            }
+        };
+        m.ready.send_replace(crate::proxy::UpstreamState::Starting);
         *guard = Some(child.id());
         m.stopping.store(false, Ordering::SeqCst);
         m.running.send_replace(true);
@@ -205,8 +232,8 @@ impl Runtime {
     }
 
     fn guard_command(&self, m: &Managed) -> std::process::Command {
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("saltnitor"));
-        let mut cmd = std::process::Command::new(exe);
+        // /proc/self/exe still runs this program after `cargo install` replaced the file.
+        let mut cmd = std::process::Command::new("/proc/self/exe");
         cmd.arg("runtime-guard")
             .args(["--parent", &std::process::id().to_string()])
             .args(["--term-grace-ms", &m.cfg.term_grace_ms.to_string()])
@@ -215,109 +242,12 @@ impl Runtime {
             .args(router_args(
                 m.cfg.router_ini.as_deref(),
                 m.cfg.port,
-                &m.cfg.api_key,
+                &m.cfg.key_file.to_string_lossy(),
             ))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         cmd
-    }
-
-    fn capture(
-        self: &Arc<Self>,
-        out: Option<std::process::ChildStdout>,
-        err: Option<std::process::ChildStderr>,
-    ) {
-        let readers: Vec<Box<dyn tokio::io::AsyncRead + Unpin + Send>> = [
-            out.and_then(|o| tokio::process::ChildStdout::from_std(o).ok())
-                .map(|o| Box::new(o) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-            err.and_then(|e| tokio::process::ChildStderr::from_std(e).ok())
-                .map(|e| Box::new(e) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        for r in readers {
-            let me = self.clone();
-            tokio::spawn(async move {
-                let mut lines = tokio::io::BufReader::new(r).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if let Some(m) = &me.managed {
-                        m.ring.push(line.clone());
-                    }
-                    me.shared.log(format!("runtime: {line}"));
-                }
-            });
-        }
-    }
-
-    async fn wait_exit(self: Arc<Self>, mut child: std::process::Child) {
-        let status = tokio::task::spawn_blocking(move || child.wait()).await;
-        let Some(m) = &self.managed else { return };
-        *m.guard_pid.lock().await = None;
-        m.running.send_replace(false);
-        m.healthy.send_replace(false);
-        let how = match status {
-            Ok(Ok(s)) => s.to_string(),
-            Ok(Err(e)) => e.to_string(),
-            Err(e) => e.to_string(),
-        };
-        if m.stopping.load(Ordering::SeqCst) {
-            self.shared.log(format!("runtime: stopped ({how})"));
-            return;
-        }
-        self.shared.log(format!(
-            "runtime: exited on its own ({how}); last output:\n{}",
-            m.ring.tail(CRASH_TAIL_LINES).join("\n")
-        ));
-        *self
-            .shared
-            .runtime_health
-            .write()
-            .unwrap_or_else(|p| p.into_inner()) = Some(format!("exited: {how}"));
-        self.shared.apply(Input::Crash);
-    }
-
-    /// Probe `/health` every `HEALTH_PROBE_MS` while the runtime runs (REQ-RT-016/AC1).
-    async fn watch_health(self: Arc<Self>) {
-        let Some(m) = &self.managed else { return };
-        let mut running = m.running.subscribe();
-        let period = Duration::from_millis(crate::config::HEALTH_PROBE_MS);
-        let started = tokio::time::Instant::now();
-        let load_budget = Duration::from_millis(crate::config::MODEL_LOAD_MS);
-        let mut ever_healthy = false;
-        while *running.borrow() {
-            let verdict = health::probe(&m.http, m.cfg.port).await;
-            if !*running.borrow() {
-                break;
-            }
-            ever_healthy |= verdict.is_ok();
-            m.healthy.send_replace(verdict.is_ok());
-            // While it starts (up to `model_load_ms`), a failed probe is not a fault yet.
-            let starting = !ever_healthy && started.elapsed() < load_budget;
-            let text = match &verdict {
-                Ok(()) => "healthy".to_string(),
-                Err(e) => format!("unhealthy: {e}"),
-            };
-            *self
-                .shared
-                .runtime_health
-                .write()
-                .unwrap_or_else(|p| p.into_inner()) = Some(text);
-            match (verdict.is_ok(), self.shared.state()) {
-                (true, DaemonState::Degraded) => {
-                    self.shared.apply(Input::Recover);
-                }
-                (true, DaemonState::Starting) => {
-                    self.shared.apply(Input::Started);
-                }
-                (false, DaemonState::Ready) if !starting => {
-                    self.shared.apply(Input::Degrade);
-                }
-                _ => {}
-            }
-            let _ = tokio::time::timeout(period, running.changed()).await;
-        }
     }
 
     /// Managed: SIGTERM the guard (it ends the group, SIGKILL after grace) and wait for it.
@@ -343,7 +273,11 @@ impl Runtime {
             .shared
             .runtime_health
             .write()
-            .unwrap_or_else(|p| p.into_inner()) = None;
+            .unwrap_or_else(|p| p.into_inner()) = Some("stopped".into());
+        // A stopped runtime serves nothing: not READY (Appendix E: runtime unhealthy → DEGRADED).
+        if self.shared.state() == DaemonState::Ready {
+            self.shared.apply(Input::Degrade);
+        }
         match done {
             Ok(_) => Ok(()),
             Err(_) => Err(format!(
@@ -417,7 +351,7 @@ mod tests {
     /// Verifies: REQ-SEC-009/AC1
     #[test]
     fn managed_args_mirror_the_router_launcher_on_loopback() {
-        let a = router_args(Some("/p/router.ini"), 8080, "k");
+        let a = router_args(Some("/p/router.ini"), 8080, "/run/k");
         assert_eq!(
             a,
             [
@@ -429,8 +363,8 @@ mod tests {
                 "127.0.0.1",
                 "--port",
                 "8080",
-                "--api-key",
-                "k"
+                "--api-key-file",
+                "/run/k"
             ]
         );
     }

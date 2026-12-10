@@ -30,12 +30,20 @@ All notable changes to this project are documented here. The format follows
 - There is no all-in-one mode any more: run `saltnitor daemon` (or the user unit) first.
 
 ### Fixed
+- Phase 3 review fixes: the per-start upstream key is passed as a 0600 file, never on a command
+  line; the runtime's process group is killed even if its guard process is killed; a request to
+  a stopped or crashed runtime fails at once instead of waiting 5 minutes; a stopped runtime
+  makes the daemon DEGRADED; a failed start after a crash ends in CRASHED, not STARTING; a load
+  after an OOM leads back to READY; a client leaving mid-load no longer leaves MODEL_LOADING;
+  runtime restarts keep working after the binary is replaced; a daemon that accepts but never
+  answers is reported OFFLINE; local calls ignore HTTP(S)_PROXY; a failed tuner restart is
+  reported.
 - The proxy now sends the router's API key when it reads `/v1/models`, so a keyed router's
   resident models are seen and requests are not re-loaded one by one.
 - Managed runtime (T3.5): new config keys `llama_server = "<path>"` and
   `runtime_process_mode = "managed" | "external"`. With `llama_server` set, the daemon starts
   `llama-server --models-preset <router_ini> --models-max 1 --host 127.0.0.1 --port <port>
-  --api-key <random per start>` under a `runtime-guard` process that ends the whole process tree
+  --api-key-file <0600 file with a random per-start key>` under a `runtime-guard` process that ends the whole process tree
   (router and per-model workers) within 2 s when the daemon dies, even by SIGKILL. Without it,
   external mode keeps systemd in charge, as before. The runtime's output goes to the daemon log;
   `/v1/status` shows its health. A busy runtime port fails the start with `RUNTIME_START_FAILED`

@@ -69,7 +69,7 @@ pub async fn drain_and_stop(
     {
         shared.log(format!("saltnitor: {e}"));
     }
-    for f in [&paths.socket, &paths.token] {
+    for f in [&paths.socket, &paths.token, &paths.dir.join("runtime.key")] {
         // ignored: the file may already be gone; nothing else can be done at exit
         let _ = std::fs::remove_file(f);
     }

@@ -11,7 +11,11 @@ pub fn spawn_models_poller(
     bearer: Option<String>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let client = reqwest::Client::new();
+        // The router is local: never through a proxy from the environment.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap_or_default();
         loop {
             // Ping the router's model manifest endpoint dynamically
             let url = format!("http://{}:{}/v1/models", host, port);

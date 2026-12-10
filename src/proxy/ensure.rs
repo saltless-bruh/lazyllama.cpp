@@ -129,25 +129,25 @@ impl ControlApi {
             profile: req.profile.clone(),
         })
         .await;
+        // Reports the end even when the request future is dropped mid-load (client gone).
+        let mut finished = LoadFinishGuard {
+            tx: self.tx.clone(),
+            profile: req.profile.clone(),
+            outcome: Some(LoadOutcome::Failed(
+                "cancelled: the client went away".into(),
+            )),
+        };
         if let Err(e) = self.warm_load(&req.profile).await {
-            let outcome = if e.to_string().contains("out of memory") {
+            finished.outcome = Some(if e.to_string().contains("out of memory") {
                 LoadOutcome::Oom
             } else {
                 LoadOutcome::Failed(e.to_string())
-            };
-            self.emit(Event::LoadFinished {
-                profile: req.profile.clone(),
-                outcome,
-            })
-            .await;
+            });
             return EnsureOutcome::Err(format!("router load failed: {}", e));
         }
         let load_ms = start.elapsed().as_millis();
-        self.emit(Event::LoadFinished {
-            profile: req.profile.clone(),
-            outcome: LoadOutcome::Ok,
-        })
-        .await;
+        finished.outcome = Some(LoadOutcome::Ok);
+        drop(finished);
 
         // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
         let _ = self
@@ -281,6 +281,26 @@ pub struct StatusOut {
     pub vram_total_gb: f64,
     pub ram_free_gb: f64,
     pub profiles: Vec<String>,
+}
+
+/// Sends `LoadFinished` when dropped, whichever way the load ended.
+struct LoadFinishGuard {
+    tx: mpsc::Sender<Event>,
+    profile: String,
+    outcome: Option<LoadOutcome>,
+}
+
+impl Drop for LoadFinishGuard {
+    fn drop(&mut self) {
+        if let Some(outcome) = self.outcome.take() {
+            // ignored: a full or closed channel means the daemon is overloaded or stopping;
+            // Drop cannot await
+            let _ = self.tx.try_send(Event::LoadFinished {
+                profile: std::mem::take(&mut self.profile),
+                outcome,
+            });
+        }
+    }
 }
 
 pub enum EnsureOutcome {

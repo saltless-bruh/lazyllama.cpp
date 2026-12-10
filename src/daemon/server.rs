@@ -172,7 +172,12 @@ impl Shared {
                 r.since = Some(jiff::Timestamp::now().to_string());
             }
             Event::LoadStarted { .. } => {
-                self.apply(Input::LoadBegin);
+                // After an OOM, the next load is the fallback (Appendix E: OOM_RECOVERY → MODEL_LOADING).
+                self.apply(if self.state() == DaemonState::OomRecovery {
+                    Input::LoadRetry
+                } else {
+                    Input::LoadBegin
+                });
             }
             Event::LoadFinished { outcome, .. } => {
                 self.apply(match outcome {
@@ -310,6 +315,34 @@ mod tests {
             outcome: LoadOutcome::Oom,
         });
         assert_eq!(s.state(), DaemonState::OomRecovery);
+    }
+
+    /// Verifies: REQ-DMN-007/AC1
+    #[test]
+    fn a_load_after_an_oom_returns_to_ready() {
+        let s = Shared::new(host(), RuntimeModeName::External);
+        s.apply(Input::Started);
+        s.absorb(Event::LoadStarted {
+            profile: "A".into(),
+        });
+        s.absorb(Event::LoadFinished {
+            profile: "A".into(),
+            outcome: LoadOutcome::Oom,
+        });
+        assert_eq!(s.state(), DaemonState::OomRecovery);
+        s.absorb(Event::LoadStarted {
+            profile: "B".into(),
+        });
+        assert_eq!(
+            s.state(),
+            DaemonState::ModelLoading,
+            "the next load is the OOM fallback"
+        );
+        s.absorb(Event::LoadFinished {
+            profile: "B".into(),
+            outcome: LoadOutcome::Ok,
+        });
+        assert_eq!(s.state(), DaemonState::Ready);
     }
 
     /// Verifies: REQ-PRX-015/AC1

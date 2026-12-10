@@ -38,6 +38,12 @@ async fn main() {
     if let Some(key) = arg_value(&args, "--api-key") {
         scenario.api_key = Some(key);
     }
+    if let Some(file) = arg_value(&args, "--api-key-file") {
+        match std::fs::read_to_string(&file) {
+            Ok(k) => scenario.api_key = Some(k.trim().to_string()),
+            Err(e) => fail(2, &format!("cannot read --api-key-file {file}: {e}")),
+        }
+    }
     let recorder = match std::env::var_os("FAKE_RECORD") {
         Some(p) => Recorder::to_file(Path::new(&p))
             .unwrap_or_else(|e| fail(2, &format!("cannot open record file: {e}"))),

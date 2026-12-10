@@ -46,7 +46,12 @@ pub fn start_managed_on_port(scenario_toml: &str, runtime_port: u16) -> Managed 
 
 /// As `start_managed`, with extra top-level config keys (placed before the profile table).
 pub fn start_managed_cfg(scenario_toml: &str, extra_cfg: &str) -> Managed {
-    start_managed_full(scenario_toml, &[], free_port(), extra_cfg)
+    start_managed_full(scenario_toml, &[], free_port(), extra_cfg, None)
+}
+
+/// As `start_managed`, running the daemon from `bin`.
+pub fn start_managed_bin(scenario_toml: &str, bin: PathBuf) -> Managed {
+    start_managed_full(scenario_toml, &[], free_port(), "", Some(bin))
 }
 
 fn start_managed_with(
@@ -54,7 +59,7 @@ fn start_managed_with(
     extra_env: &[(&str, &str)],
     runtime_port: u16,
 ) -> Managed {
-    start_managed_full(scenario_toml, extra_env, runtime_port, "")
+    start_managed_full(scenario_toml, extra_env, runtime_port, "", None)
 }
 
 fn start_managed_full(
@@ -62,6 +67,7 @@ fn start_managed_full(
     extra_env: &[(&str, &str)],
     runtime_port: u16,
     extra_cfg: &str,
+    bin: Option<PathBuf>,
 ) -> Managed {
     let scen_dir = super::daemon_proc::ShortDir::new("s");
     let scen = scen_dir.0.join("scenario.toml");
@@ -91,7 +97,10 @@ fn start_managed_full(
         env.push(("PATH", &path));
     }
     env.extend_from_slice(extra_env);
-    let d = DaemonProc::start_with(free_port(), &extra, &env);
+    let d = match bin {
+        Some(b) => DaemonProc::start_bin(b, free_port(), &extra, &env),
+        None => DaemonProc::start_with(free_port(), &extra, &env),
+    };
     std::mem::forget(scen_dir); // lives as long as the test process; removed with /tmp
     Managed {
         d,

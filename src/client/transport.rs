@@ -8,6 +8,10 @@ use std::time::Duration;
 /// How long one connection attempt may take before the endpoint counts as down. Short, so the
 /// OFFLINE screen and `status` answer quickly when no daemon runs.
 const CONNECT_MS: u64 = 1_000;
+/// A read (session, status, lists): a daemon that accepts but never answers counts as down.
+const READ_MS: u64 = 10_000;
+/// An action may wait for a process grace period or a runtime stop (≤ 2 × term grace + probe).
+const ACTION_MS: u64 = 120_000;
 
 /// Every endpoint tried, in order, when none answered (REQ-TUI-001/AC2).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +94,10 @@ pub async fn connect(
 }
 
 fn builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder().connect_timeout(Duration::from_millis(CONNECT_MS))
+    // The daemon is local: an HTTP(S)_PROXY from the environment must not see it.
+    reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_millis(CONNECT_MS))
 }
 
 impl Client {
@@ -100,12 +107,13 @@ impl Client {
     }
 
     pub async fn get(&self, path: &str) -> Result<Value, ClientError> {
-        self.send(self.http.get(format!("{}{path}", self.base)))
-            .await
+        let req = self.http.get(format!("{}{path}", self.base));
+        self.send(req.timeout(Duration::from_millis(READ_MS))).await
     }
 
     pub async fn post(&self, path: &str, body: &Value) -> Result<Value, ClientError> {
-        self.send(self.http.post(format!("{}{path}", self.base)).json(body))
+        let req = self.http.post(format!("{}{path}", self.base)).json(body);
+        self.send(req.timeout(Duration::from_millis(ACTION_MS)))
             .await
     }
 

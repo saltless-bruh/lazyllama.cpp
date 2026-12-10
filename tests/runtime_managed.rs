@@ -138,7 +138,28 @@ async fn runtime_binds_loopback_with_api_key() {
         "{router}"
     );
     assert!(router.contains("--models-max 1"), "{router}");
-    assert!(router.contains("--api-key "), "{router}");
+    // The key travels in a 0600 file, never on a command line other users can read (/proc).
+    assert!(
+        !router.contains("--api-key "),
+        "key on the command line: {router}"
+    );
+    let key_file = router
+        .split("--api-key-file ")
+        .nth(1)
+        .and_then(|r| r.split(' ').next())
+        .expect("--api-key-file <path>")
+        .to_string();
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&key_file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "{key_file}");
+    for p in live_with_marker(&m.marker) {
+        let key = std::fs::read_to_string(&key_file).unwrap();
+        assert!(
+            !cmdline(p.pid).contains(key.trim()),
+            "key visible in /proc/{}/cmdline",
+            p.pid
+        );
+    }
     let direct = reqwest::get(format!("http://127.0.0.1:{}/v1/models", m.runtime_port))
         .await
         .unwrap();
@@ -342,4 +363,209 @@ async fn request_during_runtime_start_waits_for_health() {
         code, 200,
         "a request during the runtime's start must wait, not fail: {body}"
     );
+}
+
+fn admin(m: &Managed) -> reqwest::RequestBuilder {
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    reqwest::Client::new()
+        .post(m.d.url("/admin/runtime/stop"))
+        .bearer_auth(token.trim().to_string())
+}
+
+async fn chat_status(m: &Managed) -> (u16, String) {
+    let r = reqwest::Client::new()
+        .post(m.d.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(r#"{"model":"A","messages":[{"role":"user","content":"x"}]}"#)
+        .send()
+        .await
+        .unwrap();
+    (r.status().as_u16(), r.text().await.unwrap())
+}
+
+async fn wait_healthy(m: &Managed) {
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        let v: serde_json::Value = reqwest::get(m.d.url("/v1/status"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if v["runtime"]["health"] == "healthy" {
+            return;
+        }
+        assert!(Instant::now() < end, "runtime never healthy: {v}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Verifies: REQ-RT-016/AC1, REQ-SVC-005/AC1
+#[tokio::test]
+async fn request_after_runtime_stop_fails_fast() {
+    let m = start_managed("", &[]);
+    ready(&m).await;
+    wait_healthy(&m).await;
+    assert_eq!(admin(&m).send().await.unwrap().status(), 200);
+    let t = Instant::now();
+    let (code, body) = tokio::time::timeout(Duration::from_secs(10), chat_status(&m))
+        .await
+        .expect("a request to a stopped runtime must not hang");
+    assert_ne!(code, 200, "{body}");
+    assert!(
+        t.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        t.elapsed()
+    );
+    let v: serde_json::Value = reqwest::get(m.d.url("/v1/status"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(
+        v["daemon_state"], "READY",
+        "a stopped runtime is not READY: {v}"
+    );
+}
+
+/// Verifies: REQ-DMN-007/AC1
+#[tokio::test]
+async fn start_failure_after_crash_does_not_stick_in_starting() {
+    let m = start_managed(
+        "[routes.\"POST /v1/chat/completions\"]\nkind = \"crash_after\"\nchunks = 0\n",
+        &[],
+    );
+    ready(&m).await;
+    wait_healthy(&m).await;
+    // The runtime dies mid-response, so the body is cut short: only the crash matters here.
+    let _ = reqwest::Client::new()
+        .post(m.d.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(r#"{"model":"A","messages":[{"role":"user","content":"x"}]}"#)
+        .send()
+        .await;
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let v: serde_json::Value = reqwest::get(m.d.url("/v1/status"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if v["daemon_state"] == "CRASHED" {
+            break;
+        }
+        assert!(Instant::now() < end, "never CRASHED: {v}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let holder = std::net::TcpListener::bind(("127.0.0.1", m.runtime_port)).unwrap();
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    let r = reqwest::Client::new()
+        .post(m.d.url("/admin/runtime/start"))
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(r.status(), 200);
+    let v: serde_json::Value = reqwest::get(m.d.url("/v1/status"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        v["daemon_state"], "CRASHED",
+        "a failed start after a crash must not stay STARTING: {v}"
+    );
+    drop(holder);
+}
+
+/// Verifies: REQ-SVC-002/AC1
+#[tokio::test]
+async fn guard_sigkill_leaves_no_runtime_tree_within_2s() {
+    let m = start_managed(WORKER, &[]);
+    ready(&m).await;
+    let procs = wait_tree_worker(&m).await;
+    let groups = runtime_groups(&m, &procs);
+    let guard = procs
+        .iter()
+        .find(|p| cmdline(p.pid).contains("runtime-guard"))
+        .expect("guard process");
+    rustix::process::kill_process(
+        rustix::process::Pid::from_raw(guard.pid as i32).unwrap(),
+        rustix::process::Signal::KILL,
+    )
+    .unwrap();
+    let left = gone_within(&m.marker, &groups, Duration::from_secs(2)).await;
+    assert!(
+        left.is_empty(),
+        "router/worker survived the guard: {left:?}"
+    );
+}
+
+/// Verifies: REQ-RT-016/AC1
+#[tokio::test]
+async fn health_ignores_proxy_environment() {
+    let m = start_managed(
+        "",
+        &[
+            ("HTTP_PROXY", "http://127.0.0.1:9"),
+            ("http_proxy", "http://127.0.0.1:9"),
+        ],
+    );
+    ready(&m).await;
+    wait_healthy(&m).await;
+}
+
+/// Verifies: REQ-ERR-005/AC1
+#[tokio::test]
+async fn failed_tuner_restart_is_reported() {
+    let m = start_managed("", &[]);
+    ready(&m).await;
+    wait_healthy(&m).await;
+    assert_eq!(admin(&m).send().await.unwrap().status(), 200);
+    let holder = std::net::TcpListener::bind(("127.0.0.1", m.runtime_port)).unwrap();
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    let r = reqwest::Client::new()
+        .post(m.d.url("/admin/tuner/apply"))
+        .bearer_auth(token.trim())
+        .json(&serde_json::json!({"section": "A", "kv": [["ctx-size", "4096"]]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let end = Instant::now() + Duration::from_secs(10);
+    while !m.d.log().contains("TUNER ERROR: runtime restart failed") {
+        assert!(
+            Instant::now() < end,
+            "restart failure not reported:\n{}",
+            m.d.log()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    drop(holder);
+}
+
+/// Verifies: REQ-SVC-005/AC1
+#[tokio::test]
+async fn runtime_restarts_after_the_daemon_binary_is_replaced() {
+    // `cargo install` replaces the binary while the daemon runs.
+    let dir = common::ShortDir::new("bin");
+    let copy = dir.0.join("saltnitor");
+    std::fs::copy(env!("CARGO_BIN_EXE_saltnitor"), &copy).unwrap();
+    let m = common::runtime_rig::start_managed_bin("", copy.clone());
+    ready(&m).await;
+    wait_healthy(&m).await;
+    std::fs::remove_file(&copy).unwrap();
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    let r = reqwest::Client::new()
+        .post(m.d.url("/admin/runtime/restart"))
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .unwrap();
+    let code = r.status();
+    assert_eq!(code, 200, "{}\n{}", r.text().await.unwrap(), m.d.log());
+    wait_healthy(&m).await;
 }

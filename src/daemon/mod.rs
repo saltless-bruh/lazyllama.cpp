@@ -6,6 +6,7 @@ pub mod events;
 pub mod lock;
 pub mod logging;
 pub mod paths;
+mod preload;
 pub mod server;
 pub mod shutdown;
 pub mod state;
@@ -81,7 +82,7 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
         runtime::Mode::External { unit } => crate::service::systemd::detect_scope(unit).await,
         runtime::Mode::Managed { .. } => crate::service::systemd::Scope::User,
     };
-    let rt = match make_runtime(&mode, scope, &mut settings, &shared) {
+    let rt = match make_runtime(&mode, scope, &mut settings, &shared, &paths) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("saltnitor: {e}");
@@ -112,7 +113,7 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
         });
     }
     if let Some(p) = settings.toml_conf.preload_profile.clone() {
-        tokio::spawn(preload(api, p, shared.clone()));
+        tokio::spawn(preload::preload(api, p, shared.clone()));
     }
     shutdown::wait_for_signal().await;
     shutdown::drain_and_stop(served, &rt, &shared, &paths).await;
@@ -142,42 +143,6 @@ fn take_lock(paths: &paths::RuntimePaths) -> Result<lock::LockGuard, Exit> {
     }
 }
 
-/// Load `profile` at startup through the same path as a request (REQ-DMN-012/AC1), once the
-/// runtime is healthy; status says what happened (AC2).
-async fn preload(api: Arc<crate::proxy::ControlApi>, profile: String, shared: Arc<Shared>) {
-    let period = std::time::Duration::from_millis(crate::config::HEALTH_PROBE_MS);
-    let end = tokio::time::Instant::now()
-        + std::time::Duration::from_millis(crate::config::MODEL_LOAD_MS);
-    while shared.mode == RuntimeModeName::Managed
-        && shared
-            .runtime_health
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_deref()
-            != Some("healthy")
-        && tokio::time::Instant::now() < end
-    {
-        tokio::time::sleep(period).await;
-    }
-    let req = crate::proxy::EnsureRequest {
-        profile: profile.clone(),
-        force: None,
-    };
-    let outcome = api.ensure(req, &crate::proxy::ProgressSink::None).await;
-    let failure = match outcome {
-        crate::proxy::EnsureOutcome::Loaded { .. } => None,
-        crate::proxy::EnsureOutcome::AlreadyResident { .. } => {
-            shared.absorb(Event::ActiveModelSet(profile.clone()));
-            None
-        }
-        crate::proxy::EnsureOutcome::Oom(_) => {
-            Some("ORACLE_REJECTED: the oracle predicts it does not fit".to_string())
-        }
-        crate::proxy::EnsureOutcome::Bad(e) | crate::proxy::EnsureOutcome::Err(e) => Some(e),
-    };
-    shared.set_residency(failure.map_or(Ok(()), Err));
-}
-
 fn control_port(s: &Settings) -> u16 {
     s.toml_conf.control_port.unwrap_or(8765)
 }
@@ -196,6 +161,7 @@ fn make_runtime(
     scope: crate::service::systemd::Scope,
     settings: &mut Settings,
     shared: &Arc<Shared>,
+    paths: &paths::RuntimePaths,
 ) -> Result<Arc<runtime::Runtime>, String> {
     let binary = match mode {
         runtime::Mode::External { unit } => {
@@ -208,6 +174,9 @@ fn make_runtime(
         runtime::Mode::Managed { binary } => binary.clone(),
     };
     let api_key = token::random_hex().map_err(|e| format!("cannot make the upstream key: {e}"))?;
+    let key_file = paths.dir.join("runtime.key");
+    token::write_private(&key_file, &api_key)
+        .map_err(|e| format!("cannot write {}: {e}", key_file.display()))?;
     let c = &mut settings.toml_conf;
     c.infer_bearer = Some(api_key.clone());
     if c.router_base.is_none() {
@@ -218,6 +187,7 @@ fn make_runtime(
         router_ini: c.router_ini.clone(),
         port: settings.port,
         api_key,
+        key_file,
         term_grace_ms: c.process.term_grace_ms,
     };
     runtime::Runtime::managed(cfg, shared.clone())

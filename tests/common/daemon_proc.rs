@@ -63,6 +63,7 @@ pub struct DaemonProc {
     pub run: ShortDir,
     log: PathBuf,
     env: Vec<(String, String)>,
+    bin: PathBuf,
 }
 
 impl DaemonProc {
@@ -77,6 +78,16 @@ impl DaemonProc {
 
     /// Start with extra environment variables (e.g. `RUST_LOG`, `FAKE_SCENARIO`).
     pub fn start_with(control_port: u16, extra: &str, env: &[(&str, &str)]) -> Self {
+        Self::start_bin(
+            PathBuf::from(env!("CARGO_BIN_EXE_saltnitor")),
+            control_port,
+            extra,
+            env,
+        )
+    }
+
+    /// As `start_with`, running `bin` (for example a copy that a test later deletes).
+    pub fn start_bin(bin: PathBuf, control_port: u16, extra: &str, env: &[(&str, &str)]) -> Self {
         let home = ShortDir::new("h");
         let run = ShortDir::new("r");
         let cfg_dir = home.0.join(".config/saltnitor");
@@ -95,7 +106,7 @@ impl DaemonProc {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        let child = spawn(&home, &run, &log, &env);
+        let child = spawn(&bin, &home, &run, &log, &env);
         DaemonProc {
             child,
             control_port,
@@ -103,6 +114,7 @@ impl DaemonProc {
             run,
             log,
             env,
+            bin,
         }
     }
 
@@ -110,7 +122,7 @@ impl DaemonProc {
     pub fn respawn(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        self.child = spawn(&self.home, &self.run, &self.log, &self.env);
+        self.child = spawn(&self.bin, &self.home, &self.run, &self.log, &self.env);
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -142,14 +154,20 @@ impl DaemonProc {
     }
 }
 
-fn spawn(home: &ShortDir, run: &ShortDir, log: &Path, env: &[(String, String)]) -> Child {
+fn spawn(
+    bin: &Path,
+    home: &ShortDir,
+    run: &ShortDir,
+    log: &Path,
+    env: &[(String, String)],
+) -> Child {
     let out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(log)
         .unwrap();
     let mut cmd = Command::new("setsid");
-    cmd.arg(env!("CARGO_BIN_EXE_saltnitor"))
+    cmd.arg(bin)
         .arg("daemon")
         .env("HOME", &home.0)
         .env("XDG_RUNTIME_DIR", &run.0)
