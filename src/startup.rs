@@ -1,20 +1,16 @@
-//! Start-up: config, preflight, host probe, app state, background producers, then the TUI.
-use crate::app::App;
+//! Daemon start-up pieces: settings from config, environment and flags; preflight; host probe;
+//! the control API built from settings.
 use crate::cli::Cli;
 use crate::config::{self, ConfigV1};
 use crate::events::Event;
 use crate::telemetry::{
-    self,
     nvidia_smi::{GpuProbe, NVIDIA_SMI, probe_device},
     system::{HostInfo, host_info},
 };
-use crate::{auth, control_api, proxy_stream, service, tui};
+use crate::{control_api, proxy_stream, service};
 use std::collections::HashMap;
-use std::sync::Arc;
 use sysinfo::{CpuRefreshKind, System};
 use tokio::sync::mpsc;
-
-type BoxError = Box<dyn std::error::Error>;
 
 /// Settings resolved from the config file, the environment and the CLI flags.
 pub(crate) struct Settings {
@@ -54,29 +50,6 @@ pub(crate) fn profile_metas(cfg: &config::ConfigV1) -> HashMap<String, control_a
             )
         })
         .collect()
-}
-
-/// Run Saltnitor: everything between flag parsing and the TUI's exit.
-pub async fn run(cli: Cli) -> Result<(), BoxError> {
-    // Config, PATH and history reads are blocking file I/O: keep them off the async workers.
-    let settings = tokio::task::spawn_blocking(move || {
-        let settings = load_settings(cli);
-        preflight();
-        settings
-    })
-    .await?;
-    let scan = scan_host().await;
-    let (settings, mut app) = tokio::task::spawn_blocking(move || {
-        let app = build_app(&settings, &scan);
-        (settings, app)
-    })
-    .await?;
-    let (tx, rx) = mpsc::channel::<Event>(100);
-    let ctx = tui::dispatch::DispatchCtx { tx: tx.clone() };
-    spawn_control_api(&settings, &mut app, &tx)?;
-    spawn_producers(&settings, &app, &tx);
-    tui::run(app, rx, ctx).await?;
-    Ok(())
 }
 
 /// Load and validate the configuration; exits the process on invalid config or a bad HTTP setup.
@@ -198,47 +171,6 @@ pub(crate) async fn scan_host() -> HostScan {
     }
 }
 
-/// Application State: host facts, effective settings and the start-up log lines.
-fn build_app(s: &Settings, scan: &HostScan) -> App {
-    let conf = &s.toml_conf;
-    let mut app = App::new(
-        scan.info.cpu_name.clone(),
-        scan.info.cpu_cores,
-        scan.info.ram_total_gb,
-        scan.gpu_name.clone(),
-        scan.vram_total,
-        scan.has_nvidia,
-        s.host.clone(),
-        s.port,
-        s.service_name.clone(),
-        s.ngl,
-        s.ctx,
-    );
-    app.router_ini = conf.router_ini.clone();
-    app.term_grace_ms = conf.process.term_grace_ms;
-    app.control_port = conf.control_port.unwrap_or(8765);
-    app.client_bearer = config::client_bearer(conf.client_key_env.as_deref());
-    app.infer_bearer = conf.infer_bearer.clone();
-    app.redactor = auth::Redactor::new(
-        [
-            s.control_token.clone(),
-            conf.infer_bearer.clone(),
-            app.client_bearer.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
-    );
-    for n in &s.config_notes {
-        app.add_log(format!(">>> CONFIG: {n}"));
-    }
-    if let Some(note) = &scan.gpu_probe_note {
-        app.add_log(format!(">>> {note}"));
-        app.last_error = Some(format!("gpu: {note}"));
-    }
-    app
-}
-
 /// Build the control API from settings (shared by the v0.2 start-up and the daemon).
 pub(crate) fn control_api(
     s: &Settings,
@@ -267,48 +199,4 @@ pub(crate) fn query_token_warning(s: &Settings) -> Option<&'static str> {
     s.toml_conf.allow_query_token.unwrap_or(false).then_some(
         "saltnitor: security: allow_query_token=true — ?token= is accepted on GET /v1/ensure/stream only; the value is redacted in logs",
     )
-}
-
-/// Headless Control API (Saltcode native-router bridge). Sits in front of llama.cpp's native
-/// router (--models-preset). Provides the VRAM oracle + /v1/ensure that the router itself lacks.
-/// Binds 127.0.0.1 only.
-fn spawn_control_api(
-    s: &Settings,
-    app: &mut App,
-    tx: &mpsc::Sender<Event>,
-) -> Result<(), BoxError> {
-    let controller = Arc::new(control_api(s, tx)?);
-    if let Some(warning) = query_token_warning(s) {
-        eprintln!("{warning}");
-        app.add_log(warning.to_string());
-    }
-    let control_port = s.toml_conf.control_port.unwrap_or(8765);
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], control_port));
-    tokio::spawn(async move {
-        control_api::serve(controller, addr).await;
-    });
-    Ok(())
-}
-
-/// Start the Event producers (background tasks).
-fn spawn_producers(s: &Settings, app: &App, tx: &mpsc::Sender<Event>) {
-    // Task A: Keyboard Input Stream
-    tui::input::spawn_key_poller(tx.clone());
-
-    // Task B: Hardware Poller (CPU, RAM, VRAM)
-    telemetry::hw_poller::spawn_hw_poller(tx.clone(), app.has_nvidia);
-
-    // Task C: Journalctl Log Streamer
-    service::journal::spawn_journal_follower(tx.clone(), s.service_name.clone());
-
-    // Task D: Background Model Discovery
-    crate::model::discovery::spawn_models_poller(
-        tx.clone(),
-        s.host.clone(),
-        s.port,
-        s.toml_conf.infer_bearer.clone(),
-    );
-
-    // Task E: Background Session & Port Auditor
-    telemetry::port_audit::spawn_port_audit(tx.clone(), s.port);
 }

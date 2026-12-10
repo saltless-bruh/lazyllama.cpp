@@ -3,10 +3,58 @@
 //! search, dashboard.
 use super::action::Action;
 use super::modes::{console, dashboard, help, hotswap, inspectors, search, tuner};
-use super::state::App;
-use crossterm::event::{KeyCode, KeyEvent};
+use super::state::{App, Screen};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+/// Offline: only quitting works (nothing can be sent). Then the F-keys (REQ-TUI-003), the F7
+/// screen's own keys, and the v0.2 precedence below.
 pub fn route_key(app: &mut App, key: &KeyEvent) -> Option<Action> {
+    if app.offline.is_some() {
+        let ctrl_c =
+            key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.code == KeyCode::Char('q') || ctrl_c {
+            app.should_quit = true;
+        }
+        return None;
+    }
+    if app.pending_kill.is_none() {
+        match key.code {
+            KeyCode::F(1) => {
+                app.screen = Screen::Overview;
+                app.show_gpu_inspector = false;
+                app.show_sys_inspector = false;
+                return None;
+            }
+            KeyCode::F(6) => {
+                app.screen = Screen::Processes;
+                app.show_sys_inspector = true;
+                app.show_gpu_inspector = false;
+                return None;
+            }
+            KeyCode::F(7) => {
+                app.screen = Screen::Logs;
+                return None;
+            }
+            _ => {}
+        }
+        if app.screen == Screen::Logs {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => app.screen = Screen::Overview,
+                KeyCode::PageUp | KeyCode::Up => app.scroll_logs_up(),
+                KeyCode::PageDown | KeyCode::Down => app.scroll_logs_down(),
+                _ => {}
+            }
+            return None;
+        }
+    }
+    let action = route_v02(app, key);
+    if app.screen == Screen::Processes && !app.show_gpu_inspector && !app.show_sys_inspector {
+        app.screen = Screen::Overview;
+    }
+    action
+}
+
+fn route_v02(app: &mut App, key: &KeyEvent) -> Option<Action> {
     if let Some(target) = app.pending_kill.take() {
         // --- SIGKILL confirmation: only `y` proceeds (REQ-PROC-003/AC2) ---
         app.confirm_line = None;

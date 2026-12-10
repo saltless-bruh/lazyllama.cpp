@@ -12,6 +12,90 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use std::io;
 use tokio::sync::mpsc;
 
+/// Wait for one event, then take every event already queued before the next draw, so a key
+/// behind a burst of telemetry is handled within one frame (REQ-NFR-003). `false` when every
+/// producer is gone.
+pub async fn pump(app: &mut App, rx: &mut mpsc::Receiver<Event>, ctx: &DispatchCtx) -> bool {
+    let Some(first) = rx.recv().await else {
+        return false;
+    };
+    handle(app, first, ctx);
+    while !app.should_quit {
+        match rx.try_recv() {
+            Ok(ev) => handle(app, ev, ctx),
+            Err(_) => break,
+        }
+    }
+    true
+}
+
+fn handle(app: &mut App, ev: Event, ctx: &DispatchCtx) {
+    match ev {
+        Event::Key(key) => {
+            if let Some(a) = route_key(app, &key) {
+                dispatch(a, app, ctx);
+            }
+        }
+        other => apply_event(app, other),
+    }
+}
+
+/// `saltnitor tui`: a daemon client (REQ-TUI-001). Invalid config exits 2; otherwise it shows
+/// OFFLINE until a daemon answers, and never starts anything long-lived but the key poller.
+pub async fn run_client(cli: crate::cli::Cli) -> crate::cli::Exit {
+    use crate::cli::Exit;
+    let loaded = match crate::config::load(cli.config.as_deref(), &|k| std::env::var(k).ok()) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("saltnitor: invalid config (CONFIG_INVALID)\n{e}");
+            return Exit::Usage;
+        }
+    };
+    let conf = loaded.config;
+    let control_port = conf.control_port.unwrap_or(8765);
+    let paths = crate::daemon::paths::RuntimePaths::from_env(&|k| std::env::var(k).ok()).ok();
+    let mut app = App::new(
+        String::new(),
+        0,
+        0.0,
+        String::new(),
+        0.0,
+        false,
+        "127.0.0.1".into(),
+        8080,
+        String::new(),
+        0,
+        0,
+    );
+    app.control_port = control_port;
+    app.client_bearer = crate::config::client_bearer(conf.client_key_env.as_deref());
+    app.redactor = crate::proxy::auth::Redactor::new(app.client_bearer.iter().cloned().collect());
+    app.offline = Some(vec!["connecting...".into()]);
+    let (tx, rx) = mpsc::channel::<Event>(UI_QUEUE);
+    let ctx = DispatchCtx {
+        tx: tx.clone(),
+        client: super::bridge::ClientSlot::default(),
+    };
+    super::input::spawn_key_poller(tx.clone());
+    tokio::spawn(super::bridge::run(
+        paths,
+        control_port,
+        tx,
+        ctx.client.clone(),
+    ));
+    match run(app, rx, ctx).await {
+        Ok(()) => Exit::Ok,
+        Err(e) => {
+            eprintln!("saltnitor: terminal: {e}");
+            Exit::Error
+        }
+    }
+}
+
+/// Events queued for the UI. Deep enough for a burst of daemon log lines between two frames;
+/// beyond it the bridge drops events, as a lagged stream does.
+const UI_QUEUE: usize = 1_024;
+
 /// Take over the terminal, run the render & control loop until quit, then restore the terminal.
 pub async fn run(mut app: App, mut rx: mpsc::Receiver<Event>, ctx: DispatchCtx) -> io::Result<()> {
     // 3. Terminal Initialization
@@ -24,21 +108,7 @@ pub async fn run(mut app: App, mut rx: mpsc::Receiver<Event>, ctx: DispatchCtx) 
     // 5. The Render & Control Loop
     loop {
         terminal.draw(|f| super::draw(f, &mut app))?;
-
-        tokio::select! {
-            Some(event) = rx.recv() => {
-                match event {
-                    Event::Key(key) => {
-                        if let Some(a) = route_key(&mut app, &key) {
-                            dispatch(a, &mut app, &ctx);
-                        }
-                    }
-                    other => apply_event(&mut app, other),
-                }
-            }
-        }
-
-        if app.should_quit {
+        if !pump(&mut app, &mut rx, &ctx).await || app.should_quit {
             break;
         }
     }
@@ -63,4 +133,47 @@ pub async fn run(mut app: App, mut rx: mpsc::Receiver<Event>, ctx: DispatchCtx) 
         eprintln!("saltnitor: {e}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::backend::TestBackend;
+
+    /// Verifies: REQ-NFR-003/AC1
+    #[tokio::test]
+    async fn key_render_latency_under_budget_while_streaming() {
+        let mut app = crate::ui::tests::fixture();
+        let (tx, mut rx) = mpsc::channel(2_048);
+        let ctx = DispatchCtx {
+            tx: tx.clone(),
+            client: Default::default(),
+        };
+        for i in 0..1_000 {
+            tx.send(Event::LogLine(format!(">>> burst {i}")))
+                .await
+                .unwrap();
+        }
+        tx.send(Event::Key(KeyEvent::new(
+            KeyCode::Char('h'),
+            KeyModifiers::NONE,
+        )))
+        .await
+        .unwrap();
+        let mut t = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        let start = std::time::Instant::now();
+        assert!(pump(&mut app, &mut rx, &ctx).await);
+        t.draw(|f| crate::tui::draw(f, &mut app)).unwrap();
+        let took = start.elapsed();
+        assert!(
+            app.show_help,
+            "the key behind the burst was handled in this frame"
+        );
+        assert!(
+            took.as_millis() <= u128::from(crate::config::TUI_INPUT_LATENCY_MS),
+            "key-to-render took {took:?}"
+        );
+    }
 }

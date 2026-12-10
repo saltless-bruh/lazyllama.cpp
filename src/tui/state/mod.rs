@@ -143,6 +143,20 @@ pub struct App {
     pub logs: VecDeque<String>,
     pub log_state: ListState,
     pub auto_scroll: bool,
+
+    /// Which F-key screen is shown (REQ-TUI-003).
+    pub screen: Screen,
+    /// `Some(endpoints tried)` while the daemon is unreachable (REQ-TUI-001/AC2, REQ-DMN-007/AC2).
+    pub offline: Option<Vec<String>>,
+}
+
+/// The F-key screens that exist in this version: F1 Overview, F6 Processes, F7 Logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Screen {
+    #[default]
+    Overview,
+    Processes,
+    Logs,
 }
 
 impl App {
@@ -228,6 +242,29 @@ impl App {
             r#"{"model": "None", "messages": [{"role": "user", "content": "ping"}]}"#.to_string();
         self.console_cursor = 69;
         self.last_api_result = "Ready. Press 'i' to focus console, Enter to fire.".to_string();
+    }
+
+    /// Take the daemon's host facts and settings when the client (re)attaches.
+    pub fn apply_session(&mut self, s: &crate::daemon::admin::SessionInfo) {
+        let (h, c) = (&s.host, &s.settings);
+        self.cpu_name = h.cpu_name.clone();
+        self.cpu_core_count = h.cpu_cores;
+        self.ram_total = h.ram_total_gb;
+        self.gpu_name = h.gpu_name.clone();
+        self.vram_total = h.vram_total_gb;
+        self.has_nvidia = h.has_nvidia;
+        self.host = c.host.clone();
+        self.port = c.port;
+        self.service_name = c.service_name.clone();
+        self.router_ini = c.router_ini.clone();
+        self.term_grace_ms = c.term_grace_ms;
+        self.control_port = c.control_port;
+        if self.logs.is_empty() {
+            for l in &s.recent_logs {
+                self.add_log(l.clone());
+            }
+        }
+        self.offline = None;
     }
 
     /// Bottom deck (Interrogator vs Hot-Swap) and control-plane defaults.

@@ -1,11 +1,14 @@
 //! Terminal UI: state, panels, keys and dispatch (extracted in T2.7).
 pub mod action;
+pub mod bridge;
 pub mod dispatch;
 pub mod events;
 pub mod input;
 pub mod keys;
 pub mod modes;
+pub mod offline;
 pub mod run;
+pub mod screens;
 pub mod state;
 pub mod widgets;
 
@@ -39,6 +42,16 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         );
         f.render_widget(warning, f.area());
         return;
+    }
+
+    if let Some(tried) = app.offline.clone() {
+        offline::draw(f, &tried);
+        return;
+    }
+    match app.screen {
+        state::Screen::Processes => return screens::render_processes(f, app),
+        state::Screen::Logs => return screens::render_logs(f, app),
+        state::Screen::Overview => {}
     }
 
     // 1. Dynamic Master Layout

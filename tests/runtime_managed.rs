@@ -266,6 +266,20 @@ async fn runtime_exit_moves_state_to_crashed_without_restart_loop() {
     );
     ready(&m).await;
     let first = wait_tree(&m).await;
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let v: serde_json::Value = reqwest::get(m.d.url("/v1/status"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if v["runtime"]["health"] == "healthy" {
+            break; // the crash request must reach the runtime, not race its start
+        }
+        assert!(Instant::now() < end, "runtime never healthy: {v}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let _ = reqwest::Client::new()
         .post(m.d.url("/v1/chat/completions"))
         .body(r#"{"model":"A","messages":[{"role":"user","content":"x"}]}"#)

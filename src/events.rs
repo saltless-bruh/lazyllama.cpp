@@ -55,6 +55,10 @@ pub enum Event {
         profile: String,
         outcome: LoadOutcome,
     },
+    /// Client side: the daemon stopped answering; the endpoints that were tried (REQ-TUI-001/AC2).
+    Offline(Vec<String>),
+    /// Client side: (re)attached to the daemon.
+    Online(Box<crate::daemon::admin::SessionInfo>),
     /// A background failure the operator must see (REQ-ERR-005/AC1)
     Error {
         source: String,

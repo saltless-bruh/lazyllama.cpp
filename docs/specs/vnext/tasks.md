@@ -469,7 +469,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** add v1 keys `runtime_process_mode` (default `managed` only when `llama_server` is set, otherwise `external` so existing installs keep working) and `llama_server` (executable path); P4's migration maps both to `[runtimes.*]`. Managed mode spawns the configured `llama-server` (configured preset, loopback bind, own process group, `PR_SET_PDEATHSIG`, log capture, health wait); external mode keeps systemd control; emergency stop works in both modes; preflight depends on the mode.
   - **Done when:** fake-runtime tests cover no orphan after daemon SIGKILL (≤ 2 s), log capture, health timeout, and emergency stop reporting VRAM before/after (fake telemetry).
 
-- [ ] **T3.6 — TUI as daemon client**
+- [x] **T3.6 — TUI as daemon client**
   - **Reqs:** REQ-TUI-001, REQ-TUI-002, REQ-TUI-005, REQ-TUI-006, REQ-TUI-008, REQ-TUI-009, REQ-DMN-006, REQ-ARCH-005, REQ-NFR-003, REQ-MIG-007/AC3, REQ-MIG-007/AC4, REQ-TUI-003, REQ-DMN-007/AC2
   - **Depends:** T3.4
   - **Files:** `src/tui/**`, `src/client/**`

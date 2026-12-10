@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- TUI as a daemon client (T3.6): `saltnitor` / `saltnitor tui` connect to the daemon (socket,
+  then loopback) and never serve or start anything; quitting the TUI leaves the daemon, the
+  runtime and in-flight requests running. With no daemon it shows an OFFLINE screen listing
+  the endpoints it tried and retries every second. New keys: **F1** Overview (the dashboard),
+  **F6** Processes, **F7** Logs (listed in the help screen). Ctrl+K is now the daemon's
+  emergency stop and reports VRAM before and after.
+
+### Changed
+- There is no all-in-one mode any more: run `saltnitor daemon` (or the user unit) first.
+
+### Fixed
+- The proxy now sends the router's API key when it reads `/v1/models`, so a keyed router's
+  resident models are seen and requests are not re-loaded one by one.
 - Managed runtime (T3.5): new config keys `llama_server = "<path>"` and
   `runtime_process_mode = "managed" | "external"`. With `llama_server` set, the daemon starts
   `llama-server --models-preset <router_ini> --models-max 1 --host 127.0.0.1 --port <port>

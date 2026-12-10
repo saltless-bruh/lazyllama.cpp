@@ -9,14 +9,13 @@ pub use output::Exit;
 /// Run the parsed command line and return its exit code.
 pub async fn run(mut cli: Cli) -> Exit {
     let Some(command) = cli.command.take() else {
-        return all_in_one(cli).await;
+        return crate::tui::run::run_client(cli).await;
     };
     match command {
         Command::Daemon { allow_root } => {
             crate::daemon::run(cli, crate::daemon::DaemonOpts { allow_root }).await
         }
-        // Transitional (Task 1 ruling): the v0.2 start-up until the TUI client (T3.6).
-        Command::Tui => all_in_one(cli).await,
+        Command::Tui => crate::tui::run::run_client(cli).await,
         Command::Config(ConfigCmd::Check) => config_check::run(cli.config.as_deref(), cli.json),
         Command::Config(ConfigCmd::Migrate(_)) => output::not_available("config migrate"),
         Command::Config(ConfigCmd::Reload(_)) => output::not_available("config reload"),
@@ -38,15 +37,5 @@ pub async fn run(mut cli: Cli) -> Exit {
                 Exit::Usage
             }
         },
-    }
-}
-
-async fn all_in_one(cli: Cli) -> Exit {
-    match crate::startup::run(cli).await {
-        Ok(()) => Exit::Ok,
-        Err(e) => {
-            eprintln!("saltnitor: {e}");
-            Exit::Error
-        }
     }
 }

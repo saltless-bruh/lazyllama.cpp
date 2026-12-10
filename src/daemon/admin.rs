@@ -127,6 +127,9 @@ pub struct AdminCtx {
     pub shared: Arc<Shared>,
     /// `None` only in tests that serve the admin routes without a runtime.
     pub runtime: Option<Arc<crate::runtime::Runtime>>,
+    /// Producer channel into the daemon hub (log lines and model changes from moved actions).
+    pub events_tx: tokio::sync::mpsc::Sender<crate::events::Event>,
+    pub upstream: super::actions::Upstream,
     pub settings: ClientSettings,
     pub profiles: Vec<ProfileInfo>,
 }
@@ -138,6 +141,7 @@ pub fn routes(ctx: Arc<AdminCtx>) -> Router {
         .route("/admin/profiles", get(profiles))
         .route("/admin/events", get(events))
         .route("/admin/runtime/{verb}", axum::routing::post(runtime_verb))
+        .merge(super::actions::routes())
         .with_state(ctx)
 }
 

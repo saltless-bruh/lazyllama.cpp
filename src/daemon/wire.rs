@@ -133,7 +133,9 @@ impl WireEvent {
             | Event::ApiStreamEnd { .. }
             | Event::TaskFailed { .. }
             | Event::LoadStarted { .. }
-            | Event::LoadFinished { .. } => return None,
+            | Event::LoadFinished { .. }
+            | Event::Offline(_)
+            | Event::Online(_) => return None,
         })
     }
 }

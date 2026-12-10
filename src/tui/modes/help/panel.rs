@@ -10,7 +10,7 @@ use ratatui::{
 };
 
 pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
-    let area = centered_rect_absolute(65, 22, screen);
+    let area = centered_rect_absolute(65, 23, screen);
     f.render_widget(Clear, area);
 
     let help_text = vec![
@@ -24,6 +24,7 @@ pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
         Line::from("  [q] Quit        | [PgUp/PgDn] Scroll Logs"),
         Line::from("  [/] Search Logs | [Enter] Apply Search/Filter"),
         Line::from("  [g] GPU Metrics | [c] CPU & RAM Metrics"),
+        Line::from("  [F1] Overview   | [F6] Processes | [F7] Logs"),
         Line::from(""),
         Line::from(Span::styled(
             " --- Orchestration & Tuning ---",
@@ -52,7 +53,6 @@ pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
         )),
         Line::from("  [Ctrl+D] Crash Dump (Snapshot telemetry to file)"),
         Line::from("  [Ctrl+K] Kill-Switch (Force-kill llama-server)"),
-        Line::from(""),
     ];
 
     let popup_block = Paragraph::new(help_text)

@@ -1,5 +1,6 @@
 //! The headless daemon (REQ-DMN-001, REQ-DMN-002): owns state, the proxy and the runtime.
 //! Clients (TUI, CLI) only talk to it.
+pub mod actions;
 pub mod admin;
 pub mod events;
 pub mod paths;
@@ -61,6 +62,13 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
         shared.log(format!(">>> CONFIG: {n}"));
     }
     shared.log(why);
+    if let Some(note) = &scan.gpu_probe_note {
+        shared.absorb(Event::Error {
+            source: "gpu".into(),
+            message: note.clone(),
+        });
+        shared.log(format!(">>> {note}"));
+    }
     let rt = match make_runtime(&mode, &mut settings, &shared) {
         Ok(r) => r,
         Err(e) => {
@@ -206,7 +214,7 @@ fn admin_side(
     if let Some(w) = startup::query_token_warning(settings) {
         shared.log(w.to_string());
     }
-    let ctx = Arc::new(admin_ctx(settings, shared, rt));
+    let ctx = Arc::new(admin_ctx(settings, shared, rt, tx));
     let app = crate::proxy::app_with_admin(
         Arc::new(api),
         admin::routes(ctx),
@@ -215,11 +223,30 @@ fn admin_side(
     Ok((app, admin::PeerCheckedUds::new(uds, uid)))
 }
 
-fn admin_ctx(s: &Settings, shared: &Arc<Shared>, rt: &Arc<runtime::Runtime>) -> admin::AdminCtx {
+fn admin_ctx(
+    s: &Settings,
+    shared: &Arc<Shared>,
+    rt: &Arc<runtime::Runtime>,
+    tx: &mpsc::Sender<Event>,
+) -> admin::AdminCtx {
     let c = &s.toml_conf;
+    let managed = matches!(rt.mode, runtime::Mode::Managed { .. });
     admin::AdminCtx {
         shared: shared.clone(),
         runtime: Some(rt.clone()),
+        events_tx: tx.clone(),
+        upstream: actions::Upstream {
+            host: if managed {
+                "127.0.0.1".into()
+            } else {
+                s.host.clone()
+            },
+            port: s.port,
+            infer_bearer: c.infer_bearer.clone(),
+            managed,
+            service_name: s.service_name.clone(),
+            router_ini: c.router_ini.clone(),
+        },
         settings: admin::ClientSettings {
             host: s.host.clone(),
             port: s.port,

@@ -4,7 +4,7 @@ pub use crate::tui::draw;
 use crate::tui::modes::inspectors::panel::{process_bottom_line, process_row};
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // tests may unwrap: a panic is the failure signal (REQ-CI-007 scopes the deny to non-test code)
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -16,7 +16,7 @@ mod tests {
     use std::collections::HashMap;
 
     /// Fixed data; every host-dependent field is overwritten (history is read from XDG state in App::new).
-    fn fixture() -> App {
+    pub(crate) fn fixture() -> App {
         let mut app = App::new(
             "Fixture CPU 8-Core".into(),
             16,

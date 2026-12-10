@@ -23,6 +23,15 @@ async fn serve(shared: Arc<Shared>) -> String {
     let ctx = Arc::new(AdminCtx {
         shared,
         runtime: None,
+        events_tx: tokio::sync::mpsc::channel(1).0,
+        upstream: saltnitor::daemon::actions::Upstream {
+            host: "127.0.0.1".into(),
+            port: 8080,
+            infer_bearer: None,
+            managed: false,
+            service_name: "x".into(),
+            router_ini: None,
+        },
         settings: ClientSettings {
             host: "127.0.0.1".into(),
             port: 8080,

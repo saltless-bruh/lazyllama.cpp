@@ -17,13 +17,11 @@ impl ControlApi {
     /// (Verify the exact field name against your llama.cpp /v1/models output.)
     async fn router_loaded(&self) -> Vec<String> {
         let url = format!("{}/v1/models", self.router_base);
-        let Ok(r) = self
-            .http
-            .get(&url)
-            .timeout(Duration::from_millis(1500))
-            .send()
-            .await
-        else {
+        let mut req = self.http.get(&url).timeout(Duration::from_millis(1500));
+        if let Some(tok) = &self.infer_bearer {
+            req = req.bearer_auth(tok); // a keyed router answers /v1/models only with its key
+        }
+        let Ok(r) = req.send().await else {
             return vec![];
         };
         let Ok(v) = r.json::<serde_json::Value>().await else {
