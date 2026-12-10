@@ -30,6 +30,13 @@ All notable changes to this project are documented here. The format follows
 - There is no all-in-one mode any more: run `saltnitor daemon` (or the user unit) first.
 
 ### Fixed
+- G3-fix-1: after a daemon crash the runtime guard no longer waits the 5 s stop grace when
+  the daemon dies while its signal is in flight; the runtime tree ends within 2 s.
+- G3-fix-1: both example units set `KillMode=mixed`, so `systemctl stop` lets the daemon
+  drain streams instead of killing llama-server at once. Copy the unit again if installed.
+- G3-fix-1: the CLI no longer panics when its output pipe closes early (`| head`) or the
+  disk is full; with `--json` every failure is one JSON object on stdout, nothing on stderr.
+- G3-fix-1: `saltnitor status` rounds VRAM to MiB and RAM to one decimal.
 - Phase 3 review fixes: the per-start upstream key is passed as a 0600 file, never on a command
   line; the runtime's process group is killed even if its guard process is killed; a request to
   a stopped or crashed runtime fails at once instead of waiting 5 minutes; a stopped runtime
