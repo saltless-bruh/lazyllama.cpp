@@ -498,7 +498,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Depends:** T3.6, T3.7
   - **Done when:** tests SIGKILL a TUI, a CLI, and an SSE client mid-stream; the stream completes and the daemon state is unchanged.
 
-- [ ] **T3.11 — Structured logging**
+- [x] **T3.11 — Structured logging**
   - **Reqs:** REQ-DMN-010
   - **Depends:** T3.2
   - **Files:** `src/daemon/logging.rs`, call sites across `src/daemon/**`, `Cargo.toml`

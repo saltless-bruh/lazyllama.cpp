@@ -25,6 +25,10 @@ tokio-stream = { version = "0.1", features = ["time", "sync"] }    # ReceiverStr
 subtle = "2"            # constant-time token comparison (REQ-SEC-004); BSD-3-Clause
 uuid = { version = "1", features = ["v7"] }   # request IDs, REQ-PRX-009; MIT/Apache-2.0
 rustix = { version = "1", features = ["process", "fs"] }   # geteuid for key-file ownership (REQ-SEC-003), pidfd in T1.13; fs: flock for the single-instance lock (T3.8); Apache-2.0/MIT, already transitive via crossterm
+# T3.11 (REQ-DMN-010): leveled, journald-friendly daemon logs with a RUST_LOG filter. MIT;
+# `tracing` is already in the tree through axum/hyper/tokio.
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "env-filter"] }
 
 [workspace]
 members = ["tools/fake-llama-server"]

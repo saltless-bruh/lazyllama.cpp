@@ -4,6 +4,7 @@ pub mod actions;
 pub mod admin;
 pub mod events;
 pub mod lock;
+pub mod logging;
 pub mod paths;
 pub mod server;
 pub mod shutdown;
@@ -33,6 +34,7 @@ pub struct DaemonOpts {
 
 /// Run the daemon until SIGTERM/SIGINT. Bind failures exit non-zero (REQ-ERR-005/AC2).
 pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
+    logging::init();
     if let Some(msg) = admin::root_refusal(rustix::process::geteuid().as_raw(), opts.allow_root) {
         eprintln!("{msg}");
         return Exit::Error;
@@ -226,6 +228,7 @@ async fn serve(
         .await
         .map_err(|e| format!("cannot bind {addr}: {e} (LISTENER_BIND_FAILED)"))?;
     let (app, uds, api) = admin_side(paths, settings, tx, shared, rt)?;
+    tracing::debug!(%addr, socket = %paths.socket.display(), "listeners bound");
     let (stop, stop_rx) = tokio::sync::watch::channel(false);
     let (done_tx, done) = mpsc::channel(2);
     let tcp_app = app.clone();

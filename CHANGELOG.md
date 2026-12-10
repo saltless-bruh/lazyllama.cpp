@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Structured daemon logs (T3.11): `tracing` with levels on stdout (journald-friendly, no
+  timestamps under journald, no color off a terminal); `RUST_LOG` filters them (default
+  `saltnitor=info`).
 - Daemon lifecycle (T3.8): one daemon per user — a second one exits 1 naming the running PID
   and socket (`flock` on `$XDG_RUNTIME_DIR/saltnitor/daemon.lock`). SIGTERM/SIGINT stop
   accepting, let in-flight requests finish for up to 30 s, stop the managed runtime and remove

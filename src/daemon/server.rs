@@ -116,7 +116,7 @@ impl Shared {
 
     /// Record a daemon log line (stdout for journald, recent buffer, event stream).
     pub fn log(&self, line: String) {
-        println!("{line}");
+        tracing::info!("{line}");
         self.remember(line.clone());
         self.broadcast(WireEvent::Log { line });
     }

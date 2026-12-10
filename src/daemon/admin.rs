@@ -44,14 +44,14 @@ impl Listener for PeerCheckedUds {
                     Ok(c) if peer_allowed(c.uid(), self.daemon_uid) => {
                         return (stream, UdsPeer { uid: c.uid() });
                     }
-                    Ok(c) => println!(
-                        "daemon: rejected a socket connection from uid {} (REQ-SEC-008)",
-                        c.uid()
+                    Ok(c) => tracing::warn!(
+                        peer_uid = c.uid(),
+                        "daemon: rejected a socket connection from another user (REQ-SEC-008)"
                     ),
-                    Err(e) => println!("daemon: socket peer credentials unreadable: {e}"),
+                    Err(e) => tracing::warn!("daemon: socket peer credentials unreadable: {e}"),
                 },
                 Err(e) => {
-                    println!("daemon: socket accept failed: {e}");
+                    tracing::error!("daemon: socket accept failed: {e}");
                     tokio::time::sleep(std::time::Duration::from_millis(ACCEPT_RETRY_MS)).await;
                 }
             }
