@@ -255,6 +255,65 @@ async fn health_needs_a_live_process_and_an_ok_health_answer() {
     r.inst.stop_main().await.unwrap();
 }
 
+/// Verifies: REQ-RT-016/AC1
+#[tokio::test]
+async fn an_exited_process_is_unhealthy_even_if_something_answers_health() {
+    use lazyllama::runtime::launch::LaunchSpec;
+    let dir = ShortDir::new("hx");
+    let spawner = Spawner::start().unwrap();
+    let backend = LlamaCpp::new(
+        "x",
+        fake_bin().to_path_buf(),
+        PathBuf::from(env!("CARGO_BIN_EXE_lazyllama")),
+        spawner,
+        200,
+    );
+    let port = free_port();
+    let scen = dir.0.join("scenario.toml");
+    std::fs::write(&scen, "").unwrap();
+    let rt_env: BTreeMap<String, String> =
+        [("FAKE_SCENARIO".to_string(), scen.display().to_string())].into();
+    let (env, _) = env::build(&[], &rt_env, &BTreeMap::new());
+    let spec = LaunchSpec {
+        argv: ["--host", "127.0.0.1", "--port", &port.to_string()]
+            .iter()
+            .map(Into::into)
+            .collect(),
+        env,
+        port,
+        log_tag: "t".into(),
+        on_line: Arc::new(|_, _| {}),
+    };
+    let running = backend.start(&spec).await.unwrap();
+    let end = Instant::now() + Duration::from_secs(15);
+    while backend.health(&running).await != Health::Healthy {
+        assert!(Instant::now() < end, "never healthy");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    backend.stop(&running).await.unwrap();
+    // an impostor now answers /health with 200 on the same port
+    let l = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut c, _)) = l.accept().await else {
+                return;
+            };
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut buf = [0u8; 512];
+            let _ = c.read(&mut buf).await;
+            let _ = c
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+    assert!(matches!(
+        backend.health(&running).await,
+        Health::Unhealthy(_)
+    ));
+}
+
 /// Verifies: REQ-RT-017/AC2
 #[tokio::test]
 async fn without_load_api_warm_request_loads_and_restart_unloads() {
@@ -420,12 +479,20 @@ async fn ambient_llama_arg_does_not_reach_runtime() {
         ("GGML_CUDA_FORCE_MMQ", "1"),
         ("MOE_CACHE", "x"),
     ];
-    let r = rig_with(&daemon, "", "", false);
+    let r = rig_with(&daemon, "", "", true);
     r.inst
         .start_main(r.inst.unit_for(R1, Some("A")).unwrap())
         .await
         .unwrap();
     up(&r).await;
+    // the runtime gets nothing from the real process environment either (cargo sets CARGO_*
+    // for every test): its env is cleared, not filtered afterwards
+    let got = recorded_env(&r);
+    assert!(
+        !got.keys()
+            .any(|k| k.starts_with("CARGO") || k.starts_with("LLAMA_ARG")),
+        "{got:?}"
+    );
     let rec = records(&r);
     let env = rec.iter().find(|e| e["kind"] == "env").unwrap()["env"].to_string();
     assert!(!env.contains("LLAMA_ARG_CTX_SIZE"), "{env}");
