@@ -27,6 +27,7 @@ pub fn scenario(fault: Fault) -> Scenario {
     s.models.push(fake_llama_server::ModelSpec {
         id: "A".into(),
         loaded: true,
+        never_loads: false,
     });
     s.routes.insert("POST /v1/chat/completions".into(), fault);
     s

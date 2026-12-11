@@ -298,6 +298,9 @@ fn admin_side(
     if let Some(rx) = rt.ready_rx() {
         api = api.upstream_ready(rx);
     }
+    if let Some(l) = rt.loaded_models() {
+        api = api.loaded_models(l);
+    }
     if let Some(w) = startup::query_token_warning(settings) {
         shared.log(w.to_string());
     }

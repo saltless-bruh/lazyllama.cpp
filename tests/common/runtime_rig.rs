@@ -46,12 +46,23 @@ pub fn start_managed_on_port(scenario_toml: &str, runtime_port: u16) -> Managed 
 
 /// As `start_managed`, with extra top-level config keys (placed before the profile table).
 pub fn start_managed_cfg(scenario_toml: &str, extra_cfg: &str) -> Managed {
-    start_managed_full(scenario_toml, &[], free_port(), extra_cfg, None)
+    start_managed_full(scenario_toml, &[], free_port(), extra_cfg, None, None)
 }
 
 /// As `start_managed`, running the daemon from `bin`.
 pub fn start_managed_bin(scenario_toml: &str, bin: PathBuf) -> Managed {
-    start_managed_full(scenario_toml, &[], free_port(), "", Some(bin))
+    start_managed_full(scenario_toml, &[], free_port(), "", Some(bin), None)
+}
+
+/// As `start_managed`, with a runtime whose `--help` lists `--no-models-autoload`: the daemon
+/// then starts the router with the flag, as it does for a current llama.cpp router.
+pub fn start_managed_no_autoload(scenario_toml: &str) -> Managed {
+    let help = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/runtimes/fake-a/help.txt"
+    ))
+    .unwrap();
+    start_managed_full(scenario_toml, &[], free_port(), "", None, Some(&help))
 }
 
 fn start_managed_with(
@@ -59,7 +70,7 @@ fn start_managed_with(
     extra_env: &[(&str, &str)],
     runtime_port: u16,
 ) -> Managed {
-    start_managed_full(scenario_toml, extra_env, runtime_port, "", None)
+    start_managed_full(scenario_toml, extra_env, runtime_port, "", None, None)
 }
 
 fn start_managed_full(
@@ -68,6 +79,7 @@ fn start_managed_full(
     runtime_port: u16,
     extra_cfg: &str,
     bin: Option<PathBuf>,
+    help: Option<&str>,
 ) -> Managed {
     let scen_dir = super::daemon_proc::ShortDir::new("s");
     // The runtime's environment is hermetic (REQ-RT-021): `FAKE_*` never reaches it. The fake
@@ -80,6 +92,9 @@ fn start_managed_full(
     )
     .unwrap();
     std::fs::write(scen_dir.0.join("fake-llama-server.record.jsonl"), "").unwrap();
+    if let Some(h) = help {
+        std::fs::write(scen_dir.0.join("fake-llama-server.help.txt"), h).unwrap();
+    }
     if let Some((_, ms)) = extra_env.iter().find(|(k, _)| *k == "FAKE_START_DELAY_MS") {
         std::fs::write(scen_dir.0.join("fake-llama-server.start_delay_ms"), ms).unwrap();
     }

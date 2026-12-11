@@ -8,12 +8,8 @@ use tokio::sync::mpsc;
 use super::ControlApi;
 use crate::events::{Event, LoadOutcome};
 use crate::model::oracle::{OomInfo, basename, round1};
-use crate::runtime::router::UnitState;
 use crate::telemetry::nvidia_smi::{vram_total_gb, vram_used_gb};
 use crate::telemetry::system::free_ram_gb;
-
-/// How often the router is asked whether a model it was told to load is READY.
-const LOAD_POLL_MS: u64 = 250;
 
 impl ControlApi {
     /// Which preset names the router currently reports as loaded: `status.value == "loaded"`
@@ -54,60 +50,22 @@ impl ControlApi {
         }
         match req.body(body).send().await {
             Ok(r) if r.status().is_success() => Ok(()),
-            // A router started with `--no-models-autoload` refuses a request for a model that
-            // is not loaded (REQ-RT-022/AC1): load it through the router's load endpoint.
-            Ok(r) if r.status().is_client_error() => self
-                .native_load(preset)
+            // The refusal of a router started with `--no-models-autoload` has no pinned status:
+            // a 4xx or a 503 sends the load to the router's load endpoint. Another 5xx is a load
+            // that failed (an OOM, a crash) and stays an error.
+            Ok(r) if r.status().is_client_error() || r.status().as_u16() == 503 => {
+                crate::runtime::router::load_via_router(
+                    &self.http,
+                    &self.router_base,
+                    self.infer_bearer.as_deref(),
+                    preset,
+                    self.load_budget,
+                )
                 .await
-                .map_err(|e| format!("router returned {} and {e}", r.status())),
+                .map_err(|e| format!("router returned {} and {e}", r.status()))
+            }
             Ok(r) => Err(format!("router returned {}", r.status())),
             Err(e) => Err(e.to_string()),
-        }
-    }
-
-    /// `POST /models/load {"model": id}`, then wait until the router lists the model as READY.
-    async fn native_load(&self, preset: &str) -> Result<(), String> {
-        let auth = |r: reqwest::RequestBuilder| match &self.infer_bearer {
-            Some(tok) => r.bearer_auth(tok),
-            None => r,
-        };
-        let r = auth(self.http.post(format!("{}/models/load", self.router_base)))
-            .json(&serde_json::json!({ "model": preset }))
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-            .map_err(|e| format!("POST /models/load failed: {e}"))?;
-        if !r.status().is_success() {
-            return Err(format!("POST /models/load returned {}", r.status()));
-        }
-        let deadline = Instant::now() + Duration::from_millis(crate::config::MODEL_LOAD_MS);
-        loop {
-            let body = auth(self.http.get(format!("{}/models", self.router_base)))
-                .timeout(Duration::from_millis(1500))
-                .send()
-                .await
-                .ok();
-            let body = match body {
-                Some(b) => b.json::<serde_json::Value>().await.ok(),
-                None => None,
-            };
-            if let Some(m) = body
-                .as_ref()
-                .map(crate::runtime::router::parse_models)
-                .and_then(|ms| ms.into_iter().find(|m| m.id == preset))
-            {
-                match m.state {
-                    Ok(UnitState::Ready) => return Ok(()),
-                    Ok(UnitState::Failed) => {
-                        return Err("the router reports the load failed".into());
-                    }
-                    Ok(_) | Err(_) => {}
-                }
-            }
-            if Instant::now() >= deadline {
-                return Err(format!("{preset} was not loaded in time"));
-            }
-            tokio::time::sleep(Duration::from_millis(LOAD_POLL_MS)).await;
         }
     }
 
@@ -133,6 +91,9 @@ impl ControlApi {
         // idempotency — is this preset already loaded? The router reports SECTION NAMES
         // (A_STD / A_FOCUS / B) as model ids, so compare against the requested profile.
         if self.router_loaded().await.iter().any(|m| m == &req.profile) {
+            if let Some(l) = &self.loaded {
+                l.add(&req.profile); // served by the daemon: not foreign
+            }
             return EnsureOutcome::AlreadyResident {
                 model: req.profile.clone(),
                 endpoint: self.infer_endpoint(),
@@ -181,7 +142,15 @@ impl ControlApi {
                 "cancelled: the client went away".into(),
             )),
         };
+        // The model is the daemon's own from the moment the load starts, so a reconcile that
+        // runs meanwhile does not unload it (REQ-RT-022/AC3).
+        if let Some(l) = &self.loaded {
+            l.add(&req.profile);
+        }
         if let Err(e) = self.warm_load(&req.profile).await {
+            if let Some(l) = &self.loaded {
+                l.remove(&req.profile);
+            }
             finished.outcome = Some(if e.to_string().contains("out of memory") {
                 LoadOutcome::Oom
             } else {
@@ -190,6 +159,9 @@ impl ControlApi {
             return EnsureOutcome::Err(format!("router load failed: {}", e));
         }
         let load_ms = start.elapsed().as_millis();
+        if let Some(l) = &self.loaded {
+            l.only(&req.profile); // `--models-max 1`: the router dropped the one before
+        }
         finished.outcome = Some(LoadOutcome::Ok);
         drop(finished);
 

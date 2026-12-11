@@ -40,6 +40,8 @@ pub enum PresetError {
     BadKey(String),
     #[error("the value of preset key {key:?} has a line break or another control character")]
     BadValue { key: String },
+    #[error("section {section:?} gives the key {key:?} twice; the router would keep only one")]
+    DuplicateKey { section: String, key: String },
     #[error("two preset entries have the section name {0:?}")]
     DuplicateSection(String),
 }
@@ -76,7 +78,8 @@ fn section(out: &mut String, name: &str, pairs: &std::collections::BTreeMap<&str
 }
 
 /// The preset text. A key of a section wins over the same key in `globals`; within one section
-/// the last of two equal keys wins. Section names must be unique.
+/// two equal keys are an error (the router would keep one and drop the other). Section names
+/// must be unique.
 pub fn render(
     format: PresetFormat,
     entries: &[PresetEntry<'_>],
@@ -101,12 +104,23 @@ pub fn render(
         if !format.globals_section {
             keys.extend(defaults.iter().map(|(k, v)| (*k, *v)));
         }
-        for (k, v) in &e.args.preset {
+        let mut own: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        for (k, v) in e
+            .args
+            .preset
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .chain([("model", model.as_str())])
+        {
             check_pair(k, v)?;
+            if !own.insert(k) {
+                return Err(PresetError::DuplicateKey {
+                    section: e.id.into(),
+                    key: k.into(),
+                });
+            }
             keys.insert(k, v);
         }
-        check_pair("model", model)?;
-        keys.insert("model", model);
         if sections.insert(e.id, keys).is_some() {
             return Err(PresetError::DuplicateSection(e.id.into()));
         }

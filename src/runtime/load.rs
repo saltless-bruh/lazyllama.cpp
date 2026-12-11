@@ -23,9 +23,7 @@ impl Instances {
         };
         if result.is_ok() {
             // The router runs with `--models-max 1`: this model replaced any other.
-            let mut ours = self.loaded_by_us.lock().unwrap_or_else(|p| p.into_inner());
-            ours.clear();
-            ours.insert(id.to_string());
+            self.loaded_by_us.only(id);
         }
         result
     }
@@ -37,10 +35,7 @@ impl Instances {
             LoadPath::NativeApi => {
                 self.post("/models/unload", serde_json::json!({ "model": id }))
                     .await?;
-                self.loaded_by_us
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .remove(id);
+                self.loaded_by_us.remove(id);
                 Ok(())
             }
             LoadPath::WarmRequest => {

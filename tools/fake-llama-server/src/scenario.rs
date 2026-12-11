@@ -46,6 +46,9 @@ pub struct ModelSpec {
     pub id: String,
     #[serde(default)]
     pub loaded: bool,
+    /// `POST /models/load` is accepted, but the model stays `loading` for ever (a hung load).
+    #[serde(default)]
+    pub never_loads: bool,
 }
 
 /// How `/models` and `/v1/models` report load state.
@@ -128,6 +131,7 @@ impl Scenario {
         self.models.push(ModelSpec {
             id: id.to_string(),
             loaded,
+            never_loads: false,
         });
         self
     }

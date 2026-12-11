@@ -158,12 +158,51 @@ fn text_that_would_start_a_new_line_or_section_is_refused() {
     );
 }
 
+fn one_profile(extra: &str) -> ConfigV2 {
+    parse(&format!(
+        "schema_version = 2\n\n[runtimes.r1]\ntype = \"llama.cpp\"\nserver = \"/bin/true\"\n\n\
+         [profiles.X]\nruntime = \"r1\"\nmodel = \"/models/x.gguf\"\nctx_size = 4096\n\
+         override_tensor = [\"a=CPU\", \"b=CPU\"]\nextra_args = {extra}\n"
+    ))
+}
+
+/// Verifies: REQ-RT-018/AC2
+#[test]
+fn extra_args_and_list_params_reach_the_preset() {
+    let cfg =
+        one_profile(r#"["--no-warmup", "--seed", "42", "--rope-scale=2", "--grp-attn-n", "-1"]"#);
+    let r = resolved(&cfg);
+    let text = preset::render(PresetFormat::UPSTREAM_ROUTER, &entries(&r), &[]).unwrap();
+    assert_eq!(text, golden("extra_args_and_lists.ini"));
+}
+
+/// Verifies: REQ-RT-018/AC2
+#[test]
+fn a_setting_the_preset_cannot_carry_is_an_error_not_a_silent_drop() {
+    // a value with no flag before it
+    let cfg = one_profile(r#"["--seed", "1", "stray"]"#);
+    let p = &cfg.profiles["X"];
+    let e = resolve_args(p).unwrap_err();
+    assert!(e.to_string().contains("stray"), "{e}");
+    // the same key twice: the router would keep one
+    let cfg = one_profile(r#"["--seed", "1", "--seed", "2"]"#);
+    let r = resolved(&cfg);
+    assert_eq!(
+        preset::render(PresetFormat::UPSTREAM_ROUTER, &entries(&r), &[]),
+        Err(PresetError::DuplicateKey {
+            section: "X".into(),
+            key: "seed".into()
+        })
+    );
+}
+
 fn id_strategy() -> impl Strategy<Value = String> {
     "[A-Za-z][A-Za-z0-9_.-]{0,8}"
 }
 
 fn kv_strategy() -> impl Strategy<Value = Vec<(String, String)>> {
-    proptest::collection::vec(("[a-z][a-z0-9-]{0,10}", "[ -~]{0,12}"), 0..6)
+    proptest::collection::btree_map("[a-z][a-z0-9-]{0,10}", "[ -~]{0,12}", 0..6)
+        .prop_map(|m| m.into_iter().filter(|(k, _)| k != "model").collect())
 }
 
 proptest! {

@@ -95,7 +95,10 @@ impl Instances {
                 .runtime_health
                 .write()
                 .unwrap_or_else(|p| p.into_inner()) = Some(text);
+            // A model the daemon did not load is unloaded; DEGRADED stays for this tick.
+            let anomaly = ok && self.reconcile_tick().await;
             match (ok, self.shared.state()) {
+                (true, DaemonState::Degraded) if anomaly => {}
                 (true, DaemonState::Degraded) => {
                     self.shared.apply(Input::Recover);
                 }

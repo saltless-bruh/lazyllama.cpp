@@ -63,6 +63,10 @@ pub struct ControlApi {
     /// Managed mode: the runtime's state; `ensure` waits while it starts (up to
     /// `model_load_ms`) and fails at once when it is down.
     upstream_ready: Option<tokio::sync::watch::Receiver<UpstreamState>>,
+    /// How long a model load may take before `ensure` gives up (`timeouts.model_load_ms`).
+    load_budget: std::time::Duration,
+    /// Managed mode: the models this daemon loaded, shared with the runtime's reconcile.
+    loaded: Option<crate::runtime::router::LoadedModels>,
 }
 
 /// The managed runtime as the proxy sees it.
@@ -110,6 +114,8 @@ impl ControlApi {
             ensure_lock: Mutex::new(()),
             status_source: None,
             upstream_ready: None,
+            load_budget: std::time::Duration::from_millis(crate::config::MODEL_LOAD_MS),
+            loaded: None,
         })
     }
 
@@ -135,6 +141,18 @@ impl ControlApi {
     /// Build `/v1/status` from daemon state (the daemon calls this; the TUI-era path does not).
     pub fn status_source(mut self, src: std::sync::Arc<dyn StatusSource>) -> Self {
         self.status_source = Some(src);
+        self
+    }
+
+    /// Record every model this API loads in `models` (the runtime's reconcile reads it).
+    pub fn loaded_models(mut self, models: crate::runtime::router::LoadedModels) -> Self {
+        self.loaded = Some(models);
+        self
+    }
+
+    /// Give up on a model load after `budget` (default `timeouts.model_load_ms`).
+    pub fn load_budget(mut self, budget: std::time::Duration) -> Self {
+        self.load_budget = budget;
         self
     }
 

@@ -18,6 +18,7 @@ async fn cancelled_load_still_reports_its_end() {
     s.models.push(ModelSpec {
         id: "A".into(),
         loaded: false,
+        never_loads: false,
     });
     s.routes
         .insert("POST /v1/chat/completions".into(), Fault::HangBeforeHeaders);

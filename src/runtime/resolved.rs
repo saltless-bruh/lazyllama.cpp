@@ -24,6 +24,10 @@ pub enum ResolveError {
     UnresolvedVariant { param: String, capability: String },
     #[error("the resolved snapshot of the profile cannot be serialized: {0}")]
     Snapshot(#[from] serde_json::Error),
+    #[error(
+        "extra_args entry {found:?} cannot be written to a router preset: a value needs the flag before it"
+    )]
+    BadExtraArg { found: String },
     #[error("profile param {param:?} has a value that cannot be written as an argument: {found}")]
     BadValue { param: String, found: String },
 }
@@ -95,6 +99,34 @@ fn render(
     }
 }
 
+/// A token that starts a flag: `-x` or `--long`, not a negative number.
+fn is_flag(t: &str) -> bool {
+    t.len() > 1 && t.starts_with('-') && t.parse::<f64>().is_err()
+}
+
+/// `extra_args` as preset pairs, so a router runs them too: `--flag value` becomes
+/// `flag = value`, `--flag=value` the same, a flag with no value `flag = true`.
+fn extra_preset(extra: &[String]) -> Result<Vec<(String, String)>, ResolveError> {
+    let mut out = Vec::new();
+    let mut it = extra.iter().peekable();
+    while let Some(t) = it.next() {
+        if !is_flag(t) {
+            return Err(ResolveError::BadExtraArg { found: t.clone() });
+        }
+        let body = t.trim_start_matches('-');
+        if let Some((k, v)) = body.split_once('=') {
+            out.push((k.to_string(), v.to_string()));
+            continue;
+        }
+        let value = match it.peek() {
+            Some(n) if !is_flag(n) => it.next().cloned().unwrap_or_default(),
+            _ => "true".to_string(),
+        };
+        out.push((body.to_string(), value));
+    }
+    Ok(out)
+}
+
 /// Registry params of a profile as arguments, then its `extra_args`.
 pub fn resolve_args(p: &Profile) -> Result<ResolvedArgs, ResolveError> {
     let mut out = ResolvedArgs::default();
@@ -106,17 +138,30 @@ pub fn resolve_args(p: &Profile) -> Result<ResolvedArgs, ResolveError> {
                 capability: cap.into(),
             });
         }
-        for (flag, val) in render(spec, value)? {
+        let flags = render(spec, value)?;
+        for (flag, val) in &flags {
             out.args.push(flag.clone());
             out.args.extend(val.clone());
-            if spec.scope == params::Scope::Model {
-                out.preset.push((
-                    flag.trim_start_matches('-').to_string(),
-                    val.unwrap_or_else(|| "true".into()),
-                ));
+        }
+        if spec.scope == params::Scope::Model {
+            // One preset key per flag. A list option (`--override-tensor`) is given once, its
+            // items joined by commas, as the runtime's own help describes it: a second pair
+            // with the same key would replace the first.
+            let key_of = |f: &str| f.trim_start_matches('-').to_string();
+            if spec.kind == Kind::List {
+                if let Some((flag, _)) = flags.first() {
+                    let items: Vec<&str> = flags.iter().filter_map(|(_, v)| v.as_deref()).collect();
+                    out.preset.push((key_of(flag), items.join(",")));
+                }
+            } else {
+                for (flag, val) in &flags {
+                    out.preset
+                        .push((key_of(flag), val.clone().unwrap_or_else(|| "true".into())));
+                }
             }
         }
     }
+    out.preset.extend(extra_preset(&p.extra_args)?);
     out.args.extend(p.extra_args.iter().cloned());
     Ok(out)
 }

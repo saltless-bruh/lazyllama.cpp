@@ -18,8 +18,9 @@ All notable changes to this project are documented here. The format follows
   `--models-max 1` and, when the runtime's `--help` lists it, `--no-models-autoload`, so a request
   never loads a model (the ensure path then loads through `POST /models/load`). A runtime with no
   router runs one model with `--alias <profile id>`. A model the daemon did not load is logged
-  as an anomaly, sets DEGRADED and is unloaded through the router. The resident check now reads
-  `status.value` (BD-32).
+  as an anomaly on a health tick, sets DEGRADED and is unloaded through the router; the proxy
+  `ensure`, the preload and the hot-swap record their loads so they are never foreign. The resident
+  check now reads `status.value` (BD-32). Preset sections carry `extra_args`.
 - Runtime backend and main instance (T4.4, REQ-RT-001, -020, -021): the runtime is driven through a
   `Backend` trait; the main instance is a resident unit (runtime, env hash, profile) and a start
   with another unit replaces the tree. The runtime now starts with a hermetic environment: only

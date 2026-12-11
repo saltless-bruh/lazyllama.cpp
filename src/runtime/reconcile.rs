@@ -7,8 +7,8 @@ use super::router;
 use crate::daemon::state::Input;
 
 impl Instances {
-    /// The ids of the READY models in the router that the daemon did not load.
-    pub async fn foreign_models(&self) -> Result<Vec<String>, LoadError> {
+    /// The ids of the READY models in the router.
+    async fn router_ready(&self) -> Result<Vec<String>, LoadError> {
         let port = self
             .main_pid()
             .await
@@ -31,15 +31,51 @@ impl Instances {
             .json()
             .await
             .map_err(|e| LoadError::Request(e.to_string()))?;
-        let ours = self
-            .loaded_by_us
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        Ok(router::ready_ids(&body)
+        Ok(router::ready_ids(&body))
+    }
+
+    /// The ids of the READY models in the router that the daemon did not load.
+    pub async fn foreign_models(&self) -> Result<Vec<String>, LoadError> {
+        Ok(self
+            .router_ready()
+            .await?
             .into_iter()
-            .filter(|id| !ours.contains(id))
+            .filter(|id| !self.loaded_by_us.contains(id))
             .collect())
+    }
+
+    /// One pass on a health tick: reconcile while the daemon is READY (during a load, `ensure`
+    /// has already recorded its model, but the state says a load is under way). Returns `true`
+    /// when something foreign was found, so the tick keeps the daemon DEGRADED for this round.
+    pub(super) async fn reconcile_tick(&self) -> bool {
+        // What the runtime holds when it first answers is what its own preset asked it to load
+        // (`load-on-startup`): the daemon started it, so those models are not foreign.
+        if self
+            .baseline_pending
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            match self.router_ready().await {
+                Ok(ids) => ids.iter().for_each(|id| self.loaded_by_us.add(id)),
+                Err(e) => {
+                    self.baseline_pending
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    self.shared
+                        .log(format!("runtime: cannot read the models at start: {e}"));
+                }
+            }
+            return false;
+        }
+        if self.shared.state() != crate::daemon::state::DaemonState::Ready {
+            return false;
+        }
+        match self.reconcile_foreign().await {
+            Ok(found) => !found.is_empty(),
+            Err(e) => {
+                self.shared
+                    .log(format!("runtime: reconcile of foreign models failed: {e}"));
+                true
+            }
+        }
     }
 
     /// Unload every foreign model. Returns the ids that were unloaded; the first model that

@@ -91,6 +91,15 @@ impl Rig {
 
 /// Real ControlApi + real `serve()` route table on a free loopback port, in front of the fake.
 async fn rig(scenario: Scenario, profiles: &[(&str, ProfileMeta)], token: Option<&str>) -> Rig {
+    rig_budget(scenario, profiles, token, None).await
+}
+
+async fn rig_budget(
+    scenario: Scenario,
+    profiles: &[(&str, ProfileMeta)],
+    token: Option<&str>,
+    budget: Option<Duration>,
+) -> Rig {
     let fake = fake_llama_server::spawn(scenario).await;
     let (tx, events) = mpsc::channel(256);
     let profiles = profiles
@@ -107,7 +116,8 @@ async fn rig(scenario: Scenario, profiles: &[(&str, ProfileMeta)], token: Option
             0.0,
             tx,
         )
-        .unwrap(),
+        .unwrap()
+        .load_budget(budget.unwrap_or(Duration::from_millis(crate::config::MODEL_LOAD_MS))),
     );
     let http = reqwest::Client::new();
     for _ in 0..20 {
@@ -642,6 +652,60 @@ async fn ensure_loads_through_the_router_when_autoload_is_off() {
     assert_eq!((s, v["status"].as_str()), (200, Some("loaded")), "{v}");
     assert!(r.fake.loaded().contains(&"B".to_string()));
     assert_eq!(r.fake.recorder.of_kind("autoload_refused").len(), 1);
+}
+
+/// The refusal of the warm request has no pinned status: a 4xx (tested above) or a 503 sends
+/// `ensure` to the router's load endpoint; another 5xx stays a failed load (tests below).
+///
+/// Verifies: REQ-RT-022/AC1
+#[tokio::test]
+async fn ensure_loads_through_the_router_after_a_503_refusal_of_the_warm_request() {
+    let sc = Scenario::default().with_model("B", false).with_fault(
+        "POST /v1/chat/completions",
+        Fault::Status {
+            code: 503,
+            body: "{}".into(),
+        },
+    );
+    let r = rig(sc, &[("B", fits())], None).await;
+    let (s, v) = r.post_json("/v1/ensure", json!({"profile": "B"})).await;
+    assert_eq!((s, v["status"].as_str()), (200, Some("loaded")), "{v}");
+    assert_eq!(r.fake.loaded(), vec!["B"]);
+}
+
+/// A load the router accepts and never finishes ends with the typed load error at the budget.
+///
+/// Verifies: REQ-RT-022/AC1
+#[tokio::test]
+async fn a_load_that_never_reaches_loaded_is_the_typed_error_at_the_budget() {
+    let mut sc = Scenario {
+        no_autoload: true,
+        ..Scenario::default()
+    };
+    sc.models.push(fake_llama_server::ModelSpec {
+        id: "B".into(),
+        loaded: false,
+        never_loads: true,
+    });
+    let r = rig_budget(sc, &[("B", fits())], None, Some(Duration::from_millis(600))).await;
+    let t = std::time::Instant::now();
+    let (s, ct, text) = tokio::time::timeout(
+        Duration::from_secs(10),
+        r.post_raw("/v1/chat/completions", r#"{"model":"B","messages":[]}"#),
+    )
+    .await
+    .expect("the load ended at the budget, not never");
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{ct}: {text}"));
+    assert_eq!(s, 502, "{text}");
+    assert_eq!(v["error"]["code"], "RUNTIME_START_FAILED", "{text}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not loaded in time"),
+        "{text}"
+    );
 }
 
 /// Verifies: REQ-ERR-001/AC1, REQ-MIG-002/AC1, REQ-TST-002/AC1

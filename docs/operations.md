@@ -32,8 +32,15 @@ Otherwise the daemon generates it from the profiles into
 Before each start the daemon reads the runtime's `--help`. `--no-models-autoload` is passed only when
 the help lists it, so a request never loads a model; the ensure path loads through `POST /models/load`.
 A runtime whose help lists no `--models-preset` runs one model with `--alias <profile id>` instead.
-A model that the router holds but the daemon did not load is logged as an anomaly, sets `DEGRADED`
-and is unloaded with `POST /models/unload` for that model id.
+Every load the daemon makes (a request, `ensure`, the preload, the hot-swap) is recorded as its own; a
+router that refuses a request for an unloaded model is asked through `POST /models/load` instead, and
+a load that is not READY at `timeouts.model_load_ms` is an error (`RUNTIME_START_FAILED`). On each
+health tick (while READY) a model that the router holds but the daemon did not load is logged as an
+anomaly, sets `DEGRADED` for that tick and is unloaded with `POST /models/unload` for that model id.
+The generated preset carries each profile's typed params and its `extra_args` (`--flag value` becomes
+`flag = value`, a bare flag `flag = true`; a list param is joined with commas). A setting the preset
+cannot carry (a stray value in `extra_args`, the same key twice, a param whose flag the runtime has
+not been probed for) stops the start with an error that names it.
 
 The runtime starts with a hermetic environment (REQ-RT-021): only `PATH`, `HOME`, `LANG`, `LC_*` and
 `TZ` from the daemon, then the runtime's `env` table, then the profile's `process_env` (later wins).

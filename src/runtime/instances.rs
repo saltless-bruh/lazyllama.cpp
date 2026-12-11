@@ -6,6 +6,7 @@ use super::backend::{Backend, Health, Running, StartError, StopError};
 use super::launch::LaunchSpec;
 use super::logs::{LOG_RING_LINES, LogRing};
 use super::resolved::effective_env;
+use super::router::LoadedModels;
 use crate::config::ConfigV2;
 use crate::daemon::server::Shared;
 use crate::daemon::state::{DaemonState, Input};
@@ -80,7 +81,9 @@ pub struct Instances {
     warned: StdMutex<BTreeSet<String>>,
     last_unit: StdMutex<Option<ResidentUnit>>,
     /// The models the daemon itself loaded (REQ-RT-022/AC3); any other loaded model is foreign.
-    pub(super) loaded_by_us: StdMutex<BTreeSet<String>>,
+    pub(super) loaded_by_us: LoadedModels,
+    /// Set at each start: the models the runtime holds at its first health answer are its own.
+    pub(super) baseline_pending: AtomicBool,
     pub(super) http: reqwest::Client,
 }
 
@@ -104,7 +107,8 @@ impl Instances {
             ring: LogRing::with_capacity(LOG_RING_LINES),
             warned: StdMutex::new(BTreeSet::new()),
             last_unit: StdMutex::new(None),
-            loaded_by_us: StdMutex::new(BTreeSet::new()),
+            loaded_by_us: LoadedModels::default(),
+            baseline_pending: AtomicBool::new(false),
             http: super::health::loopback_client()?,
         }))
     }
@@ -112,6 +116,11 @@ impl Instances {
     /// The proxy waits on this: `Up` while the runtime answers `/health`.
     pub fn ready_rx(&self) -> watch::Receiver<UpstreamState> {
         self.ready.subscribe()
+    }
+
+    /// The models the daemon loaded; the proxy and the hot-swap record theirs here.
+    pub fn loaded_models(&self) -> LoadedModels {
+        self.loaded_by_us.clone()
     }
 
     /// The unit for `runtime` and `profile`, with the hash of the env they would run with.
@@ -287,6 +296,7 @@ impl Instances {
         let pid = running.pid();
         let stopping = Arc::new(AtomicBool::new(false));
         self.ready.send_replace(UpstreamState::Starting);
+        self.baseline_pending.store(true, Ordering::SeqCst);
         *self.last_unit.lock().unwrap_or_else(|p| p.into_inner()) = Some(unit.clone());
         self.watch(&backend, &running, &stopping);
         self.shared.log(format!(
@@ -309,10 +319,7 @@ impl Instances {
             return Ok(());
         };
         m.stopping.store(true, Ordering::SeqCst);
-        self.loaded_by_us
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        self.loaded_by_us.clear();
         let result = match self.backends.get(&m.unit.runtime) {
             Some(b) => b.stop(&m.running).await,
             None => Ok(()),

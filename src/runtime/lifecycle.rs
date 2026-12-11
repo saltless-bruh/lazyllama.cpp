@@ -102,6 +102,11 @@ impl Runtime {
         self.managed.as_ref().map(|(i, _)| i.ready_rx())
     }
 
+    /// Managed mode: the models the daemon loaded (shared with the proxy and the hot-swap).
+    pub fn loaded_models(&self) -> Option<super::router::LoadedModels> {
+        self.managed.as_ref().map(|(i, _)| i.loaded_models())
+    }
+
     pub fn mode_name(&self) -> &'static str {
         match self.mode {
             Mode::Managed { .. } => "managed",

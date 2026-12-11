@@ -28,6 +28,8 @@ pub enum CrashMode {
 pub(crate) struct Shared {
     pub(crate) scenario: Scenario,
     pub(crate) loaded: Mutex<Vec<String>>,
+    /// Models whose load was accepted and never ends (`ModelSpec::never_loads`).
+    pub(crate) loading: Mutex<Vec<String>>,
     pub(crate) recorder: Recorder,
     pub(crate) crash: CrashMode,
     /// Raw-chunk streams currently open (decremented when the body is dropped or finishes).
@@ -45,6 +47,7 @@ impl Shared {
         Arc::new(Self {
             scenario,
             loaded: Mutex::new(loaded),
+            loading: Mutex::new(Vec::new()),
             recorder,
             crash,
             in_flight: AtomicUsize::new(0),
@@ -463,6 +466,8 @@ fn models_body(st: &Shared) -> Value {
         .map(|m| {
             let state = if loaded.contains(&m.id) {
                 "loaded"
+            } else if st.loading.lock().expect("loading lock").contains(&m.id) {
+                "loading"
             } else {
                 "unloaded"
             };
@@ -489,7 +494,17 @@ fn load_unload(st: &Shared, body: &Value, load: bool) -> Response {
             error_body(404, &format!("model '{id}' not found"), "not_found_error"),
         );
     }
-    if load {
+    let hung = st
+        .scenario
+        .models
+        .iter()
+        .any(|m| m.id == id && m.never_loads);
+    if load && hung {
+        st.loading
+            .lock()
+            .expect("loading lock")
+            .push(id.to_string());
+    } else if load {
         st.load(id)
     } else {
         st.unload(id)

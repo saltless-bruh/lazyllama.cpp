@@ -105,12 +105,11 @@ impl Instances {
             if env.hash() != unit.env_hash {
                 continue; // another env group: it gets its own preset and its own start
             }
-            match resolve_args(p) {
-                Ok(a) => resolved.push((id.clone(), p.model.clone(), a)),
-                Err(e) => self.shared.log(format!(
-                    ">>> RUNTIME: profile {id:?} is left out of the preset: {e}"
-                )),
-            }
+            // A setting the preset cannot carry is an error that names it, never a silent drop.
+            let a = resolve_args(p).map_err(|e| {
+                StartError::Unit(format!("profile {id:?} cannot go into the preset: {e}"))
+            })?;
+            resolved.push((id.clone(), p.model.clone(), a));
         }
         if resolved.is_empty() {
             return Ok(None);
