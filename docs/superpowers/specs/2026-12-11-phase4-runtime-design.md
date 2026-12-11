@@ -2,7 +2,7 @@
 
 > **Spec:** `saltnitor-vnext` r2.8 · **Phase:** P4 (T4.0–T4.19) · **Gate:** G4 → `v0.4.0`
 > **Status:** draft for operator review · **Date:** 2026-12-11
-> **Approach (operator, 2026-12-11):** grow the P3 `runtime/` module into a manager of named instances; config v2 is the only config type in the program. Profile-ID case: **open, see §14** (the first choice, lowercase, conflicts with REQ-MIG-007/AC1 and REQ-CFG-010/AC2).
+> **Approach (operator, 2026-12-11):** grow the P3 `runtime/` module into a manager of named instances; config v2 is the only config type in the program. Profile IDs keep their case (option c, CR-14).
 
 This document says *how* P4 meets its requirements. It adds no scope. Where it and `requirements.md` disagree, the spec wins.
 
@@ -104,7 +104,7 @@ schema_version = 2
 [helpers.embed]       role = "embedding"; runtime = "upstream"; model = "…gguf"; port = 8091; threads = 4
 ```
 
-Profiles also load from `profiles/<id>.toml` next to `config.toml` (REQ-CFG-009/AC1). ID regex `^[a-z0-9][a-z0-9._-]{0,63}$`; a duplicate across inline and file names both locations (AC2). Helper IDs follow the same regex and must not equal a profile ID (REQ-CFG-014/AC2).
+Profiles also load from `profiles/<id>.toml` next to `config.toml` (REQ-CFG-009/AC1). ID pattern `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (CR-14); IDs equal ignoring case are duplicates, and a duplicate across inline and file names both locations (AC2). Helper IDs follow the same regex and must not equal a profile ID (REQ-CFG-014/AC2).
 
 Secrets come only from `*_env` / `*_file`; a literal secret in v2 → `CONFIG_INVALID`; a key file readable by group/others or owned by another user → `CONFIG_INVALID` (REQ-SEC-003). v1 literals stay accepted with a warning (AC4).
 
@@ -126,7 +126,7 @@ parse ─▶ semantic validation (CFG-006/AC1)   ── fail ─▶ exit 2, CONF
 `migrate::to_v2(v1, router_ini) -> Result<(ConfigV2, Vec<Rename>)>`:
 
 - Each router section becomes a profile; keys map to registry params, others to `extra_args` (REQ-CFG-010/AC1).
-- **ID case: open (§14 Q1).** The text below assumes the recommended option: IDs keep their case, and uniqueness is case-insensitive.
+- **ID case (CR-14):** IDs keep their case; uniqueness is case-insensitive.
 - Any character outside the ID rule → `CONFIG_INVALID` naming the section. Two sections whose IDs differ only by case → `CONFIG_INVALID` naming both.
 - `config migrate` backs up both files, writes atomically (REQ-CFG-012/AC1), and the written file validates.
 - Property (REQ-CFG-010/AC2): `preset(to_v2(v1, ini))` is semantically equal to `ini` — same sections, same key/values.
@@ -266,9 +266,7 @@ The operator's two `[HW]` captures (T4.7 upstream fixtures, T4.13 Codacus build 
 
 ## 14. Operator decisions
 
-1. **Profile-ID case — REOPENED.** The 2026-12-11 "lowercase" answer conflicts with the spec (review finding 1): REQ-MIG-007/AC1 says the proxy SHALL CONTINUE TO accept the section name (`A_STD`) as `model`; REQ-CFG-010/AC2 needs the same sections after migration; T4.12 needs every P0–P3 test (which use `A_STD`) to pass with no edits. The proxy cannot map `A_STD` → `a_std` without rewriting the request body (byte-exact proxy). Every option needs a CR:
-   - **c (recommended):** widen REQ-CFG-009/AC2 to `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, unique case-insensitively. One AC changes; MIG-007, CFG-010 and T4.12 hold as written; clients change nothing.
-   - **a:** lowercase everywhere; amend MIG-007/AC1, CFG-010/AC2 and T4.12, and edit P0–P3 tests. Clients rename once.
+1. **Profile-ID case: option c** (operator, 2026-12-11; CR-14). IDs keep their case and must be unique ignoring case; pattern `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. The earlier "lowercase" answer was withdrawn because it conflicts with REQ-MIG-007/AC1, REQ-CFG-010/AC2 and T4.12.
 2. **Tuner read-only on v1 configs (§11): yes** (operator, 2026-12-11).
 
 ## 15. Left to the builder
