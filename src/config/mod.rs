@@ -32,8 +32,9 @@ pub use loader::{
 };
 pub use schema::{
     ConfigV1, DEFAULT_CONTROL_PORT, DEFAULT_MAX_BODY_BYTES, DEFAULT_UPSTREAM_PORT, HEALTH_PROBE_MS,
-    Loaded, MODEL_LOAD_MS, ProcessCfg, ProcessMode, ProfileV1, SCHEMA_VERSION, SCHEMA_VERSION_V2,
-    SHUTDOWN_GRACE_MS, STARTUP_MS, SchemaVersion, Source, TUI_INPUT_LATENCY_MS, Timeouts,
+    Loaded, MODEL_LOAD_MS, ProcessCfg, ProcessMode, ProfileV1, RECOVERY_BACKOFF_INITIAL_MS,
+    RECOVERY_BACKOFF_MAX_MS, SCHEMA_VERSION, SCHEMA_VERSION_V2, SHUTDOWN_GRACE_MS, STARTUP_MS,
+    SchemaVersion, Source, TUI_INPUT_LATENCY_MS, Timeouts,
 };
 pub use v2::{
     Channel, ConfigV2, DaemonCfg, HelperDef, HelperRole, KeyDef, KeyScope, LegacyV1, OracleCfg,

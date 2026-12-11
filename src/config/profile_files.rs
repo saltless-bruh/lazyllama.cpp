@@ -2,13 +2,31 @@
 
 use super::schema_v2_defs::Profile;
 use super::validation::{ConfigError, toml_error};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One profile file: its ID (the file stem), its body, and its location for diagnostics.
 pub(crate) struct ProfileFile {
     pub id: String,
     pub profile: Profile,
     pub location: String,
+}
+
+/// The `*.toml` files among `entries`, sorted. A failed entry is an error, never a skip (INV-10).
+fn toml_paths(
+    dir: &Path,
+    entries: impl IntoIterator<Item = std::io::Result<PathBuf>>,
+) -> Result<Vec<PathBuf>, ConfigError> {
+    let mut paths = Vec::new();
+    for entry in entries {
+        let p = entry.map_err(|e| {
+            ConfigError::at(dir, "", "a readable profiles directory", e.to_string())
+        })?;
+        if p.extension().is_some_and(|x| x == "toml") && p.is_file() {
+            paths.push(p);
+        }
+    }
+    paths.sort();
+    Ok(paths)
 }
 
 /// Read every `*.toml` in `<config dir>/profiles`, sorted by name. No directory: no profiles.
@@ -25,12 +43,7 @@ pub(crate) fn read_profile_files(config_file: &Path) -> Result<Vec<ProfileFile>,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(io_err(&dir, e)),
     };
-    let mut paths: Vec<_> = rd
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "toml") && p.is_file())
-        .collect();
-    paths.sort();
+    let paths = toml_paths(&dir, rd.map(|r| r.map(|e| e.path())))?;
     paths
         .into_iter()
         .map(|path| {
@@ -54,4 +67,42 @@ pub(crate) fn read_profile_files(config_file: &Path) -> Result<Vec<ProfileFile>,
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
+    use super::*;
+    use std::path::PathBuf;
+
+    /// Verifies: REQ-CFG-009/AC1 (INV-10: an unreadable directory entry is an error, not a skip)
+    #[test]
+    fn a_failed_directory_entry_is_an_error_naming_the_directory() {
+        let dir = Path::new("/cfg/profiles");
+        let entries = vec![
+            Ok(PathBuf::from("/cfg/profiles/a.toml")),
+            Err(std::io::Error::other("entry vanished")),
+        ];
+        let e = toml_paths(dir, entries).unwrap_err();
+        assert_eq!(e.file, dir);
+        assert!(e.found.contains("entry vanished"), "{e}");
+    }
+
+    /// Verifies: REQ-CFG-009/AC1
+    #[test]
+    fn only_toml_files_are_listed_in_name_order() {
+        let d = tempfile::tempdir().unwrap();
+        for n in ["b.toml", "a.toml", "c.txt"] {
+            std::fs::write(d.path().join(n), "").unwrap();
+        }
+        let entries = std::fs::read_dir(d.path())
+            .unwrap()
+            .map(|r| r.map(|e| e.path()));
+        let names: Vec<_> = toml_paths(d.path(), entries)
+            .unwrap()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a.toml", "b.toml"]);
+    }
 }

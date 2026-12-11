@@ -142,6 +142,11 @@ fn load_v2(text: &str, file: &Path, env: Env) -> Result<ConfigV2, ConfigError> {
             id: f.id.clone(),
             location: f.location.clone(),
         }))
+        .chain(cfg.helpers.keys().map(|id| IdEntry {
+            section: "helpers",
+            id: id.clone(),
+            location: format!("{name} [helpers.{id}]"),
+        }))
         .collect();
     check_ids(file, &entries)?;
     cfg.profiles

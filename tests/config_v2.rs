@@ -431,3 +431,22 @@ fn config_check_accepts_the_v2_example_and_prints_it() {
         "{text}"
     );
 }
+
+/// Verifies: REQ-CFG-014/AC2
+#[test]
+fn helper_clash_with_a_file_profile_names_both_real_locations() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = format!(
+        "{BASE}\n[helpers.embed]\nrole = \"embedding\"\nruntime = \"rt\"\nmodel = \"/m/e.gguf\"\nport = 8091\n"
+    );
+    let p = write(dir.path(), "config.toml", &text);
+    write(
+        dir.path(),
+        "profiles/Embed.toml",
+        "runtime = \"rt\"\nmodel = \"/m/c.gguf\"\n",
+    );
+    let e = config::load(Some(&p), &env).unwrap_err();
+    assert!(e.found.contains("profiles/Embed.toml"), "{e}");
+    assert!(e.found.contains("[helpers.embed]"), "{e}");
+    assert!(!e.found.contains("config.toml [profiles.Embed]"), "{e}");
+}

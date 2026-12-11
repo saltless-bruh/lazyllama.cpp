@@ -19,6 +19,10 @@ pub const SHUTDOWN_GRACE_MS: u64 = 30_000;
 pub const HEALTH_PROBE_MS: u64 = 2_000;
 /// §6 `timeouts.model_load_ms`: how long a runtime start may take to become healthy.
 pub const MODEL_LOAD_MS: u64 = 300_000;
+/// §6 recovery.backoff_initial_ms: first wait before a crashed runtime restarts.
+pub const RECOVERY_BACKOFF_INITIAL_MS: u64 = 2_000;
+/// §6 recovery.backoff_max_ms: the cap on that wait.
+pub const RECOVERY_BACKOFF_MAX_MS: u64 = 60_000;
 /// §6 `nfr.startup_ms`: daemon start to first accepted connection (REQ-NFR-004).
 pub const STARTUP_MS: u64 = 2_000;
 /// §6 `nfr.tui_input_latency_ms`: key press to render (REQ-NFR-003).
