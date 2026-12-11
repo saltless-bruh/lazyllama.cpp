@@ -23,6 +23,24 @@ pub async fn connect(config: Option<&Path>, json: bool) -> Result<Client, Exit> 
     }
 }
 
+/// Like `connect`, but a config file that does not load does not stop the command: the socket
+/// is found without it, and the loopback port falls back to the default. Used by
+/// `config reload`, whose daemon is the one that judges the file (REQ-CFG-011/AC2).
+pub async fn connect_without_valid_config(
+    config: Option<&Path>,
+    json: bool,
+) -> Result<Client, Exit> {
+    let env = |k: &str| std::env::var(k).ok();
+    let port = crate::config::load(config, &env).map_or(crate::config::DEFAULT_CONTROL_PORT, |l| {
+        l.config.daemon.port
+    });
+    let paths = crate::daemon::paths::RuntimePaths::from_env(&env).ok();
+    match client::connect(paths.as_ref(), port).await {
+        Ok((c, _)) => Ok(c),
+        Err(e) => Err(fail(&e, json)),
+    }
+}
+
 /// Report a failed call and return its exit code. `OFFLINE` goes to stdout, so scripts and
 /// operators reading only stdout see it (REQ-DMN-007/AC2).
 pub fn fail(e: &ClientError, json: bool) -> Exit {

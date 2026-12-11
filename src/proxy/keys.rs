@@ -15,12 +15,16 @@ pub struct KeyHit {
 #[derive(Default)]
 pub struct KeyStore {
     keys: RwLock<Arc<Vec<ResolvedKey>>>,
+    /// `security.require_auth` (REQ-SEC-002/AC1): when set, a protected route needs a valid
+    /// credential even if no key or token is configured. Live, like the keys.
+    require_auth: std::sync::atomic::AtomicBool,
 }
 
 impl KeyStore {
     pub fn new(keys: Vec<ResolvedKey>) -> Arc<Self> {
         Arc::new(Self {
             keys: RwLock::new(Arc::new(keys)),
+            require_auth: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -31,6 +35,15 @@ impl KeyStore {
     /// Replace every key (a reload).
     pub fn replace(&self, keys: Vec<ResolvedKey>) {
         *self.keys.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(keys);
+    }
+
+    pub fn set_require_auth(&self, on: bool) {
+        self.require_auth
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn require_auth(&self) -> bool {
+        self.require_auth.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn is_empty(&self) -> bool {

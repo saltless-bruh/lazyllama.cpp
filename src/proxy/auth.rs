@@ -332,7 +332,7 @@ pub async fn middleware(
     let query_valid =
         query_token(req.uri()).is_some_and(|t| token_matches(auth.token.as_deref(), &t));
     let presented = Presented {
-        token_configured: auth.token.is_some() || !auth.keys.is_empty(),
+        token_configured: auth.token.is_some() || !auth.keys.is_empty() || auth.keys.require_auth(),
         bearer_valid,
         query_valid,
         allow_query: auth.allow_query_token,

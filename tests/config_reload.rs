@@ -191,7 +191,7 @@ async fn valid_reload_lists_pending_restart_items() {
     );
     let r = Rig { d, upstream };
 
-    // Live-only change: nothing pending.
+    // A changed setting that still uses its startup copy is pending, never "applied" silently.
     r.write(&base(
         "/x/server-a",
         "1",
@@ -200,7 +200,11 @@ async fn valid_reload_lists_pending_restart_items() {
     ));
     let (code, body) = r.reload().await;
     assert_eq!(code, 200, "{body}");
-    assert_eq!(body["pending_restart"], serde_json::json!([]), "{body}");
+    assert_eq!(
+        body["pending_restart"],
+        serde_json::json!(["daemon.allow_query_token"]),
+        "{body}"
+    );
 
     // Restart-bound changes: the runtime server and env, a helper port.
     r.write(&base(
@@ -222,7 +226,8 @@ async fn valid_reload_lists_pending_restart_items() {
         [
             "runtimes.main.server",
             "runtimes.main.env",
-            "helpers.embed.port"
+            "helpers.embed.port",
+            "daemon.allow_query_token"
         ]
     );
     let c = r.config_status().await;
@@ -320,10 +325,99 @@ async fn cli_reload_prints_the_outcome_and_json() {
         String::from_utf8_lossy(&human.stdout).contains("config reloaded"),
         "{human:?}"
     );
+}
 
+/// Verifies: REQ-CFG-011/AC2, REQ-CLI-001/AC1
+#[tokio::test]
+async fn cli_reload_with_an_invalid_file_reaches_the_daemon() {
+    let r = rig(&["alpha"]).await;
     r.write("schema_version = 2\n[daemon]\nport = \"x\"\n");
     let bad = r.cli(&["config", "reload", "--json"]);
-    assert_eq!(bad.status.code(), Some(2), "invalid config is exit 2");
+    assert_ne!(bad.status.code(), Some(0), "{bad:?}");
+    assert_ne!(
+        bad.status.code(),
+        Some(3),
+        "the daemon was reached: {bad:?}"
+    );
     let v: Value = serde_json::from_slice(&bad.stdout).unwrap();
-    assert!(v["error"].is_string() && v["message"].is_string(), "{v}");
+    assert!(v["error"].is_string(), "{v}");
+    assert!(
+        v["message"].as_str().unwrap().contains("daemon.port"),
+        "the daemon's error text is printed: {v}"
+    );
+    let c = r.config_status().await;
+    assert_eq!(c["revision"], 0, "the running config is untouched: {c}");
+    assert!(
+        c["last_error"].as_str().unwrap().contains("daemon.port"),
+        "the daemon reports the error: {c}"
+    );
+}
+
+/// Verifies: REQ-CFG-011/AC3
+#[tokio::test]
+async fn restart_bound_and_live_settings_are_told_apart() {
+    let r = rig(&["alpha", "beta"]).await;
+    // A key is live: not pending, and in effect at once.
+    r.rewrite(&["alpha"], "", r.upstream);
+    let (code, body) = r.reload().await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["pending_restart"], serde_json::json!([]), "{body}");
+    assert_eq!(r.status_with(BETA).await.0, 401);
+    // The body limit is read once at startup: pending, in the response and in the status.
+    r.rewrite(&["alpha"], "max_body_bytes = 1000\n", r.upstream);
+    let (code, body) = r.reload().await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(
+        body["pending_restart"],
+        serde_json::json!(["daemon.max_body_bytes"]),
+        "{body}"
+    );
+    assert_eq!(
+        r.config_status().await["pending_restart"],
+        body["pending_restart"]
+    );
+    // Back to the startup value: nothing is pending any more.
+    r.rewrite(&["alpha"], "", r.upstream);
+    let (_, body) = r.reload().await;
+    assert_eq!(body["pending_restart"], serde_json::json!([]), "{body}");
+}
+
+/// Verifies: REQ-SEC-002/AC1
+#[tokio::test]
+async fn v2_default_requires_a_credential_even_with_no_keys() {
+    let r = rig(&[]).await;
+    let none = reqwest::get(r.d.url("/v1/status")).await.unwrap();
+    assert_eq!(none.status().as_u16(), 401, "fails closed, never open");
+    let body: Value = none.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "AUTH_REQUIRED", "{body}");
+    assert_eq!(r.status_with("guess").await.0, 401);
+    assert_eq!(
+        r.status_with(&r.admin()).await.0,
+        200,
+        "the admin token still works"
+    );
+}
+
+/// Verifies: REQ-SEC-014/AC3, REQ-SEC-002/AC1
+#[tokio::test]
+async fn removing_the_last_key_does_not_open_access() {
+    let r = rig(&["alpha"]).await;
+    assert_eq!(r.status_with(ALPHA).await.0, 200);
+    r.rewrite(&[], "", r.upstream);
+    let (code, body) = r.reload().await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(
+        r.status_with(ALPHA).await.0,
+        401,
+        "the removed key is refused"
+    );
+    assert_eq!(
+        reqwest::get(r.d.url("/v1/status"))
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        401,
+        "and no credential is refused too"
+    );
 }

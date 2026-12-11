@@ -82,7 +82,7 @@ pub async fn process(cmd: ProcessCmd, config: Option<&Path>, json: bool) -> Exit
 /// `lazyllama config reload`: ask the daemon to reload. An invalid new config is refused by
 /// the daemon (HTTP 422) and exits 2, the code for an invalid config (REQ-CLI-003/AC1).
 pub async fn config_reload(config: Option<&Path>, json: bool) -> Exit {
-    let c = match session::connect(config, json).await {
+    let c = match session::connect_without_valid_config(config, json).await {
         Ok(c) => c,
         Err(code) => return code,
     };

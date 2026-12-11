@@ -1,7 +1,9 @@
 //! Live reload (REQ-CFG-011): decide what a freshly loaded config means for the running one.
 //! The caller loads and validates with the same loader the daemon used at startup; this module
-//! only compares. Settings that need a restart are listed as pending and are never applied
-//! live by this task.
+//! only compares. A setting that still uses its startup copy is listed as pending and is not
+//! applied. Live today: `security.keys` and `security.require_auth` (read per request).
+//! Without a running consumer, so never pending: `storage`, the other sections that nothing
+//! reads yet, and runtimes that are not active.
 
 use super::schema_v2::ConfigV2;
 use super::schema_v2_defs::RuntimeDef;
@@ -17,11 +19,13 @@ pub enum ReloadOutcome {
     Rejected { error: String },
 }
 
-/// Compare `next` with the `current` config (REQ-CFG-011/AC2, AC3).
-pub fn apply(current: &ConfigV2, next: Result<ConfigV2, ConfigError>) -> ReloadOutcome {
+/// Compare `next` with `running`, the config the process started with (REQ-CFG-011/AC2, AC3).
+/// Pending is relative to the start: a setting changed back to its start value is no longer
+/// pending.
+pub fn apply(running: &ConfigV2, next: Result<ConfigV2, ConfigError>) -> ReloadOutcome {
     match next {
         Ok(next) => ReloadOutcome::Applied {
-            pending_restart: pending_restart(current, &next),
+            pending_restart: pending_restart(running, &next),
         },
         Err(e) => ReloadOutcome::Rejected {
             error: e.to_string(),
@@ -39,8 +43,51 @@ fn active(cfg: &ConfigV2) -> Option<(&str, &RuntimeDef)> {
     cfg.runtimes.get(id).map(|r| (id, r))
 }
 
-/// Changes to `daemon.port`, `upstream.port`, the active runtime's `server` and `env`, and a
-/// helper's `port` and `model`, in that order.
+/// Settings whose consumers read a copy made at startup. A change under one of these prefixes
+/// is pending unless a named rule below already lists it.
+const STARTUP_COPIES: &[&str] = &[
+    "daemon",
+    "upstream",
+    "oracle",
+    "profiles",
+    "legacy",
+    "security.control_token_env",
+    "security.control_token_file",
+    "security.client_key_env",
+];
+
+/// Dotted paths of every leaf that differs; arrays and scalars compare whole.
+fn changed_paths(
+    old: &serde_json::Value,
+    new: &serde_json::Value,
+    at: &str,
+    out: &mut Vec<String>,
+) {
+    use serde_json::Value::{Null, Object};
+    match (old, new) {
+        (Object(a), Object(b)) => {
+            let keys: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+            for k in keys {
+                let path = if at.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{at}.{k}")
+                };
+                changed_paths(
+                    a.get(k).unwrap_or(&Null),
+                    b.get(k).unwrap_or(&Null),
+                    &path,
+                    out,
+                );
+            }
+        }
+        _ if old != new => out.push(at.to_string()),
+        _ => {}
+    }
+}
+
+/// Named rules first: `daemon.port`, `upstream.port`, the active runtime's `server` and `env`,
+/// and a helper's `port` and `model`. Then any other change to a startup copy.
 fn pending_restart(old: &ConfigV2, new: &ConfigV2) -> Vec<String> {
     let mut out = Vec::new();
     if old.daemon.port != new.daemon.port {
@@ -80,6 +127,22 @@ fn pending_restart(old: &ConfigV2, new: &ConfigV2) -> Vec<String> {
             .filter(|id| !old.helpers.contains_key(*id))
             .map(|id| format!("helpers.{id}")),
     );
+    let (a, b) = (
+        serde_json::to_value(old).unwrap_or_default(),
+        serde_json::to_value(new).unwrap_or_default(),
+    );
+    let mut all = Vec::new();
+    changed_paths(&a, &b, "", &mut all);
+    let startup_copy = |p: &String| {
+        STARTUP_COPIES
+            .iter()
+            .any(|c| p == c || p.starts_with(&format!("{c}.")))
+    };
+    let unlisted: Vec<String> = all
+        .into_iter()
+        .filter(|p| startup_copy(p) && !out.contains(p))
+        .collect();
+    out.extend(unlisted);
     out
 }
 
@@ -161,6 +224,26 @@ port = 9003
         assert_eq!(pending(&env), ["runtimes.main.env"]);
         let switched = BASE.replace("default_runtime = \"main\"", "default_runtime = \"other\"");
         assert_eq!(pending(&switched), ["daemon.default_runtime"]);
+    }
+
+    /// Verifies: REQ-CFG-011/AC3
+    #[test]
+    fn every_startup_copy_that_changed_is_pending_and_live_settings_are_not() {
+        let new = BASE.replacen(
+            "[daemon]",
+            "[daemon]\nmax_body_bytes = 5\nallow_query_token = true",
+            1,
+        ) + "[oracle]\nreserve_vram_gb = 2.0\n[security]\ncontrol_token_env = \"T\"\nrequire_auth = false\n[[security.keys]]\nlabel = \"k\"\nscope = \"inference\"\nenv = \"K\"\n[profiles.p]\nruntime = \"main\"\nmodel = \"/m/p.gguf\"\n[storage]\ndata_dir = \"/d\"\n";
+        assert_eq!(
+            pending(&new),
+            [
+                "daemon.allow_query_token",
+                "daemon.max_body_bytes",
+                "oracle.reserve_vram_gb",
+                "profiles.p",
+                "security.control_token_env"
+            ]
+        );
     }
 
     /// Verifies: REQ-CFG-011/AC2

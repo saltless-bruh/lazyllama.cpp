@@ -87,10 +87,15 @@ Retire `llama-router.service` only after G3 passes.
 `POST /admin/config/reload` all run the same reload. The daemon loads the file again with the
 startup loader and checks it in full (profiles, key secrets). An invalid file changes nothing:
 the running config stays, `lazyllama status` shows `config.last_error`, and the CLI exits 2.
-A valid file applies at once and bumps `config.revision`. Changes to `daemon.port`,
-`upstream.port`, the active runtime's `server` or `env`, and a helper's `port` or `model` need
-a restart; they are listed in `config.pending_restart` and are not applied. `[[security.keys]]`
-changes apply on the next request, and each request's log line carries `client=<label>`.
+A valid file applies and bumps `config.revision`. Live now: `[[security.keys]]` and
+`security.require_auth`, on the next request. Every other changed setting that the running
+daemon read at startup (`daemon.*`, `upstream.*`, `oracle.*`, `profiles.*`, the control-token
+and client-key settings, v1-only keys, the active runtime's `server` and `env`, helper `port`
+and `model`) is listed in `config.pending_restart` and takes effect after a restart. Pending is
+relative to the config the daemon started with. With `require_auth = true` (the v2 default) a
+request needs a valid credential even when no key is left. Each request's log line carries
+`client=<label>`. `lazyllama config reload` reaches the daemon by its socket even when the file
+on disk is invalid, so the daemon's error text is what you see.
 
 ## Recovery
 

@@ -60,6 +60,8 @@ pub struct Reloaded {
 /// Everything a reload needs: where the config came from, what runs now, and what to swap.
 pub struct ReloadCtx {
     flag: Option<PathBuf>,
+    /// What the process started with: the baseline for pending-restart settings.
+    startup: ConfigV2,
     current: RwLock<Arc<ConfigV2>>,
     keys: Arc<KeyStore>,
     shared: Arc<Shared>,
@@ -74,8 +76,10 @@ impl ReloadCtx {
         keys: Arc<KeyStore>,
         shared: Arc<Shared>,
     ) -> Arc<Self> {
+        keys.set_require_auth(current.security.require_auth);
         Arc::new(Self {
             flag,
+            startup: current.clone(),
             current: RwLock::new(Arc::new(current)),
             keys,
             shared,
@@ -129,12 +133,13 @@ pub async fn reload_config(ctx: &ReloadCtx) -> Result<Reloaded, String> {
         Err(e) => (Err(*e), None, Vec::new()),
     };
     let new_cfg = next.as_ref().ok().cloned();
-    match (apply(&current, next), new_cfg, keys) {
+    match (apply(&ctx.startup, next), new_cfg, keys) {
         (ReloadOutcome::Applied { pending_restart }, Some(cfg), Some(keys)) => {
             for n in notes {
                 ctx.shared.log(format!(">>> CONFIG: {n}"));
             }
             ctx.keys.replace(keys);
+            ctx.keys.set_require_auth(cfg.security.require_auth);
             *ctx.current.write().await = Arc::new(cfg);
             let revision = ctx.shared.config.applied(pending_restart.clone());
             let pending = if pending_restart.is_empty() {
