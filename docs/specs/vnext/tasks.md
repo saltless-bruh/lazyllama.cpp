@@ -533,7 +533,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** rename package, binary, paths, env vars, units, docs, examples, snapshots and tests from `saltnitor` to `lazyllama`; keep history as listed in CR-15; add the old-name fallbacks; `docs/upgrade.md` lists the operator steps.
   - **Done when:** no product-owned `saltnitor` name remains outside the kept-history list (checked by `scripts/check-invariants.sh`); SV passes; REQ-MIG-008 tests pass.
 
-- [ ] **T4.0 — G4 acceptance tests (red)** · *independent author* `[HUMAN]` approval
+- [x] **T4.0 — G4 acceptance tests (red)** · *independent author* `[HUMAN]` approval
   - **Reqs:** REQ-TST-012, REQ-TST-014
   - **Files:** `tests/acceptance/g4_*.rs`, `scripts/gate.sh` (G4 rows)
   - **Do:** black-box with two fake runtimes whose fixtures differ: exact capability sets; an unsupported setting → `RUNTIME_CAPABILITY_MISSING` with **no spawn**; switch runtime A→B→A via CLI with no source change; the runtime SHA shows in `runtime list --json`; promotion refused without a validation record; migration equivalence (REQ-CFG-010/AC2). Compositional: migrate the v1 config → start → stream through runtime A → switch to B → stream again. Helper scenario (CR-13): an embedding helper on the fake runtime keeps its PID through a main A→B→A switch, and `/v1/embeddings` is byte-exact.
