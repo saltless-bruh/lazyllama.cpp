@@ -142,6 +142,11 @@ fn v1_notes(v1: &ConfigV1) -> Vec<String> {
             "default_ctx: no v2 key; {drop} (set `ctx_size` on a profile)"
         ));
     }
+    if let Some(h) = v1.host.as_deref().filter(|h| *h != "127.0.0.1") {
+        n.push(format!(
+            "host: no v2 key; v2 always connects to 127.0.0.1, not {h:?}; {drop}"
+        ));
+    }
     if v1.router_base.is_some() {
         n.push(format!(
             "router_base: no v2 key (the runtime is at 127.0.0.1:<upstream.port>); {drop}"
@@ -179,18 +184,22 @@ fn v1_notes(v1: &ConfigV1) -> Vec<String> {
 
 /// A router section becomes the profile of the same name; the ID rule and case-insensitive
 /// uniqueness (CR-14) are checked against the sections and the v1 profiles.
+fn check_section_id(ini_file: &Path, s: &ini::IniSection) -> Result<(), ConfigError> {
+    if id_ok(&s.name) {
+        return Ok(());
+    }
+    Err(ini_error(
+        ini_file,
+        s.line,
+        &format!("profiles.{}", s.name),
+        "a section name usable as a profile ID: [A-Za-z0-9][A-Za-z0-9._-]{0,63}",
+        format!("{:?}", s.name),
+    ))
+}
+
 fn check_section_ids(ini_file: &Path, ini: &ini::Ini, v1: &ConfigV1) -> Result<(), ConfigError> {
     let mut seen: BTreeMap<String, (&str, usize)> = BTreeMap::new();
     for s in &ini.sections {
-        if !id_ok(&s.name) {
-            return Err(ini_error(
-                ini_file,
-                s.line,
-                &format!("profiles.{}", s.name),
-                "a section name usable as a profile ID: [A-Za-z0-9][A-Za-z0-9._-]{0,63}",
-                format!("{:?}", s.name),
-            ));
-        }
         if let Some((first, line)) = seen.insert(s.name.to_ascii_lowercase(), (&s.name, s.line)) {
             return Err(ini_error(
                 ini_file,
@@ -217,17 +226,43 @@ fn check_section_ids(ini_file: &Path, ini: &ini::Ini, v1: &ConfigV1) -> Result<(
     Ok(())
 }
 
+/// An INI part the in-memory load cannot represent: a warning, and the section stays as the
+/// v1 file had it (the router still reads the file), so a v1 install keeps starting.
+fn skipped(e: &ConfigError, what: &str) -> String {
+    format!(
+        "router_ini: {what} is not read as a profile ({e}); the router still serves it from the \
+         file, and `config migrate` refuses until it is fixed"
+    )
+}
+
 fn add_router_profiles(
     cfg: &mut ConfigV2,
     v1: &ConfigV1,
     ri: RouterIni<'_>,
     notes: &mut Vec<String>,
+    strict: bool,
 ) -> Result<(), ConfigError> {
-    let ini = ini::parse(ri.text, ri.path)?;
+    let ini = match ini::parse(ri.text, ri.path) {
+        Ok(i) => i,
+        Err(e) if !strict => {
+            notes.push(skipped(&e, "the file"));
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
     check_section_ids(ri.path, &ini, v1)?;
     let global_set = global_params(&ini.globals);
     for s in &ini.sections {
-        let sp = section_profile(ri.path, s, &global_set)?;
+        let sp = match check_section_id(ri.path, s)
+            .and_then(|()| section_profile(ri.path, s, &global_set))
+        {
+            Ok(sp) => sp,
+            Err(e) if !strict => {
+                notes.push(skipped(&e, &format!("section [{}]", s.name)));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         notes.extend(sp.notes);
         let old = v1.profiles.get(&s.name);
         if let Some(o) = old
@@ -282,6 +317,26 @@ pub fn to_v2(
     config_file: &Path,
     router_ini: Option<RouterIni<'_>>,
 ) -> Result<(ConfigV2, Vec<String>), ConfigError> {
+    convert(v1, config_file, router_ini, true)
+}
+
+/// The conversion the loader runs for an unmigrated v1 file (REQ-MIG-007/AC7): the same
+/// mapping, but a router INI part it cannot represent is a warning in the notes instead of an
+/// error, so the install starts as it did before. Case-only duplicate IDs stay errors.
+pub fn to_v2_lenient(
+    v1: &ConfigV1,
+    config_file: &Path,
+    router_ini: Option<RouterIni<'_>>,
+) -> Result<(ConfigV2, Vec<String>), ConfigError> {
+    convert(v1, config_file, router_ini, false)
+}
+
+fn convert(
+    v1: &ConfigV1,
+    config_file: &Path,
+    router_ini: Option<RouterIni<'_>>,
+    strict: bool,
+) -> Result<(ConfigV2, Vec<String>), ConfigError> {
     if let Some(h) = v1.host.as_deref().filter(|h| !loopback(h)) {
         let mut e = ConfigError::at(
             config_file,
@@ -296,7 +351,7 @@ pub fn to_v2(
     let mut cfg = base(v1);
     let mut notes = v1_notes(v1);
     if let Some(ri) = router_ini {
-        add_router_profiles(&mut cfg, v1, ri, &mut notes)?;
+        add_router_profiles(&mut cfg, v1, ri, &mut notes, strict)?;
     }
     Ok((cfg, notes))
 }

@@ -451,6 +451,12 @@ fn migrate_backs_up_and_writes_atomically() {
         .mode()
         & 0o777;
     assert_eq!(mode, 0o640, "the file mode is kept");
+    let backup_mode = std::fs::metadata(&report.backup)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(backup_mode, 0o640, "the backup keeps the mode too");
     assert!(
         site.names().iter().all(|n| !n.contains(".tmp")),
         "no temp file is left: {:?}",
@@ -907,4 +913,181 @@ fn config_migrate_command_never_prints_a_secret() {
     );
     assert!(!all.contains(SECRET), "{all}");
     assert!(all.contains("upstream.api_key_env"), "{all}");
+}
+
+// ------------------------------------------------------------------ review fixes (round 1)
+
+/// Verifies: REQ-CFG-010/AC1
+#[test]
+fn a_loopback_host_other_than_127_0_0_1_is_noted_not_dropped() {
+    for host in ["localhost", "::1", "127.0.0.2"] {
+        let (cfg, notes) = to_v2(&format!("host = \"{host}\"\n"), None).unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.starts_with("host:") && n.contains(host) && n.contains("127.0.0.1")),
+            "{host}: {notes:?}"
+        );
+        assert_eq!(
+            cfg.legacy.host.as_deref(),
+            Some(host),
+            "the daemon still reads it in memory"
+        );
+    }
+    let (_, notes) = to_v2("host = \"127.0.0.1\"\n", None).unwrap();
+    assert!(notes.iter().all(|n| !n.starts_with("host:")), "{notes:?}");
+    // `config migrate` reports it too.
+    let site = Site::new(|_| "host = \"localhost\"\n".to_string(), "");
+    let report = site.migrate().unwrap();
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.starts_with("host:") && n.contains("localhost"))
+    );
+}
+
+/// One router.ini section the migration cannot represent, with a short name for the test.
+const BAD_SECTIONS: &str = "\
+[NoModel]\nctx-size = 1024\n\n\
+[TildePath]\nmodel = ~/models/t.gguf\n\n\
+[NoMmap]\nmodel = /m/n.gguf\nmlock = false\n\n\
+[NegKey]\nmodel = /m/g.gguf\nno-jinja = true\n\n\
+[Good]\nmodel = /m/good.gguf\nctx-size = 2048\n";
+
+fn v1_with_ini(ini: &Path) -> String {
+    format!(
+        "control_port = 8765\nport = 8080\nrouter_ini = \"{}\"\n\n\
+         [profiles.NegKey]\nmodel = \"/m/g.gguf\"\nest_vram_gb = 4.5\nest_ram_gb = 1.5\n",
+        ini.display()
+    )
+}
+
+/// Verifies: REQ-MIG-007/AC7
+#[test]
+fn an_ini_section_that_cannot_be_represented_never_fails_a_v1_load() {
+    let site = Site::new(v1_with_ini, BAD_SECTIONS);
+    let snap = site.snapshot();
+    let loaded = config::load(Some(&site.config), ENV)
+        .unwrap_or_else(|e| panic!("a v1 install must keep loading: {e}"));
+    assert_eq!(loaded.version, SchemaVersion::V1);
+    for section in ["NoModel", "TildePath", "NoMmap", "NegKey"] {
+        let warned = loaded
+            .notes
+            .iter()
+            .filter(|n| n.contains(&format!("[{section}]")) && n.contains("router.ini"))
+            .count();
+        assert_eq!(warned, 1, "one warning names {section}: {:?}", loaded.notes);
+    }
+    // The v1 entry stays exactly as P3 had it (model and est_*); the router still serves the
+    // section from the file. A section that cannot be represented adds no profile.
+    let p = &loaded.config.profiles["NegKey"];
+    assert_eq!((p.est_vram_gb, p.est_ram_gb), (Some(4.5), Some(1.5)));
+    assert!(p.params.is_empty() && p.extra_args.is_empty());
+    for gone in ["NoModel", "TildePath", "NoMmap"] {
+        assert!(!loaded.config.profiles.contains_key(gone), "{gone}");
+    }
+    assert_eq!(
+        loaded.config.profiles["Good"].params["ctx_size"],
+        toml::Value::Integer(2048)
+    );
+    assert!(
+        loaded.config.legacy.router_ini.is_some(),
+        "the file is still handed to the router"
+    );
+    assert_eq!(site.snapshot(), snap, "nothing written");
+
+    // `config migrate` on the same files still refuses, precisely, and writes nothing.
+    let e = site.migrate().unwrap_err();
+    assert!(
+        e.to_string().contains("router.ini") && e.line.is_some(),
+        "{e}"
+    );
+    assert_eq!(site.snapshot(), snap);
+}
+
+/// Verifies: REQ-MIG-007/AC7
+#[test]
+fn a_router_ini_the_reader_cannot_parse_is_a_warning_on_load_and_an_error_on_migrate() {
+    let site = Site::new(v1_with_ini, "[A]\nmodel = /m/a.gguf\njust-a-word\n");
+    let loaded = config::load(Some(&site.config), ENV).unwrap();
+    assert!(
+        loaded
+            .notes
+            .iter()
+            .any(|n| n.contains("router.ini") && n.contains("just-a-word")),
+        "{:?}",
+        loaded.notes
+    );
+    assert!(loaded.config.profiles.contains_key("NegKey"));
+    assert!(site.migrate().is_err());
+}
+
+/// Verifies: REQ-MIG-007/AC7
+#[tokio::test]
+async fn a_daemon_starts_on_a_v1_config_whose_router_ini_has_unrepresentable_sections() {
+    let models = tempfile::tempdir().unwrap();
+    let gguf = models.path().join("g.gguf");
+    std::fs::write(&gguf, b"GGUF").unwrap();
+    let ini_dir = tempfile::tempdir().unwrap();
+    let ini = ini_dir.path().join("router.ini");
+    std::fs::write(
+        &ini,
+        BAD_SECTIONS.replace("/m/g.gguf", &gguf.display().to_string()),
+    )
+    .unwrap();
+    let d = common::DaemonProc::start_setsid(&format!(
+        "router_ini = \"{}\"\n\n[profiles.NegKey]\nmodel = \"{}\"\nest_vram_gb = 4.5\nest_ram_gb = 1.5\n",
+        ini.display(),
+        gguf.display()
+    ));
+    assert_eq!(
+        d.wait_healthz(std::time::Duration::from_secs(10)).await,
+        200,
+        "{}",
+        d.log()
+    );
+    let body: serde_json::Value = reqwest::get(d.url("/v1/models"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ids: Vec<&str> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert!(ids.contains(&"NegKey"), "{body}");
+    let log = d.log();
+    assert!(
+        log.contains("[NegKey]") && log.contains("[NoModel]"),
+        "the warnings are logged: {log}"
+    );
+}
+
+/// Verifies: REQ-MIG-007/AC7
+#[test]
+fn in_memory_router_profiles_carry_the_est_values_of_the_v1_entry() {
+    let ini = "[A]\nmodel = /m/a.gguf\nctx-size = 4096\n\n[B]\nmodel = /m/b.gguf\n";
+    let site = Site::new(
+        |i| {
+            format!(
+                "control_port = 8765\nrouter_ini = \"{}\"\n\n[profiles.A]\nmodel = \"/m/a.gguf\"\nest_vram_gb = 7.5\nest_ram_gb = 2.0\n",
+                i.display()
+            )
+        },
+        ini,
+    );
+    let cfg = config::load(Some(&site.config), ENV).unwrap().config;
+    let a = &cfg.profiles["A"];
+    assert_eq!((a.est_vram_gb, a.est_ram_gb), (Some(7.5), Some(2.0)));
+    assert_eq!(a.params["ctx_size"], toml::Value::Integer(4096));
+    let b = &cfg.profiles["B"];
+    assert_eq!(
+        (b.est_vram_gb, b.est_ram_gb),
+        (None, None),
+        "no v1 entry, no invented estimate"
+    );
 }

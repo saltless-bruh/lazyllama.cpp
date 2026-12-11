@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 /// Copy `src` to a new file `dest_dir/<name>` where `name` is `stem`, then `stem.1`, `stem.2`…
 /// whichever is free first. An existing backup is never overwritten.
 pub fn backup_numbered(src: &Path, dest_dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
     let bytes = std::fs::read(src)?;
+    let mode = std::fs::metadata(src)?.permissions().mode() & 0o777;
     for n in 0u32.. {
         let name = if n == 0 {
             stem.to_string()
@@ -20,6 +22,7 @@ pub fn backup_numbered(src: &Path, dest_dir: &Path, stem: &str) -> std::io::Resu
             .open(&dest)
         {
             Ok(mut f) => {
+                f.set_permissions(std::fs::Permissions::from_mode(mode))?;
                 f.write_all(&bytes)?;
                 f.sync_all()?;
                 return Ok(dest);

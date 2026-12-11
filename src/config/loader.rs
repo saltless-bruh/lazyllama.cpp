@@ -129,7 +129,7 @@ fn to_v2_in_memory(
         }
         None => None,
     };
-    let (cfg, mut migrate_notes) = migrate::to_v2(v1, file, ri)?;
+    let (cfg, mut migrate_notes) = migrate::to_v2_lenient(v1, file, ri)?;
     notes.append(&mut migrate_notes);
     Ok(cfg)
 }
