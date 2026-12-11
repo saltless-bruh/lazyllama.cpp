@@ -1,68 +1,60 @@
-//! Watching a running managed runtime: its output, its exit and its health.
-use super::{CRASH_TAIL_LINES, Runtime, guard, health};
+//! Watching the main instance: its output, its exit and its health.
+use super::backend::{Backend, Health, Running};
+use super::instances::Instances;
+use super::launch::LineSink;
 use crate::daemon::state::{DaemonState, Input};
+use crate::proxy::UpstreamState;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::io::AsyncBufReadExt;
 
-impl Runtime {
-    pub(super) fn capture(
-        self: &Arc<Self>,
-        out: Option<std::process::ChildStdout>,
-        err: Option<std::process::ChildStderr>,
-    ) {
-        let readers: Vec<Box<dyn tokio::io::AsyncRead + Unpin + Send>> = [
-            out.and_then(|o| tokio::process::ChildStdout::from_std(o).ok())
-                .map(|o| Box::new(o) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-            err.and_then(|e| tokio::process::ChildStderr::from_std(e).ok())
-                .map(|e| Box::new(e) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        for r in readers {
-            let me = self.clone();
-            tokio::spawn(async move {
-                let mut lines = tokio::io::BufReader::new(r).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if let Some(m) = &me.managed {
-                        if let Some(g) = line.strip_prefix(guard::GROUP_LINE) {
-                            *m.group.lock().unwrap_or_else(|p| p.into_inner()) =
-                                g.trim().parse().ok();
-                        }
-                        m.ring.push(line.clone());
-                    }
-                    me.shared.log(format!("runtime: {line}"));
-                }
-            });
-        }
+/// Runtime output lines copied into a crash note when the runtime dies on its own.
+const CRASH_TAIL_LINES: usize = 20;
+
+impl Instances {
+    /// Each output line goes to the log ring and to the daemon log (REQ-DMN-011).
+    pub(super) fn line_sink(self: &Arc<Self>) -> LineSink {
+        let me = self.clone();
+        Arc::new(move |tag, line| {
+            me.ring.push(line.to_string());
+            me.shared.log(format!("{tag}: {line}"));
+        })
     }
 
-    pub(super) async fn wait_exit(self: Arc<Self>, mut child: std::process::Child) {
-        let status = tokio::task::spawn_blocking(move || child.wait()).await;
-        let Some(m) = &self.managed else { return };
-        *m.guard_pid.lock().await = None;
-        m.running.send_replace(false);
-        m.ready.send_replace(crate::proxy::UpstreamState::Down);
-        // The guard normally ends the group itself; if it was killed, nothing did (REQ-SVC-002).
-        if let Some(g) = m.group.lock().unwrap_or_else(|p| p.into_inner()).take()
-            && let Some(pg) = rustix::process::Pid::from_raw(g)
+    pub(super) fn watch(
+        self: &Arc<Self>,
+        backend: &Arc<dyn Backend>,
+        running: &Running,
+        stopping: &Arc<AtomicBool>,
+    ) {
+        let me = self.clone();
+        let (r, s) = (running.clone(), stopping.clone());
+        tokio::spawn(async move { me.watch_exit(r, s).await });
+        let me = self.clone();
+        let (b, r) = (backend.clone(), running.clone());
+        tokio::spawn(async move { me.watch_health(b, r).await });
+    }
+
+    async fn watch_exit(self: Arc<Self>, running: Running, stopping: Arc<AtomicBool>) {
+        let how = running.wait_exit().await;
+        // A newer instance may already hold the slot: only clear our own.
         {
-            let _ = rustix::process::kill_process_group(pg, rustix::process::Signal::KILL);
+            let mut slot = self.main.lock().await;
+            if slot
+                .as_ref()
+                .is_some_and(|m| m.running.pid() == running.pid())
+            {
+                *slot = None;
+            }
         }
-        let how = match status {
-            Ok(Ok(s)) => s.to_string(),
-            Ok(Err(e)) => e.to_string(),
-            Err(e) => e.to_string(),
-        };
-        if m.stopping.load(Ordering::SeqCst) {
+        if stopping.load(Ordering::SeqCst) {
             self.shared.log(format!("runtime: stopped ({how})"));
             return;
         }
+        self.ready.send_replace(UpstreamState::Down);
         self.shared.log(format!(
             "runtime: exited on its own ({how}); last output:\n{}",
-            m.ring.tail(CRASH_TAIL_LINES).join("\n")
+            self.ring.tail(CRASH_TAIL_LINES).join("\n")
         ));
         *self
             .shared
@@ -73,38 +65,37 @@ impl Runtime {
     }
 
     /// Probe `/health` every `HEALTH_PROBE_MS` while the runtime runs (REQ-RT-016/AC1).
-    pub(super) async fn watch_health(self: Arc<Self>) {
-        let Some(m) = &self.managed else { return };
-        let mut running = m.running.subscribe();
+    async fn watch_health(self: Arc<Self>, backend: Arc<dyn Backend>, running: Running) {
         let period = Duration::from_millis(crate::config::HEALTH_PROBE_MS);
         let started = tokio::time::Instant::now();
         let load_budget = Duration::from_millis(crate::config::MODEL_LOAD_MS);
         let mut ever_healthy = false;
-        while *running.borrow() {
-            let verdict = health::probe(&m.http, m.cfg.port).await;
-            if !*running.borrow() {
+        while running.exited().is_none() {
+            let verdict = backend.health(&running).await;
+            if running.exited().is_some() {
                 break;
             }
-            ever_healthy |= verdict.is_ok();
+            let ok = verdict == Health::Healthy;
+            ever_healthy |= ok;
             // Once healthy, a failed probe does not hold requests back: they get the runtime's
             // own error, and status shows the failed probe.
-            m.ready.send_replace(if ever_healthy {
-                crate::proxy::UpstreamState::Up
+            self.ready.send_replace(if ever_healthy {
+                UpstreamState::Up
             } else {
-                crate::proxy::UpstreamState::Starting
+                UpstreamState::Starting
             });
             // While it starts (up to `model_load_ms`), a failed probe is not a fault yet.
             let starting = !ever_healthy && started.elapsed() < load_budget;
             let text = match &verdict {
-                Ok(()) => "healthy".to_string(),
-                Err(e) => format!("unhealthy: {e}"),
+                Health::Healthy => "healthy".to_string(),
+                Health::Unhealthy(e) => format!("unhealthy: {e}"),
             };
             *self
                 .shared
                 .runtime_health
                 .write()
                 .unwrap_or_else(|p| p.into_inner()) = Some(text);
-            match (verdict.is_ok(), self.shared.state()) {
+            match (ok, self.shared.state()) {
                 (true, DaemonState::Degraded) => {
                     self.shared.apply(Input::Recover);
                 }
@@ -116,7 +107,7 @@ impl Runtime {
                 }
                 _ => {}
             }
-            let _ = tokio::time::timeout(period, running.changed()).await;
+            let _ = tokio::time::timeout(period, running.wait_exit()).await;
         }
     }
 }

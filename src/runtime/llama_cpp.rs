@@ -1,0 +1,173 @@
+//! The llama.cpp backend: starts any llama.cpp build under a `lazyllama runtime-guard`, which
+//! owns the process tree (see `guard.rs`). The guard and its runtime get exactly the hermetic
+//! env of the launch spec (REQ-RT-021) and signals go to exact PIDs only (INV-09).
+use super::backend::{Backend, BoxFuture, Health, Running, StartError, StopError};
+use super::launch::{LaunchSpec, LineSink};
+use super::process::Spawner;
+use super::{guard, health};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::AsyncBufReadExt;
+use tokio::sync::watch;
+
+pub struct LlamaCpp {
+    id: String,
+    executable: PathBuf,
+    /// The program that runs `runtime-guard`: this program (`/proc/self/exe`) in the daemon.
+    guard_exe: PathBuf,
+    spawner: Spawner,
+    term_grace_ms: u64,
+    http: reqwest::Client,
+}
+
+impl LlamaCpp {
+    pub fn new(
+        id: &str,
+        executable: PathBuf,
+        guard_exe: PathBuf,
+        spawner: Spawner,
+        term_grace_ms: u64,
+    ) -> Self {
+        Self {
+            id: id.to_string(),
+            executable,
+            guard_exe,
+            spawner,
+            term_grace_ms,
+            // loopback only; a proxy from the environment must not see the probe
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap_or_default(),
+        }
+    }
+
+    fn guard_command(&self, spec: &LaunchSpec) -> std::process::Command {
+        let mut cmd = std::process::Command::new(&self.guard_exe);
+        cmd.arg("runtime-guard")
+            .args(["--parent", &std::process::id().to_string()])
+            .args(["--term-grace-ms", &self.term_grace_ms.to_string()])
+            .arg("--")
+            .arg(&self.executable)
+            .args(&spec.argv)
+            .env_clear()
+            .envs(spec.env.vars())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        cmd
+    }
+
+    /// The most the guard needs after SIGTERM: the grace period, one sweep of the same length,
+    /// and a probe.
+    fn stop_budget(&self) -> Duration {
+        Duration::from_millis(self.term_grace_ms.saturating_mul(2) + crate::config::HEALTH_PROBE_MS)
+    }
+}
+
+/// Read one output stream line by line; the guard's group line is kept for the exit watcher.
+fn capture<R>(stream: R, tag: &str, sink: LineSink, group: Arc<Mutex<Option<i32>>>)
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    let tag = tag.to_string();
+    tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(stream).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Some(g) = line.strip_prefix(guard::GROUP_LINE) {
+                *group.lock().unwrap_or_else(|p| p.into_inner()) = g.trim().parse().ok();
+            }
+            sink(&tag, &line);
+        }
+    });
+}
+
+/// Wait for the guard, then end its process group if the guard itself was killed: nothing else
+/// would (REQ-SVC-002).
+fn watch_exit(
+    mut child: std::process::Child,
+    group: Arc<Mutex<Option<i32>>>,
+    tx: watch::Sender<Option<String>>,
+) {
+    tokio::spawn(async move {
+        let status = tokio::task::spawn_blocking(move || child.wait()).await;
+        if let Some(g) = group.lock().unwrap_or_else(|p| p.into_inner()).take()
+            && let Some(pg) = rustix::process::Pid::from_raw(g)
+        {
+            let _ = rustix::process::kill_process_group(pg, rustix::process::Signal::KILL);
+        }
+        let how = match status {
+            Ok(Ok(s)) => s.to_string(),
+            Ok(Err(e)) => e.to_string(),
+            Err(e) => e.to_string(),
+        };
+        tx.send_replace(Some(how));
+    });
+}
+
+impl Backend for LlamaCpp {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn executable(&self) -> &Path {
+        &self.executable
+    }
+
+    fn start<'a>(&'a self, spec: &'a LaunchSpec) -> BoxFuture<'a, Result<Running, StartError>> {
+        Box::pin(async move {
+            let mut child = self.spawner.spawn(self.guard_command(spec)).await?;
+            let pid = child.id();
+            let group = Arc::new(Mutex::new(None));
+            let out = child
+                .stdout
+                .take()
+                .and_then(|s| tokio::process::ChildStdout::from_std(s).ok());
+            let err = child
+                .stderr
+                .take()
+                .and_then(|s| tokio::process::ChildStderr::from_std(s).ok());
+            if let Some(s) = out {
+                capture(s, &spec.log_tag, spec.on_line.clone(), group.clone());
+            }
+            if let Some(s) = err {
+                capture(s, &spec.log_tag, spec.on_line.clone(), group.clone());
+            }
+            let (tx, rx) = watch::channel(None);
+            watch_exit(child, group, tx);
+            Ok(Running::new(pid, spec.port, rx))
+        })
+    }
+
+    fn stop<'a>(&'a self, r: &'a Running) -> BoxFuture<'a, Result<(), StopError>> {
+        Box::pin(async move {
+            if r.exited().is_some() {
+                return Ok(());
+            }
+            if let Some(p) = rustix::process::Pid::from_raw(r.pid() as i32) {
+                let _ = rustix::process::kill_process(p, rustix::process::Signal::TERM);
+            }
+            let budget = self.stop_budget();
+            tokio::time::timeout(budget, r.wait_exit())
+                .await
+                .map(|_| ())
+                .map_err(|_| StopError::Timeout {
+                    pid: r.pid(),
+                    budget,
+                })
+        })
+    }
+
+    fn health<'a>(&'a self, r: &'a Running) -> BoxFuture<'a, Health> {
+        Box::pin(async move {
+            if let Some(how) = r.exited() {
+                return Health::Unhealthy(format!("exited: {how}"));
+            }
+            match health::probe(&self.http, r.port()).await {
+                Ok(()) => Health::Healthy,
+                Err(e) => Health::Unhealthy(e),
+            }
+        })
+    }
+}

@@ -175,16 +175,18 @@ fn make_runtime(
     shared: &Arc<Shared>,
     paths: &paths::RuntimePaths,
 ) -> Result<Arc<runtime::Runtime>, String> {
-    let binary = match mode {
-        runtime::Mode::External { unit } => {
-            return Ok(runtime::Runtime::external(
-                unit.clone(),
-                scope,
-                shared.clone(),
-            ));
-        }
-        runtime::Mode::Managed { binary } => binary.clone(),
-    };
+    if let runtime::Mode::External { unit } = mode {
+        return Ok(runtime::Runtime::external(
+            unit.clone(),
+            scope,
+            shared.clone(),
+        ));
+    }
+    let runtime_id = settings
+        .toml_conf
+        .default_runtime()
+        .map(|(id, _)| id.to_string())
+        .ok_or("managed mode needs a default runtime")?;
     let api_key = token::random_hex().map_err(|e| format!("cannot make the upstream key: {e}"))?;
     let key_file = paths.dir.join("runtime.key");
     token::write_private(&key_file, &api_key)
@@ -195,7 +197,8 @@ fn make_runtime(
         c.legacy.router_base = Some(format!("http://127.0.0.1:{}", settings.port));
     }
     let cfg = runtime::ManagedCfg {
-        binary,
+        config: c.clone(),
+        runtime_id,
         router_ini: c.legacy.router_ini.clone(),
         port: settings.port,
         api_key,

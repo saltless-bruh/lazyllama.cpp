@@ -1,0 +1,95 @@
+//! The runtime backend interface (REQ-RT-001): what the runtime manager needs from a kind of
+//! runtime. `capabilities`, `fingerprint` and `validate_profile` join it with the tasks that
+//! produce them (T4.7, T4.8, T4.9); a method with no real source is not added early.
+use super::launch::LaunchSpec;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::time::{Duration, SystemTime};
+use tokio::sync::watch;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Why a start did not happen.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error(
+        "RUNTIME_START_FAILED: port {port} is held by {holder}; stop it first (for example llama-router.service)"
+    )]
+    PortHeld { port: u16, holder: String },
+    #[error("RUNTIME_START_FAILED: cannot start the runtime guard: {0}")]
+    Spawn(#[from] std::io::Error),
+    #[error("RUNTIME_START_FAILED: {0}")]
+    Unit(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StopError {
+    #[error("runtime guard {pid} did not exit within {budget:?}")]
+    Timeout { pid: u32, budget: Duration },
+}
+
+/// Alive and `GET /health` answers OK within `timeouts.health_probe_ms` (REQ-RT-016/AC1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Health {
+    Healthy,
+    Unhealthy(String),
+}
+
+/// One running runtime tree: the guard process, which owns the runtime and its workers.
+#[derive(Debug, Clone)]
+pub struct Running {
+    pid: u32,
+    port: u16,
+    started_at: SystemTime,
+    /// `None` while the guard runs; how it ended afterwards.
+    exit: watch::Receiver<Option<String>>,
+}
+
+impl Running {
+    pub(super) fn new(pid: u32, port: u16, exit: watch::Receiver<Option<String>>) -> Self {
+        Self {
+            pid,
+            port,
+            started_at: SystemTime::now(),
+            exit,
+        }
+    }
+
+    /// The guard's PID: the one the daemon signals (INV-09).
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn started_at(&self) -> SystemTime {
+        self.started_at
+    }
+
+    /// How the guard ended, if it did.
+    pub fn exited(&self) -> Option<String> {
+        self.exit.borrow().clone()
+    }
+
+    /// Wait until the guard ends; returns how.
+    pub async fn wait_exit(&self) -> String {
+        let mut rx = self.exit.clone();
+        match rx.wait_for(Option::is_some).await {
+            Ok(v) => v.clone().unwrap_or_default(),
+            Err(_) => "its waiter ended".into(),
+        }
+    }
+}
+
+pub trait Backend: Send + Sync {
+    fn id(&self) -> &str;
+    fn executable(&self) -> &Path;
+    /// Spawn the runtime with `spec` under its own guard and process group.
+    fn start<'a>(&'a self, spec: &'a LaunchSpec) -> BoxFuture<'a, Result<Running, StartError>>;
+    /// End the tree: SIGTERM the guard, which ends the group and kills what is left.
+    fn stop<'a>(&'a self, r: &'a Running) -> BoxFuture<'a, Result<(), StopError>>;
+    fn health<'a>(&'a self, r: &'a Running) -> BoxFuture<'a, Health>;
+}

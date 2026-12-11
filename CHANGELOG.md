@@ -11,6 +11,13 @@ All notable changes to this project are documented here. The format follows
   and `/v1/models` `owned_by` use the new name. See `docs/upgrade.md`.
 
 ### Added
+- Runtime backend and main instance (T4.4, REQ-RT-001, -020, -021): the runtime is driven through a
+  `Backend` trait; the main instance is a resident unit (runtime, env hash, profile) and a start
+  with another unit replaces the tree. The runtime now starts with a hermetic environment: only
+  `PATH HOME LANG LC_* TZ` from the daemon, then the runtime `env`, then the profile `process_env`.
+  Ambient `LLAMA_ARG_*`, `GGML_*`, `MOE_*` are dropped with one warning. **Behavior change:** a
+  variable set only in the daemon environment (for example `CUDA_VISIBLE_DEVICES`) no longer
+  reaches the runtime; put it in `[runtimes.<id>.env]`.
 - Parameter registry (T4.3, REQ-PROF-002): one table for every typed profile param (Appendix D) and
   `derive_baseline`. v2 profiles now reject unknown param names and wrong value types with
   `CONFIG_INVALID` naming `profiles.<id>.<key>`.

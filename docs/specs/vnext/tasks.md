@@ -555,7 +555,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** encode Appendix D as data, including the default state of each optimization (e.g., async CPU on by default where the capability variant says so); add `derive_baseline()`.
   - **Done when:** property tests prove REQ-PROF-006/AC1 and AC3; a unit test proves AC2 with a synthetic default-on capability variant (T4.13 re-checks it against the real Codacus fixture).
 
-- [ ] **T4.4 — RuntimeBackend, manager, topology, hermetic env**
+- [x] **T4.4 — RuntimeBackend, manager, topology, hermetic env**
   - **Reqs:** REQ-RT-001, REQ-RT-009, REQ-RT-016, REQ-RT-017, REQ-RT-020, REQ-RT-021, REQ-PROF-009
   - **Depends:** T4.1, T4.3
   - **Files:** `src/runtime/{mod,backend,manager,llama_cpp,env}.rs`

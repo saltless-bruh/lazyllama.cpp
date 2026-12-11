@@ -70,8 +70,19 @@ fn start_managed_full(
     bin: Option<PathBuf>,
 ) -> Managed {
     let scen_dir = super::daemon_proc::ShortDir::new("s");
-    let scen = scen_dir.0.join("scenario.toml");
-    std::fs::write(&scen, scenario_toml).unwrap();
+    // The runtime's environment is hermetic (REQ-RT-021): `FAKE_*` never reaches it. The fake
+    // reads the files beside its own binary instead, so each test has a private copy.
+    let server = scen_dir.0.join("fake-llama-server");
+    std::fs::copy(fake_bin(), &server).unwrap();
+    std::fs::write(
+        scen_dir.0.join("fake-llama-server.scenario.toml"),
+        scenario_toml,
+    )
+    .unwrap();
+    std::fs::write(scen_dir.0.join("fake-llama-server.record.jsonl"), "").unwrap();
+    if let Some((_, ms)) = extra_env.iter().find(|(k, _)| *k == "FAKE_START_DELAY_MS") {
+        std::fs::write(scen_dir.0.join("fake-llama-server.start_delay_ms"), ms).unwrap();
+    }
     let ini = scen_dir.0.join("router.ini");
     std::fs::write(&ini, "[A]\nmodel = a.gguf\n").unwrap();
     let marker = ini.display().to_string();
@@ -79,11 +90,9 @@ fn start_managed_full(
         "{extra_cfg}\nport = {runtime_port}\nllama_server = \"{}\"\nrouter_ini = \"{marker}\"\n\
          runtime_process_mode = \"managed\"\n\n[profiles.A]\nmodel = \"a.gguf\"\n\
          est_vram_gb = 1.0\nest_ram_gb = 1.0\n",
-        fake_bin().display()
+        server.display()
     );
-    let scen_s = scen.display().to_string();
-    let rec = scen_dir.0.join("fake.jsonl").display().to_string();
-    let mut env: Vec<(&str, &str)> = vec![("FAKE_SCENARIO", &scen_s), ("FAKE_RECORD", &rec)];
+    let mut env: Vec<(&str, &str)> = Vec::new();
     // Never the host's GPU (CLAUDE.md §10): a fake 12 GB nvidia-smi unless the test brings its own.
     let path;
     if !extra_env.iter().any(|(k, _)| *k == "PATH") {
@@ -96,7 +105,7 @@ fn start_managed_full(
         std::mem::forget(smi); // lives as long as the test process
         env.push(("PATH", &path));
     }
-    env.extend_from_slice(extra_env);
+    env.extend(extra_env.iter().filter(|(k, _)| !k.starts_with("FAKE_")));
     let d = match bin {
         Some(b) => DaemonProc::start_bin(b, free_port(), &extra, &env),
         None => DaemonProc::start_with(free_port(), &extra, &env),

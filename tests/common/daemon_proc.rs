@@ -185,9 +185,21 @@ fn spawn(
         .append(true)
         .open(log)
         .unwrap();
-    let mut cmd = Command::new("setsid");
-    cmd.arg(bin)
-        .arg("daemon")
+    // The daemon itself leads a new session: no `setsid` wrapper, so `Child::id()` is always the
+    // daemon's PID. The wrapper forks when it is a group leader, and then `kill()` + `wait()`
+    // would reap the wrapper while the daemon kept its lock (REQ-DMN-008).
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(bin);
+    // SAFETY: the closure runs between fork and exec and only makes the setsid syscall
+    // (async-signal-safe).
+    unsafe {
+        cmd.pre_exec(|| {
+            rustix::process::setsid()
+                .map(|_| ())
+                .map_err(std::io::Error::from)
+        });
+    }
+    cmd.arg("daemon")
         .env("HOME", &home.0)
         .env("XDG_RUNTIME_DIR", &run.0)
         .env_remove("XDG_CONFIG_HOME")

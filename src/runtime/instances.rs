@@ -1,0 +1,326 @@
+//! The runtime instances (REQ-RT-020): one main instance, identified by its resident unit
+//! (runtime id, effective-env hash, profile id). At most one main process tree is alive: a
+//! start with another unit ends the old tree first. The main instance keeps feeding the
+//! proxy's `UpstreamState`, the `Shared` daemon state and the log ring, as P3's `Managed` did.
+use super::backend::{Backend, Health, Running, StartError, StopError};
+use super::launch::{LaunchSpec, router_args};
+use super::logs::{LOG_RING_LINES, LogRing};
+use super::resolved::effective_env;
+use crate::config::ConfigV2;
+use crate::daemon::server::Shared;
+use crate::daemon::state::{DaemonState, Input};
+use crate::proxy::UpstreamState;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::SystemTime;
+use tokio::sync::{Mutex, watch};
+
+/// What the daemon runs as the main instance (REQ-RT-020/AC1). `profile` is `None` while the
+/// runtime runs with no profile of its own (router mode before a model is loaded).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResidentUnit {
+    pub runtime: String,
+    pub env_hash: [u8; 32],
+    pub profile: Option<String>,
+}
+
+/// Where the main instance listens and how it is guarded.
+pub struct MainCfg {
+    pub port: u16,
+    pub router_ini: Option<String>,
+    /// 0600 file holding `api_key`, passed to the runtime.
+    pub key_file: PathBuf,
+    pub api_key: String,
+}
+
+/// How a model is loaded or unloaded (REQ-RT-017): the runtime's `model_load_api` when it has
+/// one (T4.7 will pick it from the probed capabilities), else a warm request and a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadPath {
+    NativeApi,
+    WarmRequest,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LoadError {
+    #[error("the main instance is not running")]
+    NotRunning,
+    #[error("{0}")]
+    Request(String),
+    #[error("the runtime answered {status}: {body}")]
+    Status { status: u16, body: String },
+    #[error(transparent)]
+    Restart(#[from] StartError),
+    #[error(transparent)]
+    Stop(#[from] StopError),
+}
+
+pub(super) struct MainInstance {
+    pub(super) unit: ResidentUnit,
+    pub(super) running: Running,
+    /// Set before the daemon ends the tree on purpose, so the exit is not reported as a crash.
+    pub(super) stopping: Arc<AtomicBool>,
+}
+
+pub struct Instances {
+    pub(super) cfg: ConfigV2,
+    pub(super) backends: BTreeMap<String, Arc<dyn Backend>>,
+    daemon_env: Vec<(String, String)>,
+    pub(super) main_cfg: MainCfg,
+    pub(super) shared: Arc<Shared>,
+    pub(super) main: Mutex<Option<MainInstance>>,
+    pub(super) ready: watch::Sender<UpstreamState>,
+    pub(super) ring: LogRing,
+    warned: StdMutex<BTreeSet<String>>,
+    last_unit: StdMutex<Option<ResidentUnit>>,
+    pub(super) http: reqwest::Client,
+}
+
+impl Instances {
+    pub fn new(
+        cfg: ConfigV2,
+        backends: BTreeMap<String, Arc<dyn Backend>>,
+        daemon_env: Vec<(String, String)>,
+        main_cfg: MainCfg,
+        shared: Arc<Shared>,
+    ) -> Arc<Instances> {
+        Arc::new(Instances {
+            cfg,
+            backends,
+            daemon_env,
+            main_cfg,
+            shared,
+            main: Mutex::new(None),
+            // Managed mode starts the runtime right after the listeners: requests wait for it.
+            ready: watch::channel(UpstreamState::Starting).0,
+            ring: LogRing::with_capacity(LOG_RING_LINES),
+            warned: StdMutex::new(BTreeSet::new()),
+            last_unit: StdMutex::new(None),
+            // loopback only; a proxy from the environment must not see the requests
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap_or_default(),
+        })
+    }
+
+    /// The proxy waits on this: `Up` while the runtime answers `/health`.
+    pub fn ready_rx(&self) -> watch::Receiver<UpstreamState> {
+        self.ready.subscribe()
+    }
+
+    /// The unit for `runtime` and `profile`, with the hash of the env they would run with.
+    pub fn unit_for(
+        &self,
+        runtime: &str,
+        profile: Option<&str>,
+    ) -> Result<ResidentUnit, StartError> {
+        let (_, env_hash) = self.env_of(runtime, profile)?;
+        Ok(ResidentUnit {
+            runtime: runtime.into(),
+            env_hash,
+            profile: profile.map(String::from),
+        })
+    }
+
+    fn env_of(
+        &self,
+        runtime: &str,
+        profile: Option<&str>,
+    ) -> Result<(super::env::EffectiveEnv, [u8; 32]), StartError> {
+        let p = match profile {
+            Some(id) => Some(
+                self.cfg
+                    .profiles
+                    .get(id)
+                    .ok_or_else(|| StartError::Unit(format!("unknown profile {id:?}")))?,
+            ),
+            None => None,
+        };
+        let (env, warnings) = effective_env(&self.cfg, &self.daemon_env, runtime, p)
+            .map_err(|e| StartError::Unit(e.to_string()))?;
+        let mut seen = self.warned.lock().unwrap_or_else(|p| p.into_inner());
+        for w in warnings {
+            if seen.insert(w.clone()) {
+                self.shared.log(format!(">>> ENV: {w}"));
+            }
+        }
+        let hash = env.hash();
+        Ok((env, hash))
+    }
+
+    /// The unit last started (also after it stopped): what a restart runs again.
+    pub fn last_unit(&self) -> Option<ResidentUnit> {
+        self.last_unit
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub async fn current_unit(&self) -> Option<ResidentUnit> {
+        self.main.lock().await.as_ref().map(|m| m.unit.clone())
+    }
+
+    pub async fn main_pid(&self) -> Option<u32> {
+        self.main.lock().await.as_ref().map(|m| m.running.pid())
+    }
+
+    pub async fn started_at(&self) -> Option<SystemTime> {
+        self.main
+            .lock()
+            .await
+            .as_ref()
+            .map(|m| m.running.started_at())
+    }
+
+    /// Health of the main instance; `None` when none runs (REQ-RT-016/AC1).
+    pub async fn main_health(&self) -> Option<Health> {
+        let (backend, running) = {
+            let g = self.main.lock().await;
+            let m = g.as_ref()?;
+            (
+                self.backends.get(&m.unit.runtime)?.clone(),
+                m.running.clone(),
+            )
+        };
+        Some(backend.health(&running).await)
+    }
+
+    /// A start that did not happen: CRASHED from STARTING (after a manual start), else DEGRADED.
+    fn start_failed(&self, msg: &str) {
+        self.shared.log(format!("runtime: {msg}"));
+        *self
+            .shared
+            .runtime_health
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some(format!("unhealthy: {msg}"));
+        self.ready.send_replace(UpstreamState::Down);
+        self.shared
+            .apply(if self.shared.state() == DaemonState::Starting {
+                Input::Crash
+            } else {
+                Input::Degrade
+            });
+    }
+
+    /// Start `unit` as the main instance. The same unit already running keeps its process; a
+    /// different unit ends the old tree first. Returns the guard's PID.
+    pub async fn start_main(self: &Arc<Self>, unit: ResidentUnit) -> Result<u32, StartError> {
+        let mut slot = self.main.lock().await;
+        if let Some(m) = slot.as_ref()
+            && m.running.exited().is_none()
+            && m.unit == unit
+        {
+            return Ok(m.running.pid());
+        }
+        self.end_locked(&mut slot)
+            .await
+            .map_err(|e| StartError::Unit(e.to_string()))?;
+        self.spawn_locked(&mut slot, unit).await
+    }
+
+    /// End the main instance, then start `unit`: a new process even for the same unit.
+    pub async fn restart_main(self: &Arc<Self>, unit: ResidentUnit) -> Result<u32, StartError> {
+        let mut slot = self.main.lock().await;
+        self.end_locked(&mut slot)
+            .await
+            .map_err(|e| StartError::Unit(e.to_string()))?;
+        self.spawn_locked(&mut slot, unit).await
+    }
+
+    pub async fn stop_main(&self) -> Result<(), StopError> {
+        let mut slot = self.main.lock().await;
+        self.end_locked(&mut slot).await
+    }
+
+    async fn spawn_locked(
+        self: &Arc<Self>,
+        slot: &mut Option<MainInstance>,
+        unit: ResidentUnit,
+    ) -> Result<u32, StartError> {
+        let backend = self
+            .backends
+            .get(&unit.runtime)
+            .ok_or_else(|| StartError::Unit(format!("unknown runtime {:?}", unit.runtime)))?
+            .clone();
+        let (env, hash) = self.env_of(&unit.runtime, unit.profile.as_deref())?;
+        if hash != unit.env_hash {
+            let msg =
+                "the unit's env hash does not match the config; build the unit again".to_string();
+            self.start_failed(&msg);
+            return Err(StartError::Unit(msg));
+        }
+        if self.shared.state() == DaemonState::Crashed {
+            self.shared.apply(Input::ManualStart);
+        }
+        let port = self.main_cfg.port;
+        if let Err(holder) = super::health::port_free(port).await {
+            let err = StartError::PortHeld {
+                port,
+                holder: holder.map_or_else(|| "an unknown process".into(), |p| format!("pid {p}")),
+            };
+            self.start_failed(&err.to_string());
+            return Err(err);
+        }
+        let spec = LaunchSpec {
+            argv: router_args(
+                self.main_cfg.router_ini.as_deref(),
+                port,
+                &self.main_cfg.key_file.to_string_lossy(),
+            )
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+            env,
+            port,
+            log_tag: "runtime".into(),
+            on_line: self.line_sink(),
+        };
+        let running = match backend.start(&spec).await {
+            Ok(r) => r,
+            Err(e) => {
+                self.start_failed(&e.to_string());
+                return Err(e);
+            }
+        };
+        let pid = running.pid();
+        let stopping = Arc::new(AtomicBool::new(false));
+        self.ready.send_replace(UpstreamState::Starting);
+        *self.last_unit.lock().unwrap_or_else(|p| p.into_inner()) = Some(unit.clone());
+        self.watch(&backend, &running, &stopping);
+        self.shared.log(format!(
+            "runtime: started (guard pid {pid}) on 127.0.0.1:{port} as {}",
+            unit.runtime
+        ));
+        *slot = Some(MainInstance {
+            unit,
+            running,
+            stopping,
+        });
+        Ok(pid)
+    }
+
+    /// Ends the tree in `slot` (if any) through its backend and clears the slot.
+    async fn end_locked(&self, slot: &mut Option<MainInstance>) -> Result<(), StopError> {
+        let Some(m) = slot.take() else {
+            return Ok(());
+        };
+        m.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        let result = match self.backends.get(&m.unit.runtime) {
+            Some(b) => b.stop(&m.running).await,
+            None => Ok(()),
+        };
+        *self
+            .shared
+            .runtime_health
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some("stopped".into());
+        // A stopped runtime serves nothing: not READY (Appendix E: runtime unhealthy → DEGRADED).
+        if self.shared.state() == DaemonState::Ready {
+            self.shared.apply(Input::Degrade);
+        }
+        result
+    }
+}

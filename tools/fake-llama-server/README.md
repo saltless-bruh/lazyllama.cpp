@@ -19,7 +19,10 @@ From other crates' tests: run `cargo build -p fake-llama-server` first, then use
 
 Sidecar files (T4.0): a runtime that starts with a hermetic environment loses `FAKE_*`. When a variable is
 unset, the binary uses `<its own path>.<suffix>` if that file exists: `.scenario.toml`, `.help.txt`,
-`.version.txt`, and `.record.jsonl` (create it empty; it is appended to). A variable always wins.
+`.version.txt`, `.record.jsonl` (create it empty; it is appended to) and `.start_delay_ms` (the value of
+`FAKE_START_DELAY_MS`). If the file beside the binary is missing, the same name without the binary's prefix
+(`scenario.toml`, `help.txt`, ...) in the working directory is used: the daemon's runtime inherits its
+directory. A variable always wins.
 `argv` and `env` records carry the fake's `pid`, so a record file shared by several processes can be
 told apart. `POST /v1/embeddings` and `POST /v1/rerank` answer a small fixed JSON body by default, or the
 body of a `status` route in the scenario; every request is recorded.

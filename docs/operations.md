@@ -26,6 +26,12 @@ reason (including `kill -9`), the guard kills the router **and its per-model wor
 2 s, so no process keeps holding VRAM. `lazyllama service stop --yes` and Ctrl+K stop it on
 purpose; the emergency stop reports VRAM before and after.
 
+The runtime starts with a hermetic environment (REQ-RT-021): only `PATH`, `HOME`, `LANG`, `LC_*` and
+`TZ` from the daemon, then the runtime's `env` table, then the profile's `process_env` (later wins).
+Anything else set in the daemon's environment (for example `CUDA_VISIBLE_DEVICES` in a systemd unit)
+does **not** reach the runtime: list it in `[runtimes.<id>.env]`. `LLAMA_ARG_*`, `GGML_*` and
+`MOE_*` in the daemon environment are dropped and logged once as a warning.
+
 A managed start fails with `RUNTIME_START_FAILED … held by pid N` when the runtime port is
 busy — usually because the external unit still runs. Stop it first.
 

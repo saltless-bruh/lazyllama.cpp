@@ -1,0 +1,168 @@
+//! `Runtime`: who owns the runtime (REQ-SVC-001). Managed: the daemon, through `Instances`.
+//! External: systemd, through `service/`; the daemon then spawns nothing.
+use super::backend::Backend;
+use super::instances::{Instances, MainCfg};
+use super::llama_cpp::LlamaCpp;
+use super::process::Spawner;
+use super::{EmergencyReport, Mode, env};
+use crate::config::ConfigV2;
+use crate::daemon::server::Shared;
+use crate::proxy::UpstreamState;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::watch;
+
+pub struct ManagedCfg {
+    pub config: ConfigV2,
+    /// The runtime the daemon starts: `daemon.default_runtime`, else the only one.
+    pub runtime_id: String,
+    pub router_ini: Option<String>,
+    pub port: u16,
+    pub api_key: String,
+    /// 0600 file holding `api_key`, passed to the runtime.
+    pub key_file: PathBuf,
+    pub term_grace_ms: u64,
+}
+
+pub struct Runtime {
+    pub mode: Mode,
+    /// External mode: where the unit lives (user or system manager).
+    pub scope: crate::service::systemd::Scope,
+    managed: Option<(Arc<Instances>, String)>,
+    shared: Arc<Shared>,
+}
+
+impl Runtime {
+    pub fn external(
+        unit: String,
+        scope: crate::service::systemd::Scope,
+        shared: Arc<Shared>,
+    ) -> Arc<Runtime> {
+        Arc::new(Runtime {
+            mode: Mode::External { unit },
+            scope,
+            managed: None,
+            shared,
+        })
+    }
+
+    pub fn managed(cfg: ManagedCfg, shared: Arc<Shared>) -> std::io::Result<Arc<Runtime>> {
+        let binary = cfg
+            .config
+            .runtimes
+            .get(&cfg.runtime_id)
+            .map(|r| r.server.clone())
+            .ok_or_else(|| std::io::Error::other("the default runtime is not configured"))?;
+        let spawner = Spawner::start()?;
+        let mut backends: BTreeMap<String, Arc<dyn Backend>> = BTreeMap::new();
+        for (id, def) in &cfg.config.runtimes {
+            backends.insert(
+                id.clone(),
+                Arc::new(LlamaCpp::new(
+                    id,
+                    def.server.clone(),
+                    // /proc/self/exe still runs this program after `cargo install` replaced the file.
+                    PathBuf::from("/proc/self/exe"),
+                    spawner.clone(),
+                    cfg.term_grace_ms,
+                )),
+            );
+        }
+        let instances = Instances::new(
+            cfg.config,
+            backends,
+            env::daemon_env(),
+            MainCfg {
+                port: cfg.port,
+                router_ini: cfg.router_ini,
+                key_file: cfg.key_file,
+                api_key: cfg.api_key,
+            },
+            shared.clone(),
+        );
+        Ok(Arc::new(Runtime {
+            mode: Mode::Managed { binary },
+            scope: crate::service::systemd::Scope::User,
+            managed: Some((instances, cfg.runtime_id)),
+            shared,
+        }))
+    }
+
+    /// Managed mode: `true` while the runtime answers `/health`. The proxy waits on it, so a
+    /// request that arrives while the runtime starts waits instead of failing.
+    pub fn ready_rx(&self) -> Option<watch::Receiver<UpstreamState>> {
+        self.managed.as_ref().map(|(i, _)| i.ready_rx())
+    }
+
+    pub fn mode_name(&self) -> &'static str {
+        match self.mode {
+            Mode::Managed { .. } => "managed",
+            Mode::External { .. } => "external",
+        }
+    }
+
+    /// Managed: start the guard and the runtime, then watch health. External: `systemctl start`.
+    pub async fn start(self: &Arc<Self>) -> Result<(), String> {
+        let Some((i, runtime)) = &self.managed else {
+            return self.systemctl("start").await;
+        };
+        let unit = match i.last_unit() {
+            Some(u) => u,
+            None => i.unit_for(runtime, None).map_err(|e| e.to_string())?,
+        };
+        i.start_main(unit)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Managed: SIGTERM the guard (it ends the group, SIGKILL after grace) and wait for it.
+    /// External: `systemctl stop`.
+    pub async fn stop(&self) -> Result<(), String> {
+        let Some((i, _)) = &self.managed else {
+            return self.systemctl("stop").await;
+        };
+        i.stop_main().await.map_err(|e| e.to_string())
+    }
+
+    pub async fn restart(self: &Arc<Self>) -> Result<(), String> {
+        if self.managed.is_none() {
+            return self.systemctl("restart").await;
+        }
+        self.stop().await?;
+        self.start().await
+    }
+
+    /// REQ-PROC-008: stop through the lifecycle owner and report VRAM before and after.
+    pub async fn emergency_stop(&self) -> EmergencyReport {
+        let before = crate::telemetry::nvidia_smi::vram_used_mb().await;
+        let result = self.stop().await;
+        let after = crate::telemetry::nvidia_smi::vram_used_mb().await;
+        self.shared.log(format!(
+            "runtime: EMERGENCY STOP ({}): VRAM {} -> {} MiB",
+            self.mode_name(),
+            before.map_or("n/a".into(), |v| v.to_string()),
+            after.map_or("n/a".into(), |v| v.to_string())
+        ));
+        EmergencyReport {
+            mode: self.mode_name(),
+            stopped: result.is_ok(),
+            error: result.err(),
+            vram_before_mb: before,
+            vram_after_mb: after,
+        }
+    }
+
+    async fn systemctl(&self, verb: &str) -> Result<(), String> {
+        let Mode::External { unit } = &self.mode else {
+            return Ok(());
+        };
+        let r = crate::service::systemd::run_scoped(self.scope, "sudo", verb, unit).await;
+        self.shared.log(format!(
+            "runtime: systemctl {verb} {unit}: {}",
+            r.as_ref().map_or_else(|e| e.clone(), |_| "ok".into())
+        ));
+        r
+    }
+}

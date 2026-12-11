@@ -94,10 +94,7 @@ async fn main() {
     }
 
     // A real router takes a while to bind; tests that race its start set this.
-    if let Some(ms) = std::env::var("FAKE_START_DELAY_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-    {
+    if let Some(ms) = start_delay_ms() {
         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
     }
     let host = arg_value(&args, "--host").unwrap_or_else(|| "127.0.0.1".into());
@@ -146,16 +143,37 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
 /// A runtime that starts with a hermetic environment (REQ-RT-021) loses `FAKE_*`; a test that
 /// cannot put them in the runtime's `env` table drops the files next to the copied binary.
 /// Without the variable and without the file, nothing changes.
+/// A variable, else the sidecar file (see `sidecar`).
 fn env_or_sidecar(var: &str, suffix: &str) -> Option<std::ffi::OsString> {
-    if let Some(v) = std::env::var_os(var) {
-        return Some(v);
-    }
+    std::env::var_os(var).or_else(|| sidecar(suffix))
+}
+
+/// `<exe>.<suffix>` next to the binary, else `<suffix>` in the working directory. A runtime
+/// with a hermetic environment loses `FAKE_*`; a test then leaves the file beside the binary or
+/// in the directory it starts the daemon from.
+fn sidecar(suffix: &str) -> Option<std::ffi::OsString> {
     let exe = std::env::current_exe().ok()?;
     let mut name = exe.file_name()?.to_os_string();
     name.push(".");
     name.push(suffix);
     let side = exe.with_file_name(name);
-    side.exists().then(|| side.into_os_string())
+    if side.exists() {
+        return Some(side.into_os_string());
+    }
+    let cwd = std::env::current_dir().ok()?.join(suffix);
+    cwd.exists().then(|| cwd.into_os_string())
+}
+
+/// `FAKE_START_DELAY_MS`, or the milliseconds in the `start_delay_ms` sidecar file.
+fn start_delay_ms() -> Option<u64> {
+    match std::env::var("FAKE_START_DELAY_MS") {
+        Ok(v) => v.parse().ok(),
+        Err(_) => std::fs::read_to_string(sidecar("start_delay_ms")?)
+            .ok()?
+            .trim()
+            .parse()
+            .ok(),
+    }
 }
 
 fn print_fixture(var: &str, suffix: &str, default: &str) {

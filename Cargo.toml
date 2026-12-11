@@ -18,6 +18,7 @@ jiff = "1.1"
 toml = "1.1.2"
 thiserror = "2"   # typed internal errors (REQ-ERR-004, REQ-ARCH-008); MIT/Apache-2.0, already transitive
 serde_path_to_error = "0.1"   # dotted key path in config diagnostics (REQ-CFG-003/AC2); MIT/Apache-2.0
+sha2 = "0.10"   # T4.4 (REQ-RT-021, REQ-PROF-009): SHA-256 of the effective env and the resolved profile; MIT/Apache-2.0, already in the tree through pest
 
 # --- added for the headless control API (control_api.rs) ---
 axum = "0.8"            # default features include json + tokio + query (all needed)
