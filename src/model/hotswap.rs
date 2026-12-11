@@ -24,9 +24,32 @@ pub fn direct_router_bearer(
         .map(str::to_string)
 }
 
+/// `warm_load`, recording the model in `loaded` as the daemon's own (REQ-RT-022/AC3): from the
+/// start of the load, so a reconcile that runs meanwhile does not unload it. After a failure
+/// the model is forgotten only if it was not ours before: a failed swap to the resident model
+/// must not make it look foreign.
+pub async fn warm_load_registered(
+    host: &str,
+    port: u16,
+    bearer: Option<String>,
+    model: &str,
+    loaded: Option<&crate::runtime::router::LoadedModels>,
+) -> Result<(), String> {
+    let was_ours = loaded.is_some_and(|l| l.begin(model));
+    let result = warm_load(host, port, bearer, model).await;
+    if let Some(l) = loaded {
+        match &result {
+            Ok(()) => l.only(model),
+            Err(_) => l.failed(model, was_ours),
+        }
+    }
+    result
+}
+
 /// Warm-load `model` by name through the raw router (`max_tokens = 1`). A router started with
-/// `--no-models-autoload` refuses that request for a model that is not loaded; any non-2xx
-/// answer then sends the load to the router's load endpoint (REQ-RT-022/AC1).
+/// `--no-models-autoload` refuses that request for a model that is not loaded: an answer for
+/// which `refuses_autoload` holds then sends the load to the router's load endpoint
+/// (REQ-RT-022/AC1). Any other non-2xx answer is an error.
 pub async fn warm_load(
     host: &str,
     port: u16,
@@ -39,21 +62,18 @@ pub async fn warm_load(
         "max_tokens": 1,
     });
     let url = format!("http://{host}:{port}/v1/chat/completions");
-    let mut req = reqwest::Client::new()
-        .post(url)
-        .timeout(WARM_LOAD_TIMEOUT)
-        .json(&payload);
+    let http = reqwest::Client::new();
+    let mut req = http.post(url).timeout(WARM_LOAD_TIMEOUT).json(&payload);
     let bearer_ref = bearer.clone();
     if let Some(b) = bearer {
         req = req.bearer_auth(b);
     }
     match req.send().await {
         Ok(res) if res.status().is_success() => Ok(()),
-        Ok(res) => {
+        Ok(res) if crate::runtime::router::refuses_autoload(res.status()) => {
             let status = res.status();
             let base = format!("http://{host}:{port}");
             let budget = Duration::from_millis(crate::config::MODEL_LOAD_MS);
-            let http = reqwest::Client::new();
             crate::runtime::router::load_via_router(
                 &http,
                 &base,
@@ -64,6 +84,7 @@ pub async fn warm_load(
             .await
             .map_err(|e| format!("router returned {status} and {e}"))
         }
+        Ok(res) => Err(format!("router returned {}", res.status())),
         Err(e) if e.is_timeout() => Err("router did not answer in time".to_string()),
         Err(_) => Err("router did not respond".to_string()),
     }

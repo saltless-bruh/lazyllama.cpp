@@ -26,6 +26,19 @@ impl LoadedModels {
         self.set().insert(id.to_string());
     }
 
+    /// A load of `id` begins: it is ours from now on. Returns whether it already was.
+    pub fn begin(&self, id: &str) -> bool {
+        !self.set().insert(id.to_string())
+    }
+
+    /// The load that `begin` started failed: forget `id`, unless it was ours before (then it may
+    /// still be resident and serving, and must not look foreign).
+    pub fn failed(&self, id: &str, was_ours: bool) {
+        if !was_ours {
+            self.remove(id);
+        }
+    }
+
     /// `id` is loaded and the router holds one model (`--models-max 1`): nothing else is ours.
     pub fn only(&self, id: &str) {
         let mut s = self.set();
@@ -41,9 +54,20 @@ impl LoadedModels {
         self.set().clear();
     }
 
+    pub fn snapshot(&self) -> BTreeSet<String> {
+        self.set().clone()
+    }
+
     pub fn contains(&self, id: &str) -> bool {
         self.set().contains(id)
     }
+}
+
+/// Does this answer to the warm request mean that the router refuses to load the model itself
+/// (a router started with `--no-models-autoload`)? No capture pins the status, so a 4xx or a 503
+/// counts; another 5xx is a load that failed (an OOM, a crash) and is not tried again.
+pub fn refuses_autoload(status: reqwest::StatusCode) -> bool {
+    status.is_client_error() || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
 }
 
 /// Load `id` through the router: `POST /models/load {"model": id}`, then wait until the router

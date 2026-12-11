@@ -51,9 +51,8 @@ impl ControlApi {
         match req.body(body).send().await {
             Ok(r) if r.status().is_success() => Ok(()),
             // The refusal of a router started with `--no-models-autoload` has no pinned status:
-            // a 4xx or a 503 sends the load to the router's load endpoint. Another 5xx is a load
-            // that failed (an OOM, a crash) and stays an error.
-            Ok(r) if r.status().is_client_error() || r.status().as_u16() == 503 => {
+            // see `refuses_autoload`: that answer sends the load to the router's load endpoint.
+            Ok(r) if crate::runtime::router::refuses_autoload(r.status()) => {
                 crate::runtime::router::load_via_router(
                     &self.http,
                     &self.router_base,
@@ -144,12 +143,10 @@ impl ControlApi {
         };
         // The model is the daemon's own from the moment the load starts, so a reconcile that
         // runs meanwhile does not unload it (REQ-RT-022/AC3).
-        if let Some(l) = &self.loaded {
-            l.add(&req.profile);
-        }
+        let was_ours = self.loaded.as_ref().is_some_and(|l| l.begin(&req.profile));
         if let Err(e) = self.warm_load(&req.profile).await {
             if let Some(l) = &self.loaded {
-                l.remove(&req.profile);
+                l.failed(&req.profile, was_ours);
             }
             finished.outcome = Some(if e.to_string().contains("out of memory") {
                 LoadOutcome::Oom

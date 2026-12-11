@@ -201,28 +201,25 @@ async fn hot_swap(State(ctx): State<Arc<AdminCtx>>, Json(h): Json<HotSwap>) -> R
     let (host, port, tx) = (u.host.clone(), u.port, ctx.events_tx.clone());
     // The model is the daemon's own from the start of the load (REQ-RT-022/AC3).
     let loaded = ctx.runtime.as_ref().and_then(|r| r.loaded_models());
-    if let Some(l) = &loaded {
-        l.add(&h.model);
-    }
     tokio::spawn(async move {
-        let ev = match crate::model::hotswap::warm_load(&host, port, bearer, &h.model).await {
+        let result = crate::model::hotswap::warm_load_registered(
+            &host,
+            port,
+            bearer,
+            &h.model,
+            loaded.as_ref(),
+        )
+        .await;
+        let ev = match result {
             Ok(()) => {
-                if let Some(l) = &loaded {
-                    l.only(&h.model);
-                }
                 // ignored: the hub owns the receiver for the daemon's lifetime
                 let _ = tx.send(Event::ActiveModelSet(h.model.clone())).await;
                 Event::LogLine(format!(">>> HOT-SWAP: [{}] resident & warm.", h.model))
             }
-            Err(message) => {
-                if let Some(l) = &loaded {
-                    l.remove(&h.model);
-                }
-                Event::Error {
-                    source: "hot-swap".into(),
-                    message,
-                }
-            }
+            Err(message) => Event::Error {
+                source: "hot-swap".into(),
+                message,
+            },
         };
         // ignored: the hub owns the receiver for the daemon's lifetime
         let _ = tx.send(ev).await;

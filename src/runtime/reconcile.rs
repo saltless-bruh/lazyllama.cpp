@@ -36,12 +36,13 @@ impl Instances {
 
     /// The ids of the READY models in the router that the daemon did not load.
     pub async fn foreign_models(&self) -> Result<Vec<String>, LoadError> {
-        Ok(self
-            .router_ready()
-            .await?
-            .into_iter()
-            .filter(|id| !self.loaded_by_us.contains(id))
-            .collect())
+        // The set changes while the router answers: `add` runs before a load starts, `only` and
+        // `remove` after it ends. A model is foreign only if it is in neither the snapshot from
+        // before the read nor the one from after it.
+        let before = self.loaded_by_us.snapshot();
+        let ready = self.router_ready().await?;
+        let after = self.loaded_by_us.snapshot();
+        Ok(foreign_from(ready, &before, &after))
     }
 
     /// One pass on a health tick: reconcile while the daemon is READY (during a load, `ensure`
@@ -92,9 +93,51 @@ impl Instances {
         }
         self.shared.apply(Input::Degrade);
         for id in &foreign {
+            if self.loaded_by_us.contains(id) {
+                continue; // registered since the read: the daemon is loading or serving it
+            }
             self.post("/models/unload", serde_json::json!({ "model": id }))
                 .await?;
         }
         Ok(foreign)
+    }
+}
+
+/// The READY ids that are in neither snapshot of the daemon's own models.
+fn foreign_from(
+    ready: Vec<String>,
+    before: &std::collections::BTreeSet<String>,
+    after: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
+    ready
+        .into_iter()
+        .filter(|id| !before.contains(id) && !after.contains(id))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::foreign_from;
+    use std::collections::BTreeSet;
+
+    fn set(ids: &[&str]) -> BTreeSet<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+    fn ids(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Verifies: REQ-RT-022/AC3
+    #[test]
+    fn a_model_the_daemon_registered_around_the_router_read_is_never_foreign() {
+        // A was ours before the read and `only(B)` removed it during the read (a swap A -> B).
+        assert!(foreign_from(ids(&["A"]), &set(&["A"]), &set(&["B"])).is_empty());
+        // B was registered after the read began and loaded before it ended.
+        assert!(foreign_from(ids(&["B"]), &set(&["A"]), &set(&["A", "B"])).is_empty());
+        // A model in neither set is foreign.
+        assert_eq!(
+            foreign_from(ids(&["A", "C"]), &set(&["A"]), &set(&["A"])),
+            ["C"]
+        );
     }
 }
