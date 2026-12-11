@@ -3,3 +3,5 @@ pub mod discovery;
 pub mod hotswap;
 pub mod interrogate;
 pub mod oracle;
+mod param_table;
+pub mod params;

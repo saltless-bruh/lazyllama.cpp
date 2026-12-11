@@ -6,6 +6,7 @@ use super::schema::SCHEMA_VERSION_V2;
 use super::schema_v2::ConfigV2;
 use super::schema_v2_defs::RUNTIME_TYPE_LLAMA_CPP;
 use super::validation::ConfigError;
+use crate::model::params;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -271,6 +272,16 @@ fn validate_runtimes_and_profiles(cfg: &ConfigV2, file: &Path) -> Result<(), Con
             "the id of a runtime in [runtimes]",
             format!("{:?}", p.runtime),
         )?;
+        for (name, value) in &p.params {
+            if let Err(expected) = params::check(name, value) {
+                return Err(ConfigError::at(
+                    file,
+                    &format!("profiles.{id}.{name}"),
+                    &expected,
+                    value.to_string(),
+                ));
+            }
+        }
     }
     Ok(())
 }

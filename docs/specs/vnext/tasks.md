@@ -549,7 +549,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Depends:** T4.1
   - **Done when:** tests show SIGHUP with an invalid config keeps the old config and reports an error, and a valid config applies with pending-restart items listed; `lazyllama config reload` takes the same path as SIGHUP.
 
-- [ ] **T4.3 — Parameter registry**
+- [x] **T4.3 — Parameter registry**
   - **Reqs:** REQ-PROF-002, REQ-PROF-006
   - **Files:** `src/model/params.rs` (data table), `tests/param_registry.rs`
   - **Do:** encode Appendix D as data, including the default state of each optimization (e.g., async CPU on by default where the capability variant says so); add `derive_baseline()`.

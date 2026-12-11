@@ -1,5 +1,6 @@
 //! The runtime (`llama-server`) and who owns it (REQ-SVC-001): the daemon (managed) or systemd
 //! (external). P3 runs exactly one runtime, id `"default"`.
+pub mod capability;
 pub mod guard;
 pub mod health;
 pub mod logs;

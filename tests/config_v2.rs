@@ -366,7 +366,7 @@ fn default_binds() {
 fn profile_schema_fields() {
     let c = parse(&with(
         "[profiles.Full]\nruntime = \"rt\"\nmodel = \"~/m/full.gguf\"\nctx_size = 4096\nn_cpu_moe = 3\n\
-         flash_attn = true\nextra_args = [\"--x\", \"1\"]\nprocess_env = { A = \"b\" }\n\
+         flash_attention = \"on\"\nextra_args = [\"--x\", \"1\"]\nprocess_env = { A = \"b\" }\n\
          serve = false\ndescription = \"d\"\ntags = [\"t1\", \"t2\"]\nest_vram_gb = 9.5\nest_ram_gb = 3.0\n\n\
          [runtimes.full]\ntype = \"llama.cpp\"\nserver = \"/r/ls\"\nbench = \"/r/bench\"\n\
          moe_trace = \"/r/trace\"\nroot = \"/r\"\nbranch = \"perf\"\nrepository = \"https://x/y\"\n\
@@ -376,7 +376,7 @@ fn profile_schema_fields() {
     let p = &c.profiles["Full"];
     assert_eq!(p.model, PathBuf::from("/h/m/full.gguf"));
     assert_eq!(p.params["ctx_size"].as_integer(), Some(4096));
-    assert_eq!(p.params["flash_attn"].as_bool(), Some(true));
+    assert_eq!(p.params["flash_attention"].as_str(), Some("on"));
     assert_eq!(p.params.len(), 3);
     assert_eq!(p.extra_args, ["--x", "1"]);
     assert_eq!(p.process_env["A"], "b");
@@ -449,4 +449,32 @@ fn helper_clash_with_a_file_profile_names_both_real_locations() {
     assert!(e.found.contains("profiles/Embed.toml"), "{e}");
     assert!(e.found.contains("[helpers.embed]"), "{e}");
     assert!(!e.found.contains("config.toml [profiles.Embed]"), "{e}");
+}
+
+/// Verifies: REQ-PROF-001/AC1
+#[test]
+fn unknown_profile_param_is_invalid() {
+    let e = parse(&format!("{BASE}ctx_sise = 4096\n")).unwrap_err();
+    assert_eq!(e.key, "profiles.A_STD.ctx_sise", "{e}");
+    assert!(e.expected.contains("registry"), "{e}");
+    // A key from the registry is accepted.
+    assert!(parse(&format!("{BASE}ctx_size = 4096\nn_cpu_moe = 3\n")).is_ok());
+}
+
+/// Verifies: REQ-PROF-001/AC1
+#[test]
+fn wrong_param_type_is_invalid() {
+    for (line, key) in [
+        ("ctx_size = \"big\"", "ctx_size"),
+        ("ctx_size = -5", "ctx_size"),
+        ("mlock = 1", "mlock"),
+        ("rope_freq_base = \"x\"", "rope_freq_base"),
+        ("cache_type_k = 8", "cache_type_k"),
+        ("draft_model = 3", "draft_model"),
+        ("override_tensor = \"a=b\"", "override_tensor"),
+    ] {
+        let e = parse(&format!("{BASE}{line}\n")).unwrap_err();
+        assert_eq!(e.key, format!("profiles.A_STD.{key}"), "{line}: {e}");
+    }
+    assert!(parse(&format!("{BASE}rope_freq_base = 10000\nmlock = true\n")).is_ok());
 }

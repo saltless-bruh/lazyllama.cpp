@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format follows
   and `/v1/models` `owned_by` use the new name. See `docs/upgrade.md`.
 
 ### Added
+- Parameter registry (T4.3, REQ-PROF-002): one table for every typed profile param (Appendix D) and
+  `derive_baseline`. v2 profiles now reject unknown param names and wrong value types with
+  `CONFIG_INVALID` naming `profiles.<id>.<key>`.
 - Old-name fallback until v1.0 (REQ-MIG-008): the old config location and `SALTNITOR_*` secret
   variables are still read, with a deprecation warning; the old console history is read only.
 
