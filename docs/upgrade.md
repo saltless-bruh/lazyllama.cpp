@@ -33,5 +33,5 @@ new path. Model and profile names do not change.
 4. Optional: `mv ~/.config/saltnitor ~/.config/lazyllama` to stop the warning. If your config
    names `SALTNITOR_*` variables, rename them in the config and in your environment.
 5. Rename the GitHub repository to `lazyllama.cpp`; GitHub redirects the old URL. Update your
-   clone with `git remote set-url origin git@github.com:saltless-bruh/lazyllama.cpp.git`.
+   clone with `git remote set-url origin https://github.com/saltless-bruh/lazyllama.cpp.git` (or the `git@github.com:` form if you push over SSH).
 6. Clients (OpenCode etc.) need no change: the port, routes and model names are the same.
