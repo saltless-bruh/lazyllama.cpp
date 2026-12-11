@@ -3,7 +3,7 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 **Project:** Saltnitor — hardware-aware control plane and tuning lab for local `llama.cpp` inference (`saltnitor`, Rust 2024)
-**Spec:** `saltnitor-vnext` r2.5 · baseline `master` @ `c89f278` · work branch `vnext`
+**Spec:** `saltnitor-vnext` r2.7 · baseline `master` @ `c89f278` · work branch `vnext`
 
 This file is loaded on every turn. It is short on purpose: at most 220 lines (REQ-DOC-005). Read it, then read the spec.
 
@@ -60,7 +60,7 @@ One task at a time keeps the model on one goal. A whole phase in one context pro
 
 ```bash
 cargo build --locked                         # release: cargo build --release --locked
-cargo run -- --port 8080 --service-name llama-router   # CLI flags override config.toml
+cargo run -- daemon            # then: cargo run -- tui | status | --help (docs/cli.md)
 cargo test --all --locked                    # single test: cargo test <name_substring> -- --nocapture
 cargo fmt --all --check
 cargo clippy --all-targets --all-features --locked -- -D warnings
@@ -75,24 +75,23 @@ These arrive with their tasks: `scripts/check-invariants.sh` (T1.5), `scripts/ga
 
 ---
 
-## 4. How the code works today (`c89f278`)
+## 4. How the code works today (Phase 3 layout)
 
-It is one process. Everything flows through a single `tokio::mpsc::Sender<Event>`, which is the only way state reaches the UI.
+Two kinds of process: the **daemon** owns everything; the **TUI** and **CLI** are clients of its API (`docs/cli.md`, `docs/operations.md`). Full module map: `CONTRIBUTING.md`.
 
 ```
- key poller ──┐                                              ┌─▶ ui::draw(&App)  (src/ui.rs)
- hw poller (sysinfo + nvidia-smi, 500ms) ─┤                  │
- journalctl -u <svc> -f ──────────────────┼─▶ mpsc<Event> ─▶ main loop mutates App (src/app.rs)
- /v1/models poller (5s) · ss port audit ──┤                  │   └─ key handlers spawn: sudo -n systemctl,
- control_api (axum :8765, 127.0.0.1) ─────┘                  │      killall -9, router.ini rewrite, interrogator
-        │ /v1/ensure → oracle → 1-token warm load → router    │
-        └ /v1/chat/completions → ensure(model) → forward ─────┴─▶ llama-server router :8080 (--models-max 1)
+ producers (telemetry/ · model/discovery · port audit · journal [external]) ─┐
+ proxy/ensure (LoadStarted/Finished, ActiveModelSet) ────────────────────────┼─▶ mpsc<Event> ─▶ daemon::server::hub
+ runtime/ (guard ─▶ llama-server, managed) ─▶ logs · health ─────────────────┘        │ Shared (state machine, status)
+ axum: /healthz /v1/* /admin/* on 127.0.0.1:8765 + UDS (peer UID) ◀── admin token ──┘ └▶ broadcast<WireEvent> ─▶ /admin/events
+ saltnitor tui ─▶ client/ ─▶ tui/bridge (WireEvent → Event) ─▶ App ─▶ draw   keys ─▶ Action ─▶ tui/dispatch ─▶ POST /admin/*
 ```
 
-- Repository layout: `src/` (5 files today; P2+ adds `cli, client, config, daemon, runtime, model, scheduler, storage, telemetry, proxy, process, benchmark, service, tui`), `tools/fake-llama-server/` (T0.4), `tests/acceptance/` + `tests/fixtures/` (protected), `scripts/`, and `docs/specs/vnext/` (after T0.1).
-- `src/main.rs` (~990 lines) holds config loading, preflight, every background task, and all key handling. `main()` alone is about 850 lines (BD-12). P2 splits it into modules.
-- `src/control_api.rs` is the oracle and proxy. Its model ids are `router.ini` **section names**, matched to `[profiles.<id>]` in `~/.config/saltnitor/config.toml`. The oracle is a filename heuristic (`parse_params_b`/`parse_bpw`) unless `est_vram_gb` is set. `ensure_lock` serializes loads.
-- Config: `~/.config/saltnitor/config.toml` (under `sudo`, `/home/$SUDO_USER/...` is used). CLI flags override it. Parse errors silently fall back to defaults (BD-01).
+- `src/main.rs` → `cli::run`: `daemon` (`daemon::run`), `tui` (default, `tui::run::run_client`), `status`/`model`/`profile`/`service`/`process` (`cli/`), hidden `runtime-guard` (`runtime/guard.rs`). Layout: `cli/ client/ daemon/{state,server,tasks,admin,actions,events,lock,shutdown,paths,token} runtime/ config/ proxy/ model/ telemetry/ service/ process/ tui/{state,modes/<screen>/{keys,panel},bridge,offline,screens,dispatch}`; `tools/fake-llama-server/`, `tests/acceptance/` + `tests/fixtures/` (protected).
+- Only `src/tui/dispatch.rs` may cause side effects from the TUI (`tui-boundary`); its actions run in `daemon/actions.rs`. Files over 400 lines before `#[cfg(test)]`, banned names such as `utils`/`helpers`, and functions over 100 lines fail CI. Old top-level files (`app`, `auth`, `control_api`, `gpu`, `hotswap`, `interrogate`, `proc_keys`, `proxy_stream`, `systemctl`, `config_v1`, `ui`) are `pub use` shims; write new code at the new path. All file persistence lives in `src/storage/`.
+- Runtime files: `$XDG_RUNTIME_DIR/saltnitor/{saltnitor.sock,admin.token,daemon.lock}`. Managed mode when `llama_server` is set; the guard kills the router and its workers when the daemon dies.
+- `src/proxy/` is the oracle and proxy. Its model ids are `router.ini` **section names**, matched to `[profiles.<id>]` in `~/.config/saltnitor/config.toml`. The oracle is a filename heuristic (`parse_params_b`/`parse_bpw`) unless `est_vram_gb` is set. `ensure_lock` serializes loads.
+- Config: `~/.config/saltnitor/config.toml` (under `sudo`, `/home/$SUDO_USER/...` is used). CLI flags override it. Invalid config exits 2 with a `file:line:col` diagnostic (BD-01 fixed in P1).
 
 ---
 

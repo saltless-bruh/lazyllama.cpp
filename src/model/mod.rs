@@ -1,0 +1,5 @@
+//! Model catalog, oracle, interrogation and hot-swap clients (extracted in T2.3).
+pub mod discovery;
+pub mod hotswap;
+pub mod interrogate;
+pub mod oracle;

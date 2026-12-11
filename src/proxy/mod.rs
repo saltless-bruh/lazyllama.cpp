@@ -1,0 +1,167 @@
+//! HTTP proxy and control API handlers (extracted in T2.3).
+//!
+//! Saltnitor's headless control API sits in FRONT of llama.cpp's native router
+//! (`llama-server --models-preset presets.ini --models-max 1`). The router already does the
+//! hot-swap; this layer adds the VRAM/RAM oracle, a deterministic "ensure resident", a
+//! load-progress SSE stream and the guarded OpenAI-compatible chat proxy.
+//!
+//! Layout: `routes` (route table, `serve`), `ensure` (ensure/status core), `openai` (chat,
+//! models), `health`, `envelope` (error-envelope extractors), `auth`, `streaming`.
+
+use std::collections::HashMap;
+
+use serde::Deserialize;
+use tokio::sync::{Mutex, mpsc};
+
+use crate::events::Event;
+
+pub mod auth;
+mod ensure;
+mod envelope;
+mod health;
+mod openai;
+mod routes;
+pub mod streaming;
+#[cfg(test)]
+mod tests;
+
+pub use ensure::{EnsureOutcome, EnsureRequest, EnsureResponse, ProgressSink, Stage, StatusOut};
+pub use routes::{HANDLER_PATHS, app, app_with_admin, router, router_with_admin, serve};
+use streaming::ProxyLimits;
+
+// ───────────────────────── profile metadata (oracle only) ─────────────────────────
+// The router flags live in presets.ini. Here we only need what the ORACLE needs:
+// the model file name (to match the router's loaded list) and footprint hints.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ProfileMeta {
+    pub model: String, // gguf filename — must match presets.ini
+    #[serde(default)]
+    pub offload: bool, // true if the preset uses -ot exps=CPU
+    #[serde(default)]
+    pub est_vram_gb: Option<f64>,
+    #[serde(default)]
+    pub est_ram_gb: Option<f64>,
+}
+
+pub struct ControlApi {
+    profiles: HashMap<String, ProfileMeta>,
+    router_base: String,             // e.g. http://127.0.0.1:8080
+    infer_bearer: Option<String>,    // bearer the router expects, if any
+    control_token: Option<String>,   // bearer required on THIS API (None = open on localhost)
+    allow_query_token: bool,         // `?token=` compat on GET /v1/ensure/stream (REQ-SEC-005/AC3)
+    pub(crate) reserve_vram_gb: f64, // GPU headroom kept free (compute buffers)
+    pub(crate) reserve_ram_gb: f64,
+    tx: mpsc::Sender<Event>,
+    http: reqwest::Client,
+    limits: ProxyLimits,
+    ensure_lock: Mutex<()>, // serialize ensures (don't fire two loads at once)
+    /// Set by the daemon: `/v1/status` is then built from daemon state (REQ-PRX-015/AC1).
+    status_source: Option<std::sync::Arc<dyn StatusSource>>,
+    /// Managed mode: the runtime's state; `ensure` waits while it starts (up to
+    /// `model_load_ms`) and fails at once when it is down.
+    upstream_ready: Option<tokio::sync::watch::Receiver<UpstreamState>>,
+}
+
+/// The managed runtime as the proxy sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamState {
+    /// Not running (stopped, crashed, or its start failed): requests fail at once.
+    Down,
+    /// Started and not yet healthy: requests wait.
+    Starting,
+    /// Has answered `/health`: requests go through.
+    Up,
+}
+
+/// Daemon state as `/v1/status` fields (`daemon_state`, `runtime`, `resident`, …).
+pub trait StatusSource: Send + Sync {
+    fn status_fields(&self) -> serde_json::Map<String, serde_json::Value>;
+}
+
+impl ControlApi {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "ControlApi::new is replaced by the daemon config struct in T2.x"
+    )]
+    pub fn new(
+        profiles: HashMap<String, ProfileMeta>,
+        router_base: String,
+        infer_bearer: Option<String>,
+        control_token: Option<String>,
+        reserve_vram_gb: f64,
+        reserve_ram_gb: f64,
+        tx: mpsc::Sender<Event>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            profiles,
+            router_base,
+            infer_bearer,
+            control_token,
+            allow_query_token: false,
+            reserve_vram_gb,
+            reserve_ram_gb,
+            tx,
+            http: streaming::upstream_client(&ProxyLimits::default())?,
+            limits: ProxyLimits::default(),
+            ensure_lock: Mutex::new(()),
+            status_source: None,
+            upstream_ready: None,
+        })
+    }
+
+    /// Proxy timeouts and body limit (REQ-PRX-010, REQ-PRX-017); rebuilds the upstream client.
+    pub fn limits(mut self, l: ProxyLimits) -> Result<Self, String> {
+        self.http = streaming::upstream_client(&l)?;
+        self.limits = l;
+        Ok(self)
+    }
+
+    /// Opt in to `?token=` on `GET /v1/ensure/stream` only (default off).
+    pub fn allow_query_token(mut self, allow: bool) -> Self {
+        self.allow_query_token = allow;
+        self
+    }
+
+    /// Build `/v1/status` from daemon state (the daemon calls this; the TUI-era path does not).
+    pub fn status_source(mut self, src: std::sync::Arc<dyn StatusSource>) -> Self {
+        self.status_source = Some(src);
+        self
+    }
+
+    /// Wait for the managed runtime before resolving a request (see `upstream_ready`).
+    pub fn upstream_ready(mut self, rx: tokio::sync::watch::Receiver<UpstreamState>) -> Self {
+        self.upstream_ready = Some(rx);
+        self
+    }
+
+    /// `Err` when the runtime did not become healthy within `model_load_ms`.
+    async fn wait_upstream(&self) -> Result<(), String> {
+        let Some(rx) = &self.upstream_ready else {
+            return Ok(());
+        };
+        let mut rx = rx.clone();
+        let budget = std::time::Duration::from_millis(crate::config::MODEL_LOAD_MS);
+        match tokio::time::timeout(budget, rx.wait_for(|s| *s != UpstreamState::Starting)).await {
+            Ok(Ok(s)) if *s == UpstreamState::Up => Ok(()),
+            Ok(_) => Err("RUNTIME_UNHEALTHY: the runtime is not running (stopped, crashed or failed to start)".into()),
+            Err(_) => Err(format!(
+                "RUNTIME_UNHEALTHY: the runtime did not become healthy within {} ms",
+                crate::config::MODEL_LOAD_MS
+            )),
+        }
+    }
+
+    async fn emit(&self, ev: Event) {
+        // ignored: send fails only when the event receiver is gone (shutting down), so there is no one left to tell
+        let _ = self.tx.send(ev).await;
+    }
+
+    fn infer_endpoint(&self) -> String {
+        format!("{}/v1", self.router_base)
+    }
+
+    async fn log(&self, line: impl Into<String>) {
+        // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
+        let _ = self.tx.send(Event::LogLine(line.into())).await;
+    }
+}

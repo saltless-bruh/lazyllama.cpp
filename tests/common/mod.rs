@@ -4,6 +4,12 @@
     dead_code,
     reason = "each integration-test crate uses a different subset of these helpers"
 )]
+#[allow(unused_imports, reason = "each test crate uses a different subset")]
+pub mod daemon_proc;
+#[allow(unused_imports, reason = "each test crate uses a different subset")]
+pub mod runtime_rig;
+#[allow(unused_imports, reason = "each test crate uses a different subset")]
+pub use daemon_proc::{DaemonProc, ShortDir, free_port as free_control_port, wait_exit};
 use fake_llama_server::{Fault, Handle, Scenario};
 use saltnitor::control_api::{ControlApi, ProfileMeta, serve};
 use saltnitor::events::Event;

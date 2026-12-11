@@ -1,0 +1,189 @@
+//! A real `saltnitor daemon` process for daemon integration tests: throw-away `HOME`, a private
+//! short `XDG_RUNTIME_DIR`, output to a file, killed on drop. Never the real runtime dir.
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+/// A free loopback port never handed out before in this test process (parallel tests in one
+/// binary would otherwise race for a port the kernel just gave back).
+pub fn free_port() -> u16 {
+    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    loop {
+        let p = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut g = GIVEN.lock().unwrap();
+        if !g.contains(&p) {
+            g.push(p);
+            return p;
+        }
+    }
+}
+
+/// Wait up to `budget` for `child` to exit.
+pub fn wait_exit(child: &mut Child, budget: Duration) -> Option<ExitStatus> {
+    let end = Instant::now() + budget;
+    while Instant::now() < end {
+        if let Ok(Some(s)) = child.try_wait() {
+            return Some(s);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+/// A short private dir (a socket path must stay under 108 bytes), removed on drop.
+pub struct ShortDir(pub PathBuf);
+
+impl ShortDir {
+    pub fn new(tag: &str) -> Self {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let p = PathBuf::from(format!("/tmp/snt-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        ShortDir(p)
+    }
+}
+
+impl Drop for ShortDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub struct DaemonProc {
+    pub child: Child,
+    pub control_port: u16,
+    pub home: ShortDir,
+    pub run: ShortDir,
+    log: PathBuf,
+    env: Vec<(String, String)>,
+    bin: PathBuf,
+}
+
+impl DaemonProc {
+    /// `setsid saltnitor daemon </dev/null` with `extra` appended to a minimal external-mode config.
+    pub fn start_setsid(extra: &str) -> Self {
+        Self::start_setsid_on(free_port(), extra)
+    }
+
+    pub fn start_setsid_on(control_port: u16, extra: &str) -> Self {
+        Self::start_with(control_port, extra, &[])
+    }
+
+    /// Start with extra environment variables (e.g. `RUST_LOG`, `FAKE_SCENARIO`).
+    pub fn start_with(control_port: u16, extra: &str, env: &[(&str, &str)]) -> Self {
+        Self::start_bin(
+            PathBuf::from(env!("CARGO_BIN_EXE_saltnitor")),
+            control_port,
+            extra,
+            env,
+        )
+    }
+
+    /// As `start_with`, running `bin` (for example a copy that a test later deletes).
+    pub fn start_bin(bin: PathBuf, control_port: u16, extra: &str, env: &[(&str, &str)]) -> Self {
+        let home = ShortDir::new("h");
+        let run = ShortDir::new("r");
+        let cfg_dir = home.0.join(".config/saltnitor");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        let port_line = if extra.lines().any(|l| l.starts_with("port ")) {
+            String::new()
+        } else {
+            format!("port = {}\n", free_port())
+        };
+        let config = format!(
+            "control_port = {control_port}\n{port_line}service_name = \"saltnitor-test-none\"\n{extra}\n"
+        );
+        std::fs::write(cfg_dir.join("config.toml"), config).unwrap();
+        let log = home.0.join("daemon.log");
+        let env: Vec<(String, String)> = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let child = spawn(&bin, &home, &run, &log, &env);
+        DaemonProc {
+            child,
+            control_port,
+            home,
+            run,
+            log,
+            env,
+            bin,
+        }
+    }
+
+    /// SIGKILL this daemon and start a new one with the same dirs, config and environment.
+    pub fn respawn(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.child = spawn(&self.bin, &self.home, &self.run, &self.log, &self.env);
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.control_port)
+    }
+
+    pub fn runtime_dir(&self) -> &Path {
+        &self.run.0
+    }
+
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    /// Poll `/healthz` until it answers or `budget` passes; returns the last status (0 = none).
+    pub async fn wait_healthz(&self, budget: Duration) -> u16 {
+        let end = Instant::now() + budget;
+        while Instant::now() < end {
+            if let Ok(r) = reqwest::get(self.url("/healthz")).await {
+                return r.status().as_u16();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        0
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+}
+
+fn spawn(
+    bin: &Path,
+    home: &ShortDir,
+    run: &ShortDir,
+    log: &Path,
+    env: &[(String, String)],
+) -> Child {
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .unwrap();
+    let mut cmd = Command::new("setsid");
+    cmd.arg(bin)
+        .arg("daemon")
+        .env("HOME", &home.0)
+        .env("XDG_RUNTIME_DIR", &run.0)
+        .env_remove("XDG_CONFIG_HOME")
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().unwrap())
+        .stderr(out);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.spawn().unwrap()
+}
+
+impl Drop for DaemonProc {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

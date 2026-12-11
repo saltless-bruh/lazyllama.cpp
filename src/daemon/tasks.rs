@@ -1,0 +1,216 @@
+//! Background-task supervision (REQ-ERR-004/AC2): a failed task is reported in log and status,
+//! and restarted with back-off where restart is safe.
+use crate::events::Event;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+/// First restart delay. Doubles per consecutive failure up to `BACKOFF_MAX_MS`: fast enough that
+/// a one-off fault costs ~a second of telemetry, slow enough that a crash loop cannot spin.
+pub const BACKOFF_START_MS: u64 = 500;
+pub const BACKOFF_MAX_MS: u64 = 30_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskRun {
+    Running,
+    Restarting,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskStatus {
+    pub name: String,
+    pub state: TaskRun,
+    pub restarts: u32,
+    pub last_error: Option<String>,
+}
+
+/// Status of every supervised task, for `/v1/status` (`tasks`).
+#[derive(Clone, Default)]
+pub struct TaskRegistry {
+    inner: Arc<Mutex<BTreeMap<String, TaskStatus>>>,
+}
+
+impl TaskRegistry {
+    pub fn snapshot(&self) -> Vec<TaskStatus> {
+        match self.inner.lock() {
+            Ok(m) => m.values().cloned().collect(),
+            Err(p) => p.into_inner().values().cloned().collect(),
+        }
+    }
+
+    fn update(&self, name: &str, f: impl FnOnce(&mut TaskStatus)) {
+        let mut m = match self.inner.lock() {
+            Ok(m) => m,
+            Err(p) => p.into_inner(),
+        };
+        let entry = m.entry(name.to_string()).or_insert_with(|| TaskStatus {
+            name: name.to_string(),
+            state: TaskRun::Running,
+            restarts: 0,
+            last_error: None,
+        });
+        f(entry);
+    }
+}
+
+/// Run `start()` and watch it. When the task ends (panic or return), record the failure, send
+/// `Event::TaskFailed` to `notify`, and, if `restartable`, start it again after back-off.
+pub fn supervise<F>(
+    reg: TaskRegistry,
+    name: &'static str,
+    restartable: bool,
+    notify: mpsc::Sender<Event>,
+    start: F,
+) -> JoinHandle<()>
+where
+    F: Fn() -> JoinHandle<()> + Send + 'static,
+{
+    reg.update(name, |_| {});
+    tokio::spawn(async move {
+        let mut delay = BACKOFF_START_MS;
+        loop {
+            let error = match start().await {
+                Ok(()) => "task ended unexpectedly".to_string(),
+                Err(e) if e.is_panic() => panic_text(e.into_panic()),
+                Err(e) => e.to_string(),
+            };
+            reg.update(name, |t| {
+                t.last_error = Some(error.clone());
+                t.state = if restartable {
+                    TaskRun::Restarting
+                } else {
+                    TaskRun::Failed
+                };
+            });
+            // ignored: the hub owns the receiver for the daemon's lifetime; if it is gone the daemon is shutting down
+            let _ = notify
+                .send(Event::TaskFailed {
+                    name: name.to_string(),
+                    error,
+                    restartable,
+                })
+                .await;
+            if !restartable {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            delay = (delay * 2).min(BACKOFF_MAX_MS);
+            reg.update(name, |t| {
+                t.restarts += 1;
+                t.state = TaskRun::Running;
+            });
+        }
+    })
+}
+
+/// Watch a task that must not be restarted (the proxy listener: restarting it would need a
+/// re-bind the daemon cannot promise). Its end is reported like any supervised failure.
+pub fn watch_once(
+    reg: TaskRegistry,
+    name: &'static str,
+    notify: mpsc::Sender<Event>,
+    handle: JoinHandle<()>,
+) {
+    let once = std::sync::Mutex::new(Some(handle));
+    supervise(reg, name, false, notify, move || {
+        once.lock()
+            .ok()
+            .and_then(|mut h| h.take())
+            .unwrap_or_else(|| tokio::spawn(async {}))
+    });
+}
+
+fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = p.downcast_ref::<&str>() {
+        format!("panicked: {s}")
+    } else if let Some(s) = p.downcast_ref::<String>() {
+        format!("panicked: {s}")
+    } else {
+        "panicked".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn flaky(calls: Arc<AtomicUsize>) -> impl Fn() -> JoinHandle<()> + Send + 'static {
+        move || {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                if n == 0 {
+                    panic!("boom");
+                }
+                std::future::pending::<()>().await;
+            })
+        }
+    }
+
+    /// Verifies: REQ-ERR-004/AC2
+    #[tokio::test]
+    async fn failed_restartable_task_is_reported_and_restarted() {
+        let reg = TaskRegistry::default();
+        let (tx, mut rx) = mpsc::channel(8);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let _h = supervise(reg.clone(), "hw_poller", true, tx, flaky(calls.clone()));
+        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("failure reported within 2 s")
+            .expect("event");
+        match ev {
+            Event::TaskFailed {
+                name,
+                error,
+                restartable,
+            } => {
+                assert_eq!(name, "hw_poller");
+                assert!(error.contains("boom"), "{error}");
+                assert!(restartable);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let s = reg.snapshot();
+            if s[0].restarts == 1 && s[0].state == TaskRun::Running {
+                assert!(s[0].last_error.as_deref().unwrap_or("").contains("boom"));
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "not restarted: {s:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// Verifies: REQ-ERR-004/AC2
+    #[tokio::test]
+    async fn non_restartable_failure_is_reported_and_not_restarted() {
+        let reg = TaskRegistry::default();
+        let (tx, mut rx) = mpsc::channel(8);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let h = supervise(reg.clone(), "proxy", false, tx, flaky(calls.clone()));
+        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap();
+        assert!(matches!(
+            ev,
+            Some(Event::TaskFailed {
+                restartable: false,
+                ..
+            })
+        ));
+        h.await.unwrap();
+        assert_eq!(reg.snapshot()[0].state, TaskRun::Failed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}

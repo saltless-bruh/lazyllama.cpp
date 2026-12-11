@@ -82,6 +82,18 @@ async fn handle(State(st): State<Arc<Shared>>, req: Request) -> Response {
     let path = req.uri().path().to_string();
     let query = req.uri().query().unwrap_or("").to_string();
     let headers = req.headers().clone();
+    if let Some(key) = &st.scenario.api_key
+        && path != "/health"
+        && headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            != Some(format!("Bearer {key}").as_str())
+    {
+        return json_resp(
+            401,
+            json!({"error": {"code": 401, "message": "Invalid API Key", "type": "authentication_error"}}),
+        );
+    }
     let body = axum::body::to_bytes(req.into_body(), usize::MAX)
         .await
         .unwrap_or_default();

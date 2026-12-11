@@ -9,10 +9,41 @@ const DEFAULT_HELP: &str = include_str!("../fixtures/help-default.txt");
 const DEFAULT_VERSION: &str = include_str!("../fixtures/version-default.txt");
 /// Only these environment variables are recorded, so secrets never reach the JSONL.
 const ENV_PREFIXES: &[&str] = &["LLAMA_", "GGML_", "CUDA_", "HIP_", "FAKE_"];
+/// Set on the forked worker copy so it does not fork again (`Scenario::fork_worker`).
+const WORKER_MARKER: &str = "FAKE_WORKER_CHILD";
+
+/// How long an orphaned fake lives before it exits by itself (see `orphan_watchdog`).
+const ORPHAN_EXIT_MS_DEFAULT: u64 = 30_000;
+
+/// An interrupted test run (the test process killed, so no `Drop` ran) can leave the fake
+/// orphaned. When its parent changes, it exits after `FAKE_ORPHAN_EXIT_MS` (default 30 s). The
+/// delay is far longer than any test's "no orphan within 2 s" budget, so it never hides a real
+/// orphan defect in Saltnitor; it only keeps aborted runs from leaving fakes behind for hours.
+fn orphan_watchdog() {
+    let parent = std::os::unix::process::parent_id();
+    let after = std::env::var("FAKE_ORPHAN_EXIT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(ORPHAN_EXIT_MS_DEFAULT);
+    std::thread::spawn(move || {
+        while std::os::unix::process::parent_id() == parent {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(after));
+        std::process::exit(0);
+    });
+}
 
 #[tokio::main]
 async fn main() {
+    orphan_watchdog();
     let args: Vec<String> = std::env::args().collect();
+    if std::env::var_os(WORKER_MARKER).is_some() {
+        // The forked worker: hold no port, do nothing, stay alive until a signal ends it.
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
+    }
     if args.get(1).map(String::as_str) == Some("record") {
         std::process::exit(record::cli(&args[2..]).await);
     }
@@ -22,11 +53,20 @@ async fn main() {
     if args.iter().skip(1).any(|a| a == "--version") {
         return print_fixture("FAKE_VERSION_FIXTURE", DEFAULT_VERSION);
     }
-    let scenario = match std::env::var_os("FAKE_SCENARIO") {
+    let mut scenario = match std::env::var_os("FAKE_SCENARIO") {
         Some(p) => Scenario::from_file(Path::new(&p))
             .unwrap_or_else(|e| fail(2, &format!("bad scenario: {e}"))),
         None => Scenario::default(),
     };
+    if let Some(key) = arg_value(&args, "--api-key") {
+        scenario.api_key = Some(key);
+    }
+    if let Some(file) = arg_value(&args, "--api-key-file") {
+        match std::fs::read_to_string(&file) {
+            Ok(k) => scenario.api_key = Some(k.trim().to_string()),
+            Err(e) => fail(2, &format!("cannot read --api-key-file {file}: {e}")),
+        }
+    }
     let recorder = match std::env::var_os("FAKE_RECORD") {
         Some(p) => Recorder::to_file(Path::new(&p))
             .unwrap_or_else(|e| fail(2, &format!("cannot open record file: {e}"))),
@@ -53,6 +93,13 @@ async fn main() {
         std::process::exit(1);
     }
 
+    // A real router takes a while to bind; tests that race its start set this.
+    if let Some(ms) = std::env::var("FAKE_START_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    }
     let host = arg_value(&args, "--host").unwrap_or_else(|| "127.0.0.1".into());
     let port = arg_value(&args, "--port").unwrap_or_else(|| "8080".into());
     let listener = tokio::net::TcpListener::bind(format!("{host}:{port}"))
@@ -63,6 +110,21 @@ async fn main() {
         listener.local_addr().expect("local addr")
     );
     let _ = std::io::stdout().flush();
+    if scenario.fork_worker {
+        // Same argv, so the worker's command line identifies the same runtime instance.
+        let me = std::env::current_exe()
+            .unwrap_or_else(|e| fail(1, &format!("cannot find own executable: {e}")));
+        let worker = std::process::Command::new(me)
+            .args(&args[1..])
+            .env(WORKER_MARKER, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap_or_else(|e| fail(1, &format!("cannot fork worker: {e}")));
+        println!("FAKE_WORKER {}", worker.id());
+        let _ = std::io::stdout().flush();
+    }
     if let Err(e) = serve_on(listener, scenario, recorder, CrashMode::ExitProcess).await {
         fail(1, &e.to_string());
     }

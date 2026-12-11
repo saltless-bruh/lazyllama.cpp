@@ -211,3 +211,100 @@ fn record_cli_prints_a_liveness_table_and_exit_code() {
     let out = Command::new(BIN).args(["record"]).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+/// Verifies: REQ-TST-011/AC1
+#[test]
+fn fork_worker_spawns_one_surviving_child_that_does_not_fork_again() {
+    let dir = tmpdir("worker");
+    let scenario = dir.join("s.toml");
+    std::fs::write(&scenario, "fork_worker = true\n").unwrap();
+    let mut cmd = Command::new(BIN);
+    cmd.env("FAKE_SCENARIO", &scenario);
+    let mut child = cmd
+        .args(["--port", "0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.starts_with("FAKE_LISTENING "), "unexpected: {line:?}");
+    line.clear();
+    reader.read_line(&mut line).unwrap();
+    let worker: u32 = line
+        .trim()
+        .strip_prefix("FAKE_WORKER ")
+        .unwrap_or_else(|| panic!("unexpected: {line:?}"))
+        .parse()
+        .unwrap();
+    let stat = std::fs::read_to_string(format!("/proc/{worker}/stat")).unwrap();
+    // After the `(comm)` field: state, then the parent pid.
+    let after_comm = stat.rsplit_once(") ").unwrap().1;
+    let ppid: u32 = after_comm.split(' ').nth(1).unwrap().parse().unwrap();
+    assert_eq!(ppid, child.id(), "the worker's parent is not the server");
+    // One level only: no process has the worker as its parent.
+    let grandchildren = std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|e| std::fs::read_to_string(e.ok()?.path().join("stat")).ok())
+        .filter(|s| {
+            s.rsplit_once(") ")
+                .and_then(|(_, rest)| rest.split(' ').nth(1).map(str::to_string))
+                .is_some_and(|p| p == worker.to_string())
+        })
+        .count();
+    assert_eq!(grandchildren, 0, "the worker forked again");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // The worker outlives its parent until it is killed.
+    let alive = std::fs::read_to_string(format!("/proc/{worker}/stat"))
+        .map(|s| !s.contains(") Z "))
+        .unwrap_or(false);
+    let _ = Command::new("kill")
+        .args(["-KILL", &worker.to_string()])
+        .status();
+    assert!(alive, "the worker died with its parent");
+}
+
+/// An interrupted test run can leave the fake orphaned (its parent gone). It then exits by
+/// itself after `FAKE_ORPHAN_EXIT_MS` (default 30 s: far longer than any "no orphan within
+/// 2 s" budget, so it never hides a real orphan defect).
+#[test]
+fn an_orphaned_fake_exits_by_itself() {
+    let dir = tmpdir("orphan");
+    let pidfile = dir.join("pid");
+    // sh starts the fake in the background and exits 0.5 s later: the fake is orphaned.
+    let status = Command::new("sh")
+        .args([
+            "-c",
+            &format!(
+                "FAKE_ORPHAN_EXIT_MS=300 {BIN} --port 0 >/dev/null 2>&1 & echo $! > {}; sleep 0.5",
+                pidfile.display()
+            ),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let pid = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .to_string();
+    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+    let t = std::time::Instant::now();
+    let gone = |p: &PathBuf| {
+        std::fs::read_to_string(p.join("stat"))
+            .map(|s| s.rsplit(") ").next().is_some_and(|r| r.starts_with('Z')))
+            .unwrap_or(true)
+    };
+    while !gone(&proc_dir) && t.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let left = !gone(&proc_dir);
+    if left {
+        let _ = Command::new("kill").args(["-KILL", &pid]).status();
+    }
+    assert!(
+        !left,
+        "the orphaned fake (pid {pid}) was still running after 5 s"
+    );
+}

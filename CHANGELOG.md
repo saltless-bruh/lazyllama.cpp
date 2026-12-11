@@ -5,6 +5,74 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-10
+
+### Added
+- Structured daemon logs (T3.11): `tracing` with levels on stdout (journald-friendly, no
+  timestamps under journald, no color off a terminal); `RUST_LOG` filters them (default
+  `saltnitor=info`).
+- Daemon lifecycle (T3.8): one daemon per user — a second one exits 1 naming the running PID
+  and socket (`flock` on `$XDG_RUNTIME_DIR/saltnitor/daemon.lock`). SIGTERM/SIGINT stop
+  accepting, let in-flight requests finish for up to 30 s, stop the managed runtime and remove
+  the socket and token; attached TUIs are let go at once. New v1 key `preload_profile`: the
+  daemon loads that profile at startup; `/v1/status` `startup_residency` says
+  `preloaded`, `preload_failed` (with `startup_residency_reason`) or `on_first_request`.
+- CLI commands (T3.7): `status`, `model list`, `profile list`, `service start|stop|restart`,
+  `process list|term|kill`, each with `--json`; `service stop` and `process kill` need `--yes`.
+  A missing daemon prints `OFFLINE` and exits 3; a bad admin token exits 4. Reference:
+  `docs/cli.md`.
+- TUI as a daemon client (T3.6): `saltnitor` / `saltnitor tui` connect to the daemon (socket,
+  then loopback) and never serve or start anything; quitting the TUI leaves the daemon, the
+  runtime and in-flight requests running. With no daemon it shows an OFFLINE screen listing
+  the endpoints it tried and retries every second. New keys: **F1** Overview (the dashboard),
+  **F6** Processes, **F7** Logs (listed in the help screen). Ctrl+K is now the daemon's
+  emergency stop and reports VRAM before and after.
+
+### Changed
+- There is no all-in-one mode any more: run `saltnitor daemon` (or the user unit) first.
+
+### Fixed
+- G3-fix-1: after a daemon crash the runtime guard no longer waits the 5 s stop grace when
+  the daemon dies while its signal is in flight; the runtime tree ends within 2 s.
+- G3-fix-1: both example units set `KillMode=mixed`, so `systemctl stop` lets the daemon
+  drain streams instead of killing llama-server at once. Copy the unit again if installed.
+- G3-fix-1: the CLI no longer panics when its output pipe closes early (`| head`) or the
+  disk is full; with `--json` every failure is one JSON object on stdout, nothing on stderr.
+- G3-fix-1: `saltnitor status` rounds VRAM to MiB and RAM to one decimal.
+- Phase 3 review fixes: the per-start upstream key is passed as a 0600 file, never on a command
+  line; the runtime's process group is killed even if its guard process is killed; a request to
+  a stopped or crashed runtime fails at once instead of waiting 5 minutes; a stopped runtime
+  makes the daemon DEGRADED; a failed start after a crash ends in CRASHED, not STARTING; a load
+  after an OOM leads back to READY; a client leaving mid-load no longer leaves MODEL_LOADING;
+  runtime restarts keep working after the binary is replaced; a daemon that accepts but never
+  answers is reported OFFLINE; local calls ignore HTTP(S)_PROXY; a failed tuner restart is
+  reported.
+- The proxy now sends the router's API key when it reads `/v1/models`, so a keyed router's
+  resident models are seen and requests are not re-loaded one by one.
+- Managed runtime (T3.5): new config keys `llama_server = "<path>"` and
+  `runtime_process_mode = "managed" | "external"`. With `llama_server` set, the daemon starts
+  `llama-server --models-preset <router_ini> --models-max 1 --host 127.0.0.1 --port <port>
+  --api-key-file <0600 file with a random per-start key>` under a `runtime-guard` process that ends the whole process tree
+  (router and per-model workers) within 2 s when the daemon dies, even by SIGKILL. Without it,
+  external mode keeps systemd in charge, as before. The runtime's output goes to the daemon log;
+  `/v1/status` shows its health. A busy runtime port fails the start with `RUNTIME_START_FAILED`
+  naming the PID that holds it. `POST /admin/runtime/{start,stop,restart,emergency-stop}`; the
+  emergency stop reports VRAM before and after.
+- Daemon admin API (T3.3): `/admin/*` on a Unix socket at `$XDG_RUNTIME_DIR/saltnitor/saltnitor.sock`
+  (dir 0700, socket 0600, peer UID must match) and on the loopback listener with a per-start
+  admin token in `$XDG_RUNTIME_DIR/saltnitor/admin.token` (0600). Inference keys get 403 there;
+  the admin token also works on `/v1/*`. The daemon refuses to start without `XDG_RUNTIME_DIR`
+  and refuses root unless `--allow-root`. Routes so far: `GET /admin/session`, `GET /admin/profiles`.
+- Headless daemon (T3.2): `saltnitor daemon` serves `/healthz` and `/v1/*` without a terminal;
+  `/v1/status` adds `daemon_state`, `version`, `api_version`, `runtime`, `resident`,
+  `telemetry`, `startup_residency` and `tasks` (the v0.2 fields stay). A port that cannot be
+  bound exits 1.
+- Subcommands (T3.1): `saltnitor daemon`, `saltnitor tui` (the default), `saltnitor config check`
+  (validates and prints the effective config with secrets shown as `***`; exit 0 valid, 2
+  invalid), global `--json`. Commands for later phases (`bench`, `runtime`, …) exit 1 with
+  "not available in this version". Exit codes: 0 ok, 1 error, 2 usage/config, 3 daemon
+  unreachable, 4 unauthorized, 5 rejected, 6 verification failed.
+
 ### Removed
 - `legacy.zip` (pre-control-API sources from May 2026): every file matched a committed
   revision of `src/` (checked with `git log --all -p -- src/`), so the archive was dropped

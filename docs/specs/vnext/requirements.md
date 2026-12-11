@@ -1,6 +1,6 @@
 # Saltnitor vNext — Requirements Specification
 
-> **Spec:** `saltnitor-vnext` · **File:** `requirements.md` · **Revision:** r2.5 · **Date:** 2026-10-09
+> **Spec:** `saltnitor-vnext` · **File:** `requirements.md` · **Revision:** r2.7 · **Date:** 2026-12-03
 > **Baseline code:** `saltless-bruh/saltnitor` @ `c89f278` (`master`) · **Work branch:** `vnext`
 > **Sources:** **[BP]** `SALTNITOR_VNEXT_BLUEPRINT.md` · **[TP]** *Technical Proposal — Saltnitor Qwen MoE Runtime, Tuning Laboratory, and Remote Agent Server*
 > **Companion:** `tasks.md` — the work queue. This file is the contract every task is checked against.
@@ -717,7 +717,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 - **AC1** The TUI SHALL own no runtime process, listener, or persistence, and SHALL perform every mutation through the daemon API. (I)
 
 #### REQ-ARCH-006 — Async discipline
-> MUST · Verify: I · Phase: P2 · Tasks: T2.4 · Fixes: BD-20, BD-27
+> MUST · Verify: I · Phase: P2 · Tasks: T2.4, T2.5 (AC2) · Fixes: BD-20, BD-27
 - **AC1** Daemon code SHALL NOT make blocking syscalls or wait on subprocesses on Tokio worker threads. It SHALL use `tokio::process`, `spawn_blocking`, or dedicated threads. (I)
 - **AC2** The source SHALL NOT run `sh -c` with formatted strings. (I)
 
@@ -1769,3 +1769,5 @@ Server-level flags (`--host`, `--port`, `--api-key`, `--models-max`, `--no-model
 | r2.3 | 2026-09-29 | CR-5 approved: BD-33 (decimal size tokens) and BD-34 (`Q4_0`/`Q4_1` bpw) added to §5, both fixed by REQ-ORC-001. CR-4 approved (spec_lint self-test seeds on the first unticked task). CR-1 addendum approved (CI runs `cargo test --workspace`). T0.3 wording follows the register size. |
 | r2.4 | 2026-09-29 | CR-6 approved: REQ-MIG-002/AC3 amended — known-defect behavior may be pinned only by tests named `pins_bd<nn>_…` that say they pin rather than endorse, and that the fixing task rewrites (resolves the AC1/AC3 conflict for BD-28/BD-29). |
 | r2.5 | 2026-10-09 | CR-7: REQ-ARCH-002/AC1 wording; T1.0 Done-when; T1.8 Files; T2.1 Do. CR-8: G1 row 6 pass condition. No IDs added or retired. |
+| r2.6 | 2026-12-03 | CR-11: T2.7 Files — the TUI is split one folder per mode (`src/tui/modes/<mode>/`) with a shared action list and one dispatcher, instead of `screens/` + `widgets/` by layer. REQ-ARCH-003/AC1 already allows the tree to differ. No requirement, AC or ID changed. |
+| r2.7 | 2026-12-03 | CR-12: T2.5 also replaces the preflight `sh -c "command -v …"` (`src/main.rs:104` at `d52ce1c`) with a Rust `PATH` lookup in `src/service/preflight.rs`; T2.5 now cites REQ-ARCH-006/AC2. Found by the T2.0 red run (G2 row 4a). No requirement, AC or ID changed. |

@@ -1,6 +1,6 @@
 [package]
 name = "saltnitor"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"   # sysinfo 0.39 requires 1.95; CI's msrv job builds with exactly this
 
@@ -14,16 +14,21 @@ serde_json = "1.0.149"
 sysinfo = "0.39.0"
 tokio = { version = "1.52.3", features = ["full"] }
 clap = { version = "4.5", features = ["derive"] }
-chrono = "0.4"
+jiff = "1.1"
 toml = "1.1.2"
+thiserror = "2"   # typed internal errors (REQ-ERR-004, REQ-ARCH-008); MIT/Apache-2.0, already transitive
 serde_path_to_error = "0.1"   # dotted key path in config diagnostics (REQ-CFG-003/AC2); MIT/Apache-2.0
 
 # --- added for the headless control API (control_api.rs) ---
 axum = "0.8"            # default features include json + tokio + query (all needed)
-tokio-stream = { version = "0.1", features = ["time"] }    # ReceiverStream + StreamExt for the /v1/ensure/stream SSE body
+tokio-stream = { version = "0.1", features = ["time", "sync"] }    # ReceiverStream + StreamExt for the /v1/ensure/stream SSE body; sync: BroadcastStream for /admin/events (T3.4)
 subtle = "2"            # constant-time token comparison (REQ-SEC-004); BSD-3-Clause
 uuid = { version = "1", features = ["v7"] }   # request IDs, REQ-PRX-009; MIT/Apache-2.0
-rustix = { version = "1", features = ["process"] }   # geteuid for key-file ownership (REQ-SEC-003), pidfd in T1.13; Apache-2.0/MIT, already transitive via crossterm
+rustix = { version = "1", features = ["process", "fs"] }   # geteuid for key-file ownership (REQ-SEC-003), pidfd in T1.13; fs: flock for the single-instance lock (T3.8); Apache-2.0/MIT, already transitive via crossterm
+# T3.11 (REQ-DMN-010): leveled, journald-friendly daemon logs with a RUST_LOG filter. MIT;
+# `tracing` is already in the tree through axum/hyper/tokio.
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "env-filter"] }
 
 [workspace]
 members = ["tools/fake-llama-server"]
@@ -35,6 +40,7 @@ unimplemented = "deny"
 dbg_macro = "deny"
 unwrap_used = "deny"
 expect_used = "warn"
+too_many_lines = "deny"
 
 [lints]
 workspace = true
@@ -44,6 +50,7 @@ hardware-tests = []   # REQ-CI-002: GPU / real-runtime tests sit behind this + #
 
 [dev-dependencies]
 fake-llama-server = { path = "tools/fake-llama-server", version = "0.0.0" }
+assert_cmd = "2"            # T3.1 names it: black-box CLI tests (REQ-CLI-*); MIT/Apache-2.0
 insta = "1.48.0"
 portable-pty = "0.9.0"
 proptest = "1.5"

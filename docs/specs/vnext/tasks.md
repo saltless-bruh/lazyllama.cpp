@@ -340,68 +340,69 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 **Entry:** G1 PASSED. **Read first:** BP §4.1, §7. **Rule:** no test assertion, expected value, or snapshot may change in this phase (REQ-ARCH-007).
 **Out of scope:** new features, renamed config keys, changed routes.
 
-- [ ] **T2.0 — G2 structural checks (red)** · *independent author* `[HUMAN]` approval
+- [x] **T2.0 — G2 structural checks (red)** · *independent author* `[HUMAN]` approval
   - **Reqs:** REQ-TST-012, REQ-ARCH-001, REQ-ARCH-004, REQ-ARCH-007
   - **Files:** `scripts/gate.sh` (G2 rows), `tests/acceptance/g2_structure.rs`
   - **Do:** checks for `main.rs` line count and the clippy `too_many_lines` config, plus a script that compares, between the G1 commit and HEAD, the set of test names, each test's normalized body (assertions and expected values), and snapshot contents. It tolerates tests moving between files and changed `use` lines.
   - **Done when:** the checks fail on current code for the right reason, and the operator approves.
 
-- [ ] **T2.1 — Library skeleton**
+- [x] **T2.1 — Library skeleton**
   - **Reqs:** REQ-ARCH-002, REQ-ARCH-003
   - **Files:** `src/lib.rs`, empty modules `config`, `proxy`, `model`, `telemetry`, `service`, `process`, `tui`, `error`
   - **Do:** extend `src/lib.rs` (created in T1.8, CR-7) with the empty modules listed in Files.
   - **Done when:** it builds and every test passes.
 
-- [ ] **T2.2 — Extract configuration**
+- [x] **T2.2 — Extract configuration**
   - **Reqs:** REQ-ARCH-003, REQ-ARCH-007
   - **Depends:** T2.1
   - **Files:** `src/config/{mod,schema,loader,validation}.rs`, `src/main.rs`
   - **Done when:** `main.rs` holds no config types; tests are unchanged and green.
 
-- [ ] **T2.3 — Extract proxy/API and oracle**
+- [x] **T2.3 — Extract proxy/API and oracle**
   - **Reqs:** REQ-ARCH-003, REQ-ARCH-007
   - **Depends:** T2.2
   - **Files:** `src/proxy/{mod,routes,auth,streaming,openai,health}.rs`, `src/model/oracle.rs`
   - **Done when:** `control_api.rs` is removed or a re-export shim; tests are unchanged and green.
 
-- [ ] **T2.4 — Extract telemetry with async discipline**
+- [x] **T2.4 — Extract telemetry with async discipline**
   - **Reqs:** REQ-ARCH-003, REQ-ARCH-006, REQ-ARCH-007
   - **Depends:** T2.3
   - **Files:** `src/telemetry/{mod,system,gpu,nvidia_smi}.rs`
   - **Do:** run `nvidia-smi` via `tokio::process` or `spawn_blocking`; replace the `sh -c` port audit with a direct exec or `/proc/net/tcp` parsing.
   - **Done when:** `grep -rn "std::process::Command" src/telemetry` finds nothing on async paths; tests green.
 
-- [ ] **T2.5 — Extract service control and journal streaming**
-  - **Reqs:** REQ-ARCH-003, REQ-ARCH-007
+- [x] **T2.5 — Extract service control and journal streaming**
+  - **Reqs:** REQ-ARCH-003, REQ-ARCH-006/AC2, REQ-ARCH-007
   - **Depends:** T2.4
-  - **Files:** `src/service/{mod,systemd,journal}.rs`
-  - **Done when:** `main.rs` holds no `systemctl`/`journalctl` invocations; tests green.
+  - **Files:** `src/service/{mod,systemd,journal,preflight}.rs`
+  - **Do:** move the dependency preflight to `service/preflight.rs` and replace its `sh -c "command -v …"` with a `PATH` lookup in Rust (an executable regular file in some entry; same missing-dependency message) (r2.7, CR-12).
+  - **Done when:** `main.rs` holds no `systemctl`/`journalctl` invocations; no `sh -c` with a formatted command remains in `src/` (G2 row 4a); tests green.
 
-- [ ] **T2.6 — Extract process control**
+- [x] **T2.6 — Extract process control**
   - **Reqs:** REQ-ARCH-003, REQ-ARCH-007
   - **Depends:** T2.5
   - **Files:** `src/process/**`
   - **Done when:** the TUI calls the process module only through its API; tests green.
 
-- [ ] **T2.7 — TUI decomposition**
+- [x] **T2.7 — TUI decomposition**
   - **Reqs:** REQ-ARCH-003, REQ-ARCH-004, REQ-ARCH-007
   - **Depends:** T2.6
-  - **Files:** `src/tui/{app,events,state}.rs`, `src/tui/screens/*`, `src/tui/widgets/*`
+  - **Files:** `src/tui/{mod,action,dispatch,state}.rs`, `src/tui/modes/<mode>/*`, `src/tui/widgets/*` (r2.6, CR-11)
   - **Do:** one input handler per mode (inspectors, tuner, console, hot-swap, help, search, dashboard) returning actions; renderers split into screens and widgets.
   - **Done when:** snapshots are unchanged and green.
 
-- [ ] **T2.8 — Thin `main.rs` and function-size limit**
+- [x] **T2.8 — Thin `main.rs` and function-size limit**
   - **Reqs:** REQ-ARCH-001, REQ-ARCH-004
   - **Depends:** T2.7
   - **Files:** `src/main.rs`, `clippy.toml`, `Cargo.toml` `[lints]`
   - **Done when:** `wc -l < src/main.rs` ≤ 150; clippy passes with `too_many_lines` denied at threshold 100.
 
-- [ ] **T2.9 — Structured internal errors**
+- [x] **T2.9 — Structured internal errors**
   - **Reqs:** REQ-ERR-004/AC1, REQ-ERR-005/AC1
   - **Depends:** T2.7
   - **Done when:** `thiserror` enums exist per module; every remaining `let _ =` has a justification comment, listed in `evidence/G2.md`.
 
-- [ ] **T2.10 — CONTRIBUTING architecture update** `[P]`
+- [x] **T2.10 — CONTRIBUTING architecture update** `[P]`
   - **Reqs:** REQ-DOC-003
   - **Depends:** T2.8
   - **Files:** `CONTRIBUTING.md`
@@ -431,73 +432,73 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 **Entry:** G2 PASSED. **Read first:** BP §5, §6, §22; TP §34.
 **Out of scope:** multiple runtimes and config v2 (P4). The managed runtime here is the single configured `llama-server` with the configured preset.
 
-- [ ] **T3.0 — G3 acceptance tests (red)** · *independent author* `[HUMAN]` approval
+- [x] **T3.0 — G3 acceptance tests (red)** · *independent author* `[HUMAN]` approval
   - **Reqs:** REQ-TST-012, REQ-TST-014
   - **Files:** `tests/acceptance/g3_*.rs`, `scripts/gate.sh` (G3 rows)
   - **Do:** black-box tests: the daemon serves with no TTY; the TUI quits mid-stream and the stream completes; `status --json` has `daemon_state`; SIGKILL of a client leaves the daemon unchanged; SIGKILL of the daemon leaves no runtime orphan within 2 s. Compositional: daemon + fake runtime + CLI + a streaming client + TUI detach in one flow.
   - **Done when:** red for the right reasons; operator-approved.
 
-- [ ] **T3.1 — CLI skeleton and `config check`**
+- [x] **T3.1 — CLI skeleton and `config check`**
   - **Reqs:** REQ-CLI-001, REQ-CLI-003, REQ-CLI-004, REQ-CLI-005, REQ-CFG-013
   - **Files:** `src/cli/**`, `src/main.rs`
   - **Do:** clap subcommands `daemon`, `tui` (default), `status`, `config check`, plus placeholders that exit 1 with "not available in this version"; global `--json`; `NO_COLOR`.
   - **Done when:** `assert_cmd` tests cover `config check` exit codes 0/2 and a placeholder exiting 1.
 
-- [ ] **T3.2 — Daemon core and state machine** · *test-first*
+- [x] **T3.2 — Daemon core and state machine** · *test-first*
   - **Reqs:** REQ-DMN-001, REQ-DMN-002, REQ-DMN-007/AC1, REQ-ARCH-005, REQ-PRX-015, REQ-ERR-004/AC2, REQ-ERR-005/AC2
   - **Depends:** T3.1
   - **Files:** `src/daemon/{mod,server,state}.rs`
   - **Done when:** the daemon-state transition table (Appendix E) is fully tested; `/v1/status` is served from daemon state; `setsid saltnitor daemon </dev/null` serves `/healthz`; a daemon started with its port occupied exits non-zero; a background task killed by fault injection is reported in log and status and restarted where safe.
 
-- [ ] **T3.3 — Local admin transport**
+- [x] **T3.3 — Local admin transport**
   - **Reqs:** REQ-DMN-003, REQ-SEC-007/AC1, REQ-SEC-008, REQ-SEC-010
   - **Depends:** T3.2
   - **Files:** `src/daemon/admin.rs`
   - **Do:** UDS at `$XDG_RUNTIME_DIR/saltnitor/saltnitor.sock` (dir 0700, socket 0600, `SO_PEERCRED` UID check), plus `/admin/*` on loopback with an admin token; refuse UID 0 without `--allow-root`.
   - **Done when:** tests cover the modes, peer-UID rejection (the predicate unit-tested where the environment prevents a real second UID), the admin token required on loopback, and an inference key rejected on `/admin/*`.
 
-- [ ] **T3.4 — Event stream**
+- [x] **T3.4 — Event stream**
   - **Reqs:** REQ-DMN-004
   - **Depends:** T3.3
   - **Done when:** a test with a stalled consumer shows the daemon keeps serving and the consumer gets `lagged`.
 
-- [ ] **T3.5 — Managed runtime process and external mode**
+- [x] **T3.5 — Managed runtime process and external mode**
   - **Reqs:** REQ-SVC-001, REQ-SVC-002, REQ-SVC-003, REQ-DMN-011, REQ-SEC-009/AC1, REQ-RT-016, REQ-PROC-008, REQ-MIG-007/AC5
   - **Depends:** T3.2
   - **Files:** `src/runtime/process.rs`, `src/service/systemd.rs`
   - **Do:** add v1 keys `runtime_process_mode` (default `managed` only when `llama_server` is set, otherwise `external` so existing installs keep working) and `llama_server` (executable path); P4's migration maps both to `[runtimes.*]`. Managed mode spawns the configured `llama-server` (configured preset, loopback bind, own process group, `PR_SET_PDEATHSIG`, log capture, health wait); external mode keeps systemd control; emergency stop works in both modes; preflight depends on the mode.
   - **Done when:** fake-runtime tests cover no orphan after daemon SIGKILL (≤ 2 s), log capture, health timeout, and emergency stop reporting VRAM before/after (fake telemetry).
 
-- [ ] **T3.6 — TUI as daemon client**
+- [x] **T3.6 — TUI as daemon client**
   - **Reqs:** REQ-TUI-001, REQ-TUI-002, REQ-TUI-005, REQ-TUI-006, REQ-TUI-008, REQ-TUI-009, REQ-DMN-006, REQ-ARCH-005, REQ-NFR-003, REQ-MIG-007/AC3, REQ-MIG-007/AC4, REQ-TUI-003, REQ-DMN-007/AC2
   - **Depends:** T3.4
   - **Files:** `src/tui/**`, `src/client/**`
   - **Do:** connect UDS → loopback; render from status plus the event stream; perform every action through the admin API; OFFLINE screen with retry; keep the visuals and bindings (REQ-MIG-007/AC3–AC4). Add F-key navigation for the screens that exist now: F1 Overview (today's dashboard), F6 Processes (today's inspectors as a screen), F7 Logs. Later screens appear in their own phases; no placeholder screens.
   - **Done when:** existing snapshots pass unchanged; the new OFFLINE snapshot is human-approved; the T3.0 "TUI quits mid-stream" test passes.
 
-- [ ] **T3.7 — CLI commands for v0.3**
+- [x] **T3.7 — CLI commands for v0.3**
   - **Reqs:** REQ-CLI-001, REQ-CLI-002, REQ-CLI-003, REQ-CLI-006, REQ-SVC-005, REQ-DMN-007/AC2
   - **Depends:** T3.3
   - **Do:** `status`, `model list`, `profile list`, `service start|stop|restart`, `process list|term|kill`, each with `--json` and exit codes.
   - **Done when:** `assert_cmd` tests cover every command and exit codes 0, 2, 3 (daemon down: prints `OFFLINE`), and 4.
 
-- [ ] **T3.8 — Single instance, shutdown, startup residency**
+- [x] **T3.8 — Single instance, shutdown, startup residency**
   - **Reqs:** REQ-DMN-008, REQ-DMN-009, REQ-DMN-012, REQ-PRX-012, REQ-NFR-004
   - **Depends:** T3.5
   - **Done when:** tests cover the second-instance refusal (prints PID and socket); SIGTERM drain (an in-flight fake stream completes inside the grace period, the socket is removed, the child is stopped); `preload_profile` loading at startup; startup ≤ `nfr.startup_ms`.
 
-- [ ] **T3.9 — systemd units and operations doc (v0.3)** `[P]`
+- [x] **T3.9 — systemd units and operations doc (v0.3)** `[P]`
   - **Reqs:** REQ-SVC-004, REQ-DOC-002, REQ-DOC-004
   - **Depends:** T3.5
   - **Files:** `examples/systemd/*.service`, `docs/operations.md`
   - **Done when:** `systemd-analyze verify` passes on both unit files; the doc covers lingering and the user-unit ordering limitation.
 
-- [ ] **T3.10 — Disconnect resilience**
+- [x] **T3.10 — Disconnect resilience**
   - **Reqs:** REQ-DMN-005, REQ-DMN-006
   - **Depends:** T3.6, T3.7
   - **Done when:** tests SIGKILL a TUI, a CLI, and an SSE client mid-stream; the stream completes and the daemon state is unchanged.
 
-- [ ] **T3.11 — Structured logging**
+- [x] **T3.11 — Structured logging**
   - **Reqs:** REQ-DMN-010
   - **Depends:** T3.2
   - **Files:** `src/daemon/logging.rs`, call sites across `src/daemon/**`, `Cargo.toml`
