@@ -24,8 +24,10 @@ const DEFAULT_ON: &str = "default-on";
 
 pub static PARAMS: &[ParamSpec] = &[
     ParamSpec::new("ctx_size", Flag("--ctx-size"), COUNT, Model, true),
-    ParamSpec::new("ngl", Flag("--n-gpu-layers"), AUTO, Model, true),
-    ParamSpec::new("n_cpu_moe", Flag("--n-cpu-moe"), COUNT, Model, true).needs("cpu_moe"),
+    ParamSpec::new("ngl", Flag("--n-gpu-layers"), AUTO, Model, true).also(&["-ngl"]),
+    ParamSpec::new("n_cpu_moe", Flag("--n-cpu-moe"), COUNT, Model, true)
+        .needs("cpu_moe")
+        .also(&["-ncmoe"]),
     ParamSpec::new(
         "override_tensor",
         Flag("--override-tensor"),
@@ -81,6 +83,7 @@ pub static PARAMS: &[ParamSpec] = &[
         true,
     )
     .needs("moe_cache")
+    .also(&["--moe-cache-slots", "--moe-cache"])
     .off(Unset),
     ParamSpec::new(
         "moe_cache_profile",

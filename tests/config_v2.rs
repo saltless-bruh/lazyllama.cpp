@@ -478,3 +478,39 @@ fn wrong_param_type_is_invalid() {
     }
     assert!(parse(&format!("{BASE}rope_freq_base = 10000\nmlock = true\n")).is_ok());
 }
+
+/// Verifies: REQ-PROF-001/AC1
+#[test]
+fn registry_flag_in_extra_args_is_invalid() {
+    for (args, flag, param) in [
+        (
+            "[\"--cache-type-k\", \"q8_0\"]",
+            "--cache-type-k",
+            "cache_type_k",
+        ),
+        (
+            "[\"--moe-cache-slots=8\"]",
+            "--moe-cache-slots",
+            "moe_cache_capacity",
+        ),
+        ("[\"--x\", \"-ngl\", \"9\"]", "-ngl", "ngl"),
+    ] {
+        let e = parse(&format!("{BASE}extra_args = {args}\n")).unwrap_err();
+        assert_eq!(e.key, "profiles.A_STD.extra_args", "{e}");
+        assert_eq!(e.found, flag, "{e}");
+        assert!(e.expected.contains(param), "{e}");
+    }
+}
+
+/// Verifies: REQ-PROF-001/AC1
+#[test]
+fn non_registry_extra_args_still_valid() {
+    assert!(
+        parse(&format!(
+            "{BASE}extra_args = [\"--some-unknown-flag\", \"1\"]\n"
+        ))
+        .is_ok()
+    );
+    // The off switch of a default-on feature is what the baseline writes, so it stays valid.
+    assert!(parse(&format!("{BASE}extra_args = [\"--no-sched-async-cpu\"]\n")).is_ok());
+}

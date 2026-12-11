@@ -69,6 +69,8 @@ pub struct ParamSpec {
     pub capability: Option<&'static str>,
     pub mem_relevant: bool,
     pub optimization: Option<Optimization>,
+    /// Other spellings of the flag: short forms and per-build variants.
+    pub aliases: &'static [&'static str],
 }
 
 impl ParamSpec {
@@ -87,7 +89,13 @@ impl ParamSpec {
             capability: None,
             mem_relevant,
             optimization: None,
+            aliases: &[],
         }
+    }
+
+    pub(super) const fn also(mut self, aliases: &'static [&'static str]) -> Self {
+        self.aliases = aliases;
+        self
     }
 
     pub(super) const fn needs(mut self, capability: &'static str) -> Self {
@@ -114,6 +122,37 @@ impl ParamSpec {
 
 pub fn lookup(name: &str) -> Option<&'static ParamSpec> {
     PARAMS.iter().find(|p| p.name == name)
+}
+
+/// The registry param whose flag an `extra_args` entry sets, as `(flag, param)`. Matches the
+/// `--flag` and `--flag=value` forms. The off switch of a default-on feature is allowed: it only
+/// turns the feature off, and `derive_baseline` writes it.
+fn registry_flag(arg: &str) -> Option<(&'static str, &'static str)> {
+    let head = arg.split_once('=').map_or(arg, |(h, _)| h);
+    PARAMS.iter().find_map(|spec| {
+        let own = match spec.flag {
+            FlagSpec::Flag(f) => Some(f),
+            FlagSpec::Variant(_) | FlagSpec::Env(_) => None,
+        };
+        let off_switch = spec
+            .optimization
+            .is_some_and(|o| matches!(o.off, OffValue::Flag(f) if f == head));
+        if off_switch {
+            return None;
+        }
+        own.into_iter()
+            .chain(spec.aliases.iter().copied())
+            .find(|f| *f == head)
+            .map(|f| (f, spec.name))
+    })
+}
+
+/// Reject a registry flag in `extra_args` (REQ-PROF-001/AC1): the typed param must be used, so
+/// the baseline can turn it off. `Err` is `(flag, param)`.
+pub fn check_extra_args(args: &[String]) -> Result<(), (&'static str, &'static str)> {
+    args.iter()
+        .find_map(|a| registry_flag(a))
+        .map_or(Ok(()), Err)
 }
 
 /// Check one profile param against the registry. `Err` holds what was expected.

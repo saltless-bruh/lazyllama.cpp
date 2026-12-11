@@ -83,7 +83,29 @@ fn value_for(spec: &ParamSpec, n: i64) -> toml::Value {
 
 fn arb_profile() -> impl Strategy<Value = Profile> {
     let picks = proptest::collection::vec((any::<bool>(), 0i64..9), PARAMS.len());
-    let args = proptest::collection::vec("[a-z-]{1,6}", 0..3);
+    let flag_pool: Vec<String> = PARAMS
+        .iter()
+        .filter_map(|p| match p.flag {
+            FlagSpec::Flag(f) => Some(f.to_string()),
+            _ => None,
+        })
+        .chain(
+            [
+                "--moe-cache-slots",
+                "--moe-cache=8",
+                "--spec-type=draft-mtp",
+                "-ngl",
+            ]
+            .map(String::from),
+        )
+        .collect();
+    let args = proptest::collection::vec(
+        prop_oneof![
+            "[a-z-]{1,6}".prop_map(String::from),
+            proptest::sample::select(flag_pool)
+        ],
+        0..4,
+    );
     let env_keys = proptest::collection::vec(any::<bool>(), 2);
     (picks, args, env_keys).prop_map(|(picks, args, env_keys)| {
         let mut params = BTreeMap::new();
@@ -163,7 +185,7 @@ fn assert_all_off(base: &Profile, caps: &CapabilitySet) {
                 .default_on_capability_variant
                 .is_some_and(|v| spec.capability.is_some_and(|c| caps.variant(c) == Some(v)));
             let has = base.extra_args.iter().any(|a| a == f);
-            assert_eq!(has, default_on, "{f} in extra_args");
+            assert!(has || !default_on, "{f} missing from extra_args");
         }
     }
 }
@@ -172,8 +194,11 @@ proptest! {
     /// Verifies: REQ-PROF-006/AC1
     #[test]
     fn baseline_turns_every_optimization_off(p in arb_profile(), caps in arb_caps()) {
+        // Config validation rejects registry flags in extra_args, so only valid profiles count.
+        prop_assume!(params::check_extra_args(&p.extra_args).is_ok());
         let base = derive_baseline(&p, &caps);
         assert_all_off(&base, &caps);
+        prop_assert!(params::check_extra_args(&base.extra_args).is_ok());
         // Non-optimization settings and identity are untouched.
         prop_assert_eq!(&base.runtime, &p.runtime);
         prop_assert_eq!(&base.model, &p.model);

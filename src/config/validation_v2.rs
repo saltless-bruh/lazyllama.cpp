@@ -272,6 +272,14 @@ fn validate_runtimes_and_profiles(cfg: &ConfigV2, file: &Path) -> Result<(), Con
             "the id of a runtime in [runtimes]",
             format!("{:?}", p.runtime),
         )?;
+        if let Err((flag, param)) = params::check_extra_args(&p.extra_args) {
+            return Err(ConfigError::at(
+                file,
+                &format!("profiles.{id}.extra_args"),
+                &format!("no registry flag; set the typed param `{param}` instead of `{flag}`"),
+                flag,
+            ));
+        }
         for (name, value) in &p.params {
             if let Err(expected) = params::check(name, value) {
                 return Err(ConfigError::at(
