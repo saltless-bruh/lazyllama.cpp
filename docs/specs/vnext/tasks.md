@@ -567,7 +567,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Files:** `src/runtime/preset.rs`, `tests/golden/presets/*.ini`
   - **Done when:** golden and determinism property tests pass; the fake runtime records `--models-max 1` and `--no-models-autoload`; a chat for an unloaded model is never auto-loaded by the runtime (the fake records no autoload); `status.value` mapping is tested; single-model argv includes `--alias`.
 
-- [ ] **T4.6 — Config migration v1 → v2**
+- [x] **T4.6 — Config migration v1 → v2**
   - **Reqs:** REQ-CFG-010, REQ-CFG-012, REQ-TST-001, REQ-MIG-007/AC7
   - **Depends:** T4.1, T4.3, T4.5
   - **Files:** `src/config/migrate.rs`, `tests/config_migrate.rs`

@@ -78,10 +78,17 @@ pub enum Command {
 pub enum ConfigCmd {
     /// Validate the config and print the effective values, secrets redacted (REQ-CFG-013).
     Check,
-    /// Convert a v1 config to v2.
-    Migrate(Later),
+    /// Convert a v1 config to v2 in place, keeping a numbered backup (REQ-CFG-010).
+    Migrate(MigrateArgs),
     /// Ask the daemon to reload its config.
     Reload,
+}
+
+#[derive(Args, Debug, Clone, Default)]
+pub struct MigrateArgs {
+    /// The router preset INI to turn into profiles (default: the config's `router_ini`).
+    #[arg(long, value_name = "PATH")]
+    pub router_ini: Option<std::path::PathBuf>,
 }
 
 #[derive(Subcommand, Debug)]

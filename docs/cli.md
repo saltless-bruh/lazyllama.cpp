@@ -33,6 +33,7 @@ command stops quietly with exit 0. Any other write error (for example a full dis
 | `lazyllama daemon [--allow-root]` | — | runs the daemon (see `docs/operations.md`) |
 | `lazyllama tui` | socket/loopback + `/admin/events` | — |
 | `lazyllama config check` | none (starts nothing) | `{"valid", "path", "source", "config"}`; secrets are `"***"` |
+| `lazyllama config migrate [--router-ini PATH]` | none (rewrites the config file) | `{"migrated", "backup", "router_ini_backup", "notes"}`; refusals exit 2 and write nothing |
 | `lazyllama config reload` | `POST /admin/config/reload` | `{"ok", "revision", "pending_restart"}`; an invalid new config exits 2 (`{"error":"CONFIG_INVALID","message"}`) and the daemon keeps the running config |
 | `lazyllama status` | `GET /v1/status` | the status object: `daemon_state`, `version`, `api_version`, `runtime{id, mode, commit, binary_hash_prefix, unknown_reason, health}`, `resident{profile, unit_state, since}`, `telemetry{vram_used_mb, vram_total_mb, ram_used_gb, ram_total_gb, gpu_util_pct}`, `startup_residency`, `tasks[{name, state, restarts, last_error}]`, plus `config{revision, pending_restart, last_error}` and the v0.2 fields |
 | `lazyllama model list` | `GET /v1/models` | `{"object":"list","data":[{"id",…}]}` |
@@ -48,4 +49,18 @@ the systemd unit in external mode. `process term|kill` send the start time and U
 daemon's own table; the daemon re-checks them and signals the exact PID.
 
 Not available in this version (exit 1): `runtime …`, `bench …`, `trace`, `tune …`,
-`profile show|apply|derive-baseline`, `config migrate|reload`.
+`profile show|apply|derive-baseline`.
+
+## config migrate
+
+`lazyllama [--config FILE] config migrate [--router-ini PATH]` converts a v1 config to schema v2
+in place. Every section of the router INI (`--router-ini`, else the config's `router_ini`)
+becomes `[profiles.<section>]`: keys the parameter registry knows become typed params, other
+keys go to `extra_args`, and `[*]` becomes `[runtimes.default.preset_globals]`. The v1
+`[profiles.X]` entry with the same ID supplies `est_vram_gb`/`est_ram_gb`. The old file is copied
+to `config.toml.v1.bak` (then `.v1.bak.1`, …), the INI is copied beside it, and the new file is
+written atomically with the old file's mode. The INI itself is only read. Keys v2 has no place for
+(`default_ngl`, `default_ctx`, `router_base`, `offload`) are listed as notes. It refuses, and
+writes nothing, for a literal `infer_bearer` or `control_token` (set `upstream.api_key_env` or
+`control_token_env`), a non-loopback `host`, an INI line it cannot map exactly, router sections
+that differ only by case, and a v1 file with sections but no `llama_server`.

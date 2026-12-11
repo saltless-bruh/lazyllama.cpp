@@ -11,6 +11,13 @@ All notable changes to this project are documented here. The format follows
   and `/v1/models` `owned_by` use the new name. See `docs/upgrade.md`.
 
 ### Added
+- Config migration v1 to v2 (T4.6, REQ-CFG-010, -012/AC1, REQ-MIG-007/AC7): `lazyllama config
+  migrate [--router-ini PATH]` turns each router INI section into a profile (registry keys become
+  typed params, other keys `extra_args`, `[*]` becomes `[runtimes.<id>].preset_globals`), keeps a
+  numbered backup of the config and a copy of the INI, and writes atomically. The preset generated
+  from the migrated file equals the INI. A v1 file is converted in memory with the same mapping
+  and writes nothing; its literal secrets still load with a warning, but `config migrate` refuses
+  them. A non-loopback `host` and router sections that differ only by case are `CONFIG_INVALID`.
 - Preset generation and router hardening (T4.5, REQ-RT-018, -022, -009; fixes BD-32). With no
   `router_ini` in the config the daemon writes the router preset from the TOML profiles to
   `$XDG_STATE_HOME/lazyllama/presets/<runtime>-<env hash>.ini` (sorted, atomic, one `.bak`); a

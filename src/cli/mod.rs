@@ -2,6 +2,7 @@
 pub mod args;
 pub mod catalog;
 pub mod config_check;
+pub mod config_migrate;
 pub mod control;
 pub mod output;
 pub mod session;
@@ -21,7 +22,9 @@ pub async fn run(mut cli: Cli) -> Exit {
         }
         Command::Tui => crate::tui::run::run_client(cli).await,
         Command::Config(ConfigCmd::Check) => config_check::run(cli.config.as_deref(), cli.json),
-        Command::Config(ConfigCmd::Migrate(_)) => output::not_available("config migrate", cli.json),
+        Command::Config(ConfigCmd::Migrate(a)) => {
+            config_migrate::run(cli.config.as_deref(), a.router_ini.as_deref(), cli.json)
+        }
         Command::Config(ConfigCmd::Reload) => {
             control::config_reload(cli.config.as_deref(), cli.json).await
         }

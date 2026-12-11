@@ -1,6 +1,6 @@
 //! Config loading: path resolution, TOML parsing entry points, path expansion, secrets.
 
-use super::from_v1::v1_to_v2_minimal;
+use super::migrate::{self, RouterIni};
 use super::profile_files::read_profile_files;
 use super::schema::{ConfigV1, Loaded, SCHEMA_VERSION_V2, SchemaVersion, Source};
 use super::schema_v2::ConfigV2;
@@ -99,9 +99,39 @@ fn parse_any(
                         .to_string(),
                 );
             }
-            Ok((v1_to_v2_minimal(v1), SchemaVersion::V1))
+            Ok((to_v2_in_memory(&v1, file, notes)?, SchemaVersion::V1))
         }
     }
+}
+
+/// The in-memory conversion of a v1 file (REQ-MIG-007/AC7): the same mapping `config migrate`
+/// writes. The router INI is read here, never written; one that cannot be read is a note and
+/// leaves zero router profiles, so an external-mode install still starts.
+fn to_v2_in_memory(
+    v1: &ConfigV1,
+    file: &Path,
+    notes: &mut Vec<String>,
+) -> Result<ConfigV2, ConfigError> {
+    let ini_text = v1
+        .router_ini
+        .as_deref()
+        .map(|p| (p, std::fs::read_to_string(p)));
+    let ri = match &ini_text {
+        Some((p, Ok(text))) => Some(RouterIni {
+            text,
+            path: Path::new(p),
+        }),
+        Some((p, Err(e))) => {
+            notes.push(format!(
+                "router_ini: cannot read {p}: {e}; no router profiles were read from it"
+            ));
+            None
+        }
+        None => None,
+    };
+    let (cfg, mut migrate_notes) = migrate::to_v2(v1, file, ri)?;
+    notes.append(&mut migrate_notes);
+    Ok(cfg)
 }
 
 fn parse_v2_raw(text: &str, file: &Path) -> Result<ConfigV2, ConfigError> {

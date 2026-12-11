@@ -133,3 +133,12 @@ on disk is invalid, so the daemon's error text is what you see.
 
 The daemon removes its socket and token on a clean stop. After a crash a leftover socket is
 detected and replaced at the next start; the lock is released by the kernel.
+
+## Migrating a v1 config
+
+A v1 config (no `schema_version`) still loads: it is converted in memory with the same mapping as
+`config migrate`, nothing is written, and the daemon logs a deprecation note. Its `router_ini` is
+read for its sections (they become profiles) and is still handed to the router unchanged. Run
+`lazyllama config migrate` to write the v2 file: the preset is then generated from the profiles
+into `$XDG_STATE_HOME/lazyllama/presets/`, and your `router.ini` is no longer used or changed. The
+old config and a copy of the INI are kept beside the new file. See `docs/cli.md`.

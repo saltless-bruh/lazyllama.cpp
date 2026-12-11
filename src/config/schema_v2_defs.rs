@@ -34,6 +34,10 @@ pub struct RuntimeDef {
     pub capability_overrides: BTreeMap<String, bool>,
     #[serde(default)]
     pub channel: Channel,
+    /// The `[*]` section of the router preset this runtime is given: keys written for every
+    /// model unless a model section sets the same key (REQ-CFG-010, T4.6).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub preset_globals: BTreeMap<String, String>,
 }
 
 fn yes() -> bool {

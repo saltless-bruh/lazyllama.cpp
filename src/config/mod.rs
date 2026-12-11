@@ -9,10 +9,13 @@
 )]
 
 mod availability;
-mod from_v1;
+mod ini;
 mod keys;
 pub mod legacy;
 mod loader;
+pub mod migrate;
+mod migrate_profiles;
+mod migrate_write;
 mod profile_files;
 pub mod reload;
 mod schema;

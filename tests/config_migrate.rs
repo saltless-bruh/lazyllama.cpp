@@ -1,0 +1,910 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::result_large_err)] // tests may unwrap: a panic is the failure signal
+//! T4.6: config migration v1 → v2 (REQ-CFG-010, REQ-CFG-012/AC1, REQ-MIG-007/AC7).
+mod common;
+
+use lazyllama::config::migrate::{self, RouterIni};
+use lazyllama::config::{self, ConfigError, ConfigV1, ConfigV2, Env, SchemaVersion, parse_v2};
+use lazyllama::runtime::preset::{self, PresetEntry, PresetFormat};
+use lazyllama::runtime::resolved::{ResolvedArgs, resolve_args};
+use proptest::prelude::*;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const KNOWN_GOOD: &str = include_str!("fixtures/router/known-good.ini");
+const SECRET: &str = "s3cr3t-value-0123456789";
+
+fn env(k: &str) -> Option<String> {
+    (k == "HOME").then(|| "/h".to_string())
+}
+const ENV: Env = &env;
+
+type Ini = BTreeMap<String, BTreeMap<String, String>>;
+
+/// The known-good INI with its placeholders filled in.
+fn known_good() -> String {
+    KNOWN_GOOD
+        .replace("${MODELS_DIR}", "/m")
+        .replace("${HOME}", "/h")
+}
+
+/// A v1 config whose `router_ini` is `ini`.
+fn v1_text(ini: &Path) -> String {
+    format!(
+        "control_port = 8765\nport = 8080\nllama_server = \"/opt/rt/llama-server\"\n\
+         router_ini = \"{}\"\nruntime_process_mode = \"managed\"\n\n\
+         [profiles.A_STD]\nmodel = \"/m/llama.cpp/models/Qwen3.5-9B-MTP-UD-Q5_K_XL.gguf\"\n\
+         est_vram_gb = 7.5\nest_ram_gb = 2.0\n",
+        ini.display()
+    )
+}
+
+struct Site {
+    dir: tempfile::TempDir,
+    config: PathBuf,
+    ini: PathBuf,
+}
+
+impl Site {
+    fn new(config_text: impl Fn(&Path) -> String, ini_text: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let ini = dir.path().join("router.ini");
+        std::fs::write(&ini, ini_text).unwrap();
+        let config = dir.path().join("config.toml");
+        std::fs::write(&config, config_text(&ini)).unwrap();
+        Site { dir, config, ini }
+    }
+    fn known_good() -> Self {
+        Self::new(v1_text, &known_good())
+    }
+    fn names(&self) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(self.dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+    /// Every file in the dir with its bytes: proves nothing was written or changed.
+    fn snapshot(&self) -> BTreeMap<String, Vec<u8>> {
+        self.names()
+            .into_iter()
+            .map(|n| {
+                let b = std::fs::read(self.dir.path().join(&n)).unwrap();
+                (n, b)
+            })
+            .collect()
+    }
+    fn migrate(&self) -> Result<migrate::MigrateReport, ConfigError> {
+        migrate::write(&self.config, None, ENV)
+    }
+    fn migrated(&self) -> ConfigV2 {
+        self.migrate().unwrap();
+        let text = std::fs::read_to_string(&self.config).unwrap();
+        parse_v2(&text, &self.config, ENV).unwrap()
+    }
+}
+
+fn v1(text: &str) -> ConfigV1 {
+    config::parse(text, Path::new("/cfg/config.toml"), ENV).unwrap()
+}
+
+fn to_v2(text: &str, ini: Option<&str>) -> Result<(ConfigV2, Vec<String>), ConfigError> {
+    let ini_path = Path::new("/cfg/router.ini");
+    migrate::to_v2(
+        &v1(text),
+        Path::new("/cfg/config.toml"),
+        ini.map(|t| RouterIni {
+            text: t,
+            path: ini_path,
+        }),
+    )
+}
+
+/// Parse an INI the way the router reads it: `[section]`, `key = value`, whole-line `;` and `#`
+/// comments, ` ;` starts a trailing comment.
+fn parse_ini(text: &str) -> Ini {
+    let mut out: Ini = BTreeMap::new();
+    let mut section = String::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name.trim().to_string();
+            out.entry(section.clone()).or_default();
+        } else if let Some((k, v)) = line.split_once('=') {
+            let v = v.split_once(" ;").map_or(v, |(head, _)| head);
+            out.entry(section.clone())
+                .or_default()
+                .insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    out
+}
+
+/// The preset the daemon generates for the migrated config: the same `render` call with the
+/// same format, the runtime's `[*]` globals and the profiles of that runtime.
+fn generated_preset(cfg: &ConfigV2, runtime: &str) -> String {
+    let resolved: Vec<(String, PathBuf, ResolvedArgs)> = cfg
+        .profiles
+        .iter()
+        .filter(|(_, p)| p.runtime == runtime)
+        .map(|(id, p)| (id.clone(), p.model.clone(), resolve_args(p).unwrap()))
+        .collect();
+    let entries: Vec<PresetEntry<'_>> = resolved
+        .iter()
+        .map(|(id, model, args)| PresetEntry { id, model, args })
+        .collect();
+    let globals: Vec<(String, String)> = cfg
+        .runtimes
+        .get(runtime)
+        .map(|r| r.preset_globals.clone().into_iter().collect())
+        .unwrap_or_default();
+    preset::render(PresetFormat::UPSTREAM_ROUTER, &entries, &globals).unwrap()
+}
+
+/// The comparison rule of REQ-CFG-010/AC2: same sections, same keys, same values. The only
+/// normalization: a registry param written with a short spelling in a model section is
+/// rendered with the registry's own long spelling (`ngl` → `n-gpu-layers`); `[*]` keys and
+/// every value are compared as written.
+fn canonical(ini: &Ini) -> Ini {
+    fn long(k: &str) -> &str {
+        match k {
+            "ngl" => "n-gpu-layers",
+            "c" => "ctx-size",
+            "ot" => "override-tensor",
+            other => other,
+        }
+    }
+    ini.iter()
+        .map(|(s, kv)| {
+            let kv = kv
+                .iter()
+                .map(|(k, v)| {
+                    let k = if s == "*" { k.as_str() } else { long(k) };
+                    (k.to_string(), v.clone())
+                })
+                .collect();
+            (s.clone(), kv)
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------------ AC1: valid v2
+
+/// Verifies: REQ-CFG-010/AC1
+#[test]
+fn known_good_ini_migrates_to_valid_v2() {
+    let site = Site::known_good();
+    let report = site.migrate().unwrap();
+    assert!(report.backup.exists());
+    let text = std::fs::read_to_string(&site.config).unwrap();
+    // The file is v2, and the loader accepts it as v2 (same validation as any v2 file).
+    let loaded = config::load(Some(&site.config), ENV).unwrap();
+    assert_eq!(loaded.version, SchemaVersion::V2, "{text}");
+    let cfg = loaded.config;
+    assert_eq!(
+        cfg.profiles.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["A_FOCUS", "A_STD", "B"],
+        "every router section is a profile, case kept"
+    );
+    let a = &cfg.profiles["A_STD"];
+    assert_eq!(a.runtime, "default");
+    assert_eq!(
+        a.model,
+        Path::new("/m/llama.cpp/models/Qwen3.5-9B-MTP-UD-Q5_K_XL.gguf")
+    );
+    assert_eq!(a.params["ctx_size"], toml::Value::Integer(65536));
+    assert_eq!(
+        a.est_vram_gb,
+        Some(7.5),
+        "the v1 [profiles.A_STD] entry is merged"
+    );
+    assert_eq!(a.est_ram_gb, Some(2.0));
+    let f = &cfg.profiles["A_FOCUS"];
+    assert_eq!(f.params["ubatch"], toml::Value::Integer(512));
+    assert_eq!(
+        f.extra_args,
+        ["--stop-timeout", "300"],
+        "a key outside the registry"
+    );
+    let b = &cfg.profiles["B"];
+    assert_eq!(
+        b.params["override_tensor"],
+        toml::Value::Array(vec![toml::Value::String(".ffn_.*_exps.=CPU".into())])
+    );
+    let rt = &cfg.runtimes["default"];
+    assert_eq!(rt.server, Path::new("/opt/rt/llama-server"));
+    assert_eq!(
+        rt.preset_globals["flash-attn"], "on",
+        "[*] becomes runtime globals"
+    );
+    assert_eq!(rt.preset_globals["ngl"], "99");
+    assert_eq!(cfg.daemon.port, 8765);
+    assert_eq!(cfg.upstream.port, 8080);
+    assert!(
+        !text.contains("router_ini") && !text.contains("legacy"),
+        "the v1 router_ini key does not survive: {text}"
+    );
+    assert!(
+        report.notes.iter().any(|n| n.contains("router_ini")),
+        "the operator is told the INI is no longer used: {:?}",
+        report.notes
+    );
+}
+
+// ------------------------------------------------------------------ AC2: round trip
+
+/// Verifies: REQ-CFG-010/AC2
+#[test]
+fn preset_of_migrated_known_good_equals_the_original_ini() {
+    let site = Site::known_good();
+    let cfg = site.migrated();
+    let original = parse_ini(&known_good());
+    let generated = generated_preset(&cfg, "default");
+    assert_eq!(
+        canonical(&parse_ini(&generated)),
+        canonical(&original),
+        "generated:\n{generated}"
+    );
+    // No normalization was needed for this fixture.
+    assert_eq!(parse_ini(&generated), original);
+}
+
+fn section_id() -> impl Strategy<Value = String> {
+    "[A-Za-z][A-Za-z0-9_.-]{0,9}"
+}
+
+/// One generated model-section key: `(key, value)` pools by how the registry treats the key.
+fn section_key() -> impl Strategy<Value = (String, String)> {
+    prop_oneof![
+        (0u32..2_000_000).prop_map(|n| ("ctx-size".to_string(), n.to_string())),
+        (0u32..8192).prop_map(|n| ("ubatch-size".to_string(), n.to_string())),
+        (0u32..8192).prop_map(|n| ("batch-size".to_string(), n.to_string())),
+        (-1i32..200).prop_map(|n| ("n-gpu-layers".to_string(), n.to_string())),
+        (-1i32..64).prop_map(|n| ("threads".to_string(), n.to_string())),
+        prop::sample::select(vec!["on", "off", "auto"])
+            .prop_map(|v| ("flash-attn".to_string(), v.to_string())),
+        prop::sample::select(vec!["q8_0", "f16", "q4_0"])
+            .prop_map(|v| ("cache-type-k".to_string(), v.to_string())),
+        prop::sample::select(vec!["a=CPU", ".ffn_.*_exps.=CPU", "a=CPU,b=CUDA0"])
+            .prop_map(|v| ("override-tensor".to_string(), v.to_string())),
+        Just(("mlock".to_string(), "true".to_string())),
+        prop::sample::select(vec!["0.25", "2.5", "10000.5"])
+            .prop_map(|v| ("rope-freq-base".to_string(), v.to_string())),
+        // Short spellings of registry params (never also set in `[*]`, see `global_key`).
+        (-1i32..200).prop_map(|n| ("ngl".to_string(), n.to_string())),
+        (0u32..9000).prop_map(|n| ("c".to_string(), n.to_string())),
+        Just(("ot".to_string(), "x=CPU".to_string())),
+        // Keys the registry does not know.
+        (0u32..900).prop_map(|n| ("stop-timeout".to_string(), n.to_string())),
+        Just(("load-on-startup".to_string(), "true".to_string())),
+        Just((
+            "custom-flag".to_string(),
+            "some value, with spaces".to_string()
+        )),
+        Just(("custom-neg".to_string(), "-5".to_string())),
+        Just(("custom-flagish".to_string(), "-abc".to_string())),
+        Just(("custom-eq".to_string(), "a=b".to_string())),
+    ]
+}
+
+fn global_key() -> impl Strategy<Value = (String, String)> {
+    prop::sample::select(vec![
+        ("flash-attn", "on"),
+        ("threads", "7"),
+        ("batch-size", "2048"),
+        ("stop-timeout", "60"),
+        ("x-global", "1"),
+    ])
+    .prop_map(|(k, v)| (k.to_string(), v.to_string()))
+}
+
+/// Two section names that differ only by case would be rejected, so keep the first.
+fn unique_ids(ids: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    ids.into_iter()
+        .filter(|i| seen.insert(i.to_ascii_lowercase()))
+        .collect()
+}
+
+fn ini_text(globals: &[(String, String)], sections: &[(String, Vec<(String, String)>)]) -> String {
+    let mut out = String::from("; generated router.ini\n");
+    if !globals.is_empty() {
+        out.push_str("[*]\n");
+        for (k, v) in globals {
+            out.push_str(&format!("{k} = {v}   ; trailing comment\n"));
+        }
+        out.push('\n');
+    }
+    for (id, keys) in sections {
+        out.push_str(&format!("[{id}]\n# a comment\nmodel = /m/{id}.gguf\n"));
+        for (k, v) in keys {
+            out.push_str(&format!("{k}={v}\n"));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Verifies: REQ-CFG-010/AC2
+    #[test]
+    fn preset_of_migrated_equals_original_ini(
+        ids in prop::collection::vec(section_id(), 1..5),
+        key_sets in prop::collection::vec(prop::collection::btree_map(
+            section_key().prop_map(|(k, _)| k), Just(()), 0..8), 5),
+        vals in prop::collection::vec(section_key(), 40),
+        globals in prop::collection::btree_map(global_key().prop_map(|(k, _)| k), Just(()), 0..4),
+    ) {
+        // Pick values by key from the generated pool so each key has a valid value.
+        let by_key: BTreeMap<String, String> = vals.into_iter().collect();
+        let globals: Vec<(String, String)> = globals
+            .keys()
+            .map(|k| {
+                let v = match k.as_str() { "flash-attn" => "on", "threads" => "7",
+                    "batch-size" => "2048", "stop-timeout" => "60", _ => "1" };
+                (k.clone(), v.to_string())
+            })
+            .collect();
+        let ids = unique_ids(ids);
+        let sections: Vec<(String, Vec<(String, String)>)> = ids
+            .iter()
+            .zip(key_sets)
+            .map(|(id, mut keys)| {
+                // One setting under two spellings is refused (see the short-spelling test).
+                for (short, long) in [("ngl", "n-gpu-layers"), ("c", "ctx-size"), ("ot", "override-tensor")] {
+                    if keys.contains_key(long) {
+                        keys.remove(short);
+                    }
+                }
+                let kv = keys
+                    .keys()
+                    .map(|k| (k.clone(), by_key.get(k).cloned().unwrap_or_else(|| default_value(k))))
+                    .collect();
+                (id.clone(), kv)
+            })
+            .collect();
+        let text = ini_text(&globals, &sections);
+        let (cfg, _notes) = to_v2(
+            "control_port = 8765\nport = 8080\nllama_server = \"/opt/rt/llama-server\"\n",
+            Some(&text),
+        ).unwrap_or_else(|e| panic!("{e}\n--- ini ---\n{text}"));
+        let generated = generated_preset(&cfg, "default");
+        prop_assert_eq!(
+            canonical(&parse_ini(&generated)),
+            canonical(&parse_ini(&text)),
+            "ini:\n{}\ngenerated:\n{}", text, generated
+        );
+        // The result is a valid v2 file once written.
+        let doc = toml::to_string(&cfg).unwrap();
+        parse_v2(&doc, Path::new("/cfg/config.toml"), ENV)
+            .unwrap_or_else(|e| panic!("{e}\n{doc}"));
+    }
+}
+
+/// A valid value for a section key the value pool did not produce.
+fn default_value(key: &str) -> String {
+    match key {
+        "ctx-size" | "ubatch-size" | "batch-size" | "c" | "stop-timeout" => "512".into(),
+        "n-gpu-layers" | "ngl" | "threads" => "8".into(),
+        "flash-attn" => "on".into(),
+        "cache-type-k" => "q8_0".into(),
+        "override-tensor" | "ot" => "a=CPU".into(),
+        "mlock" | "load-on-startup" => "true".into(),
+        "rope-freq-base" => "2.5".into(),
+        "custom-neg" => "-5".into(),
+        "custom-flagish" => "-abc".into(),
+        "custom-eq" => "a=b".into(),
+        _ => "some value, with spaces".into(),
+    }
+}
+
+// ------------------------------------------------------------------ AC3: backup, atomic
+
+/// Verifies: REQ-CFG-010/AC3, REQ-CFG-012/AC1
+#[test]
+fn migrate_backs_up_and_writes_atomically() {
+    use std::os::unix::fs::PermissionsExt;
+    let site = Site::known_good();
+    let before = std::fs::read(&site.config).unwrap();
+    let ini_before = std::fs::read(&site.ini).unwrap();
+    std::fs::set_permissions(&site.config, std::fs::Permissions::from_mode(0o640)).unwrap();
+    // An older backup is never overwritten: the new one gets the next free name.
+    let old = site.dir.path().join("config.toml.v1.bak");
+    std::fs::write(&old, "older backup").unwrap();
+
+    let report = site.migrate().unwrap();
+
+    assert_ne!(report.backup, old);
+    assert_eq!(
+        std::fs::read(&report.backup).unwrap(),
+        before,
+        "backup holds the v1 bytes"
+    );
+    assert_eq!(std::fs::read(&old).unwrap(), b"older backup");
+    let ini_backup = report
+        .router_ini_backup
+        .expect("the router INI is backed up too");
+    assert_eq!(std::fs::read(&ini_backup).unwrap(), ini_before);
+    assert_eq!(
+        ini_backup.parent(),
+        site.config.parent(),
+        "the copy sits beside the config, not in the INI's directory"
+    );
+    assert_eq!(
+        std::fs::read(&site.ini).unwrap(),
+        ini_before,
+        "the router INI is read only"
+    );
+    assert_ne!(
+        std::fs::read(&site.config).unwrap(),
+        before,
+        "the config is rewritten"
+    );
+    let mode = std::fs::metadata(&site.config)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o640, "the file mode is kept");
+    assert!(
+        site.names().iter().all(|n| !n.contains(".tmp")),
+        "no temp file is left: {:?}",
+        site.names()
+    );
+}
+
+/// Verifies: REQ-CFG-010/AC3, REQ-CFG-012/AC1
+#[test]
+fn a_refused_migration_writes_nothing() {
+    // Already v2: nothing to migrate.
+    let site = Site::known_good();
+    site.migrate().unwrap();
+    let snap = site.snapshot();
+    let e = site.migrate().unwrap_err();
+    assert!(e.to_string().contains("schema_version"), "{e}");
+    assert_eq!(site.snapshot(), snap, "no second backup, no rewrite");
+
+    // A refusal before the write leaves no backup and no temp file either.
+    let site = Site::new(
+        |ini| {
+            format!(
+                "{}infer_bearer = \"{SECRET}\"\n",
+                v1_text(ini)
+                    .replace("[profiles", "#[profiles")
+                    .split("#[profiles")
+                    .next()
+                    .unwrap()
+            )
+        },
+        &known_good(),
+    );
+    let snap = site.snapshot();
+    assert!(site.migrate().is_err());
+    assert_eq!(site.snapshot(), snap);
+}
+
+// ------------------------------------------------------------------ MIG-007/AC7
+
+/// Verifies: REQ-MIG-007/AC7, REQ-CFG-010/AC3
+#[test]
+fn loading_v1_writes_nothing() {
+    let site = Site::known_good();
+    let snap = site.snapshot();
+    let loaded = config::load(Some(&site.config), ENV).unwrap();
+    assert_eq!(loaded.version, SchemaVersion::V1);
+    assert_eq!(site.snapshot(), snap, "no file written, changed or added");
+    assert!(
+        loaded.notes.iter().any(|n| n.contains("deprecated")),
+        "{:?}",
+        loaded.notes
+    );
+    // The daemon runs on the same mapping `config migrate` writes.
+    let cfg = loaded.config;
+    assert_eq!(
+        cfg.profiles.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["A_FOCUS", "A_STD", "B"]
+    );
+    assert_eq!(cfg.profiles["A_STD"].est_vram_gb, Some(7.5));
+    assert!(
+        cfg.legacy.router_ini.is_some(),
+        "the operator's INI is still passed to the router"
+    );
+}
+
+/// Verifies: REQ-MIG-007/AC7
+#[test]
+fn v1_without_router_ini_converts_and_starts() {
+    // No router_ini at all (external mode): the v1 profiles are the profiles, no router ones.
+    let text = "control_port = 8765\nport = 8080\n\n[profiles.A]\nmodel = \"/m/a.gguf\"\n";
+    let (cfg, _) = to_v2(text, None).unwrap();
+    assert_eq!(cfg.profiles.keys().collect::<Vec<_>>(), ["A"]);
+    let site = Site::new(|_| text.to_string(), "");
+    let loaded = config::load(Some(&site.config), ENV).unwrap();
+    assert_eq!(loaded.config.profiles.len(), 1);
+
+    // A router_ini that is empty, or that does not exist: zero router profiles, still loads.
+    let with_ini = "control_port = 8765\nport = 8080\nrouter_ini = \"/nope/router.ini\"\n";
+    let site = Site::new(|_| with_ini.to_string(), "");
+    let loaded = config::load(Some(&site.config), ENV).unwrap();
+    assert!(loaded.config.profiles.is_empty());
+    assert!(
+        loaded
+            .notes
+            .iter()
+            .any(|n| n.contains("router_ini") && n.contains("/nope/router.ini")),
+        "{:?}",
+        loaded.notes
+    );
+    let empty = Site::new(v1_text_without_profiles, "; nothing here\n");
+    let loaded = config::load(Some(&empty.config), ENV).unwrap();
+    assert!(loaded.config.profiles.is_empty());
+    // `config migrate` is stricter than a load: it never drops what it cannot read.
+    assert!(migrate::write(&site.config, None, ENV).is_err());
+}
+
+fn v1_text_without_profiles(ini: &Path) -> String {
+    format!(
+        "control_port = 8765\nport = 8080\nrouter_ini = \"{}\"\n",
+        ini.display()
+    )
+}
+
+/// Verifies: REQ-MIG-007/AC7
+#[tokio::test]
+async fn a_daemon_on_a_v1_config_without_router_ini_lists_the_profiles_with_a_model_file() {
+    let models = tempfile::tempdir().unwrap();
+    let gguf = models.path().join("a.gguf");
+    std::fs::write(&gguf, b"GGUF").unwrap();
+    let d = common::DaemonProc::start_setsid(&format!(
+        "[profiles.A]\nmodel = \"{}\"\nest_vram_gb = 1.0\nest_ram_gb = 1.0\n",
+        gguf.display()
+    ));
+    assert_eq!(
+        d.wait_healthz(std::time::Duration::from_secs(10)).await,
+        200,
+        "{}",
+        d.log()
+    );
+    let body: serde_json::Value = reqwest::get(d.url("/v1/models"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ids: Vec<&str> = body["data"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{body}"))
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["A"], "{body}");
+}
+
+// ------------------------------------------------------------------ Review Focus 2
+
+/// Verifies: REQ-CFG-009/AC2, REQ-CFG-010/AC1
+#[test]
+fn case_only_duplicate_sections_are_rejected() {
+    let ini = "[B]\nmodel = /m/b.gguf\n\n[b]\nmodel = /m/b2.gguf\n";
+    let e = to_v2("control_port = 8765\n", Some(ini))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("`B`") && e.contains("`b`"),
+        "both names appear: {e}"
+    );
+    assert!(
+        e.contains("CONFIG_INVALID") || e.contains("ignoring ASCII case"),
+        "{e}"
+    );
+
+    // At load: the daemon would not start on it.
+    let site = Site::new(|ini| format!("{}\n", v1_text_without_profiles(ini)), ini);
+    let e = config::load(Some(&site.config), ENV)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("`B`") && e.contains("`b`"), "{e}");
+
+    // At `config migrate`: nothing is written, not even a backup.
+    let snap = site.snapshot();
+    let e = site.migrate().unwrap_err().to_string();
+    assert!(e.contains("`B`") && e.contains("`b`"), "{e}");
+    assert_eq!(site.snapshot(), snap);
+
+    // A v1 profile that differs from a router section only by case is the same clash.
+    let e = to_v2(
+        "[profiles.a_std]\nmodel = \"/m/x.gguf\"\n",
+        Some("[A_STD]\nmodel = /m/x.gguf\n"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("`a_std`") && e.contains("`A_STD`"), "{e}");
+}
+
+// ------------------------------------------------------------------ the mapping
+
+const ALL_KEYS: &str = r#"
+port = 9080
+host = "127.0.0.1"
+control_port = 9765
+service_name = "my-router"
+default_ngl = 20
+default_ctx = 4096
+router_base = "http://127.0.0.1:9080"
+reserve_vram_gb = 1.5
+reserve_ram_gb = 2.5
+control_token_env = "LL_TOKEN"
+client_key_env = "LL_CLIENT"
+allow_query_token = true
+max_body_bytes = 1048576
+runtime_process_mode = "managed"
+llama_server = "/opt/rt/llama-server"
+preload_profile = "A"
+
+[timeouts]
+connect_ms = 1000
+first_byte_ms = 2000
+idle_ms = 3000
+
+[process]
+term_grace_ms = 4000
+
+[profiles.A]
+model = "/m/a.gguf"
+offload = true
+est_vram_gb = 3.0
+est_ram_gb = 4.0
+"#;
+
+/// Verifies: REQ-CFG-010/AC1, REQ-MIG-007/AC7
+#[test]
+fn every_v1_key_maps_to_v2_or_is_noted() {
+    let (cfg, notes) = to_v2(ALL_KEYS, None).unwrap();
+    assert_eq!(cfg.upstream.port, 9080);
+    assert_eq!(cfg.daemon.port, 9765);
+    assert_eq!(
+        cfg.runtimes["default"].server,
+        Path::new("/opt/rt/llama-server")
+    );
+    assert_eq!(cfg.daemon.default_runtime.as_deref(), Some("default"));
+    assert_eq!(
+        cfg.daemon.runtime_process_mode,
+        Some(config::ProcessMode::Managed)
+    );
+    assert_eq!(cfg.daemon.service_name.as_deref(), Some("my-router"));
+    assert_eq!(cfg.daemon.preload_profile.as_deref(), Some("A"));
+    assert_eq!(cfg.daemon.timeouts.first_byte_ms, 2000);
+    assert_eq!(cfg.daemon.process.term_grace_ms, 4000);
+    assert_eq!(cfg.daemon.max_body_bytes, 1_048_576);
+    assert!(cfg.daemon.allow_query_token);
+    assert_eq!(cfg.security.control_token_env.as_deref(), Some("LL_TOKEN"));
+    assert_eq!(cfg.security.client_key_env.as_deref(), Some("LL_CLIENT"));
+    assert!(!cfg.security.require_auth, "a v1 file never required auth");
+    assert_eq!(cfg.oracle.reserve_vram_gb, Some(1.5));
+    assert_eq!(cfg.oracle.reserve_ram_gb, Some(2.5));
+    for key in ["default_ngl", "default_ctx", "router_base", "offload"] {
+        assert!(
+            notes.iter().any(|n| n.contains(key)),
+            "{key} has no v2 key, so a note says it was dropped: {notes:?}"
+        );
+    }
+    // In memory the daemon still reads the v1-only values.
+    assert_eq!(cfg.legacy.default_ngl, Some(20));
+    assert_eq!(cfg.legacy.default_ctx, Some(4096));
+    assert!(cfg.legacy.offload_profiles.contains("A"));
+    // The written form validates and carries none of them.
+    let mut written = cfg.clone();
+    written.legacy = Default::default();
+    let doc = toml::to_string(&written).unwrap();
+    parse_v2(&doc, Path::new("/cfg/config.toml"), ENV).unwrap_or_else(|e| panic!("{e}\n{doc}"));
+}
+
+/// Verifies: REQ-CFG-010/AC1, REQ-SEC-006/AC1
+#[test]
+fn a_non_loopback_host_is_an_error_naming_the_key() {
+    for host in ["0.0.0.0", "192.168.1.5", "example.com", "::"] {
+        let e = to_v2(&format!("host = \"{host}\"\n"), None).unwrap_err();
+        assert_eq!(e.key, "host", "{host}: {e}");
+        assert!(e.to_string().contains(host), "{e}");
+    }
+    for host in ["127.0.0.1", "localhost", "::1", "127.0.0.2"] {
+        to_v2(&format!("host = \"{host}\"\n"), None).unwrap_or_else(|e| panic!("{host}: {e}"));
+    }
+}
+
+/// Verifies: REQ-SEC-003/AC4, REQ-CFG-010/AC1
+#[test]
+fn literal_secrets_load_with_a_warning_and_migrate_refuses_without_printing_them() {
+    for (key, hint) in [
+        ("infer_bearer", "upstream.api_key_env"),
+        ("control_token", "control_token_env"),
+    ] {
+        let text = format!("{key} = \"{SECRET}\"\n");
+        let (cfg, notes) = to_v2(&text, None).unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains(key) && n.contains("deprecated")),
+            "{key}: {notes:?}"
+        );
+        assert!(notes.iter().all(|n| !n.contains(SECRET)), "{notes:?}");
+        assert!(cfg.legacy.infer_bearer.is_some() || cfg.legacy.control_token.is_some());
+        // The in-memory value keeps the secret for the daemon; the written form never has it.
+        let mut written = cfg.clone();
+        written.legacy = Default::default();
+        assert!(!toml::to_string(&written).unwrap().contains(SECRET));
+
+        let site = Site::new(|_| text.clone(), "");
+        let snap = site.snapshot();
+        let e = site.migrate().unwrap_err();
+        assert!(e.to_string().contains(hint), "{e}");
+        assert!(!format!("{e:?}").contains(SECRET) && !e.to_string().contains(SECRET));
+        assert_eq!(site.snapshot(), snap, "nothing written");
+    }
+}
+
+/// Verifies: REQ-CFG-010/AC1, REQ-CFG-004/AC1
+#[test]
+fn router_ini_problems_are_errors_that_name_the_line() {
+    let cases: [(&str, &str, usize); 7] = [
+        (
+            "[A]\nmodel = /m/a.gguf\nctx-size = 1\nctx-size = 2\n",
+            "ctx-size",
+            4,
+        ),
+        ("[A]\nmodel = /m/a.gguf\njust-a-word\n", "just-a-word", 3),
+        ("[A]\nmodel = /m/a.gguf\n[A]\nmodel = /m/a.gguf\n", "A", 3),
+        ("[bad name]\nmodel = /m/a.gguf\n", "bad name", 1),
+        ("[A]\nctx-size = 1\n", "model", 1),
+        ("[A\nmodel = /m/a.gguf\n", "[A", 1),
+        ("[A]\nmodel = /m/a.gguf\nctx-size = 12x\n", "ctx-size", 3),
+    ];
+    for (ini, needle, line) in cases {
+        let e = to_v2("control_port = 8765\n", Some(ini)).expect_err(ini);
+        assert!(e.to_string().contains(needle), "{needle}: {e}");
+        assert_eq!(e.line, Some(line), "{ini:?}: {e}");
+        assert_eq!(e.file, Path::new("/cfg/router.ini"), "{e}");
+    }
+    // A registry key the registry cannot express exactly is refused, never passed through.
+    let e = to_v2(
+        "control_port = 8765\n",
+        Some("[A]\nmodel = /m/a.gguf\nno-jinja = true\n"),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("no-jinja"), "{e}");
+}
+
+/// Verifies: REQ-CFG-010/AC1
+#[test]
+fn a_short_spelling_that_overrides_a_global_is_refused() {
+    let ini = "[*]\nngl = 99\n\n[A]\nmodel = /m/a.gguf\nngl = 20\n";
+    let e = to_v2("control_port = 8765\n", Some(ini)).unwrap_err();
+    assert!(
+        e.to_string().contains("ngl") && e.to_string().contains("n-gpu-layers"),
+        "{e}"
+    );
+    // One setting under two spellings in a section is refused too.
+    let e = to_v2(
+        "control_port = 8765\n",
+        Some("[A]\nmodel = /m/a.gguf\nngl = 20\nn-gpu-layers = 21\n"),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("both set"), "{e}");
+    assert_eq!(e.line, Some(4));
+    // Without the clash a short spelling maps to the registry param.
+    let (cfg, _) = to_v2(
+        "control_port = 8765\nllama_server = \"/x/ls\"\n",
+        Some("[A]\nmodel = /m/a.gguf\nngl = 20\n"),
+    )
+    .unwrap();
+    assert_eq!(cfg.profiles["A"].params["ngl"], toml::Value::Integer(20));
+}
+
+/// Verifies: REQ-CFG-010/AC1
+#[test]
+fn router_sections_need_a_runtime_to_belong_to() {
+    // No llama_server: a v1 external install. The in-memory conversion still works, but a
+    // written v2 file could not validate, so `config migrate` says what to add.
+    let text = "control_port = 8765\n";
+    let ini = "[A]\nmodel = /m/a.gguf\n";
+    to_v2(text, Some(ini)).unwrap();
+    let site = Site::new(
+        |ini| format!("{text}router_ini = \"{}\"\n", ini.display()),
+        ini,
+    );
+    let snap = site.snapshot();
+    let e = site.migrate().unwrap_err();
+    assert!(e.to_string().contains("llama_server"), "{e}");
+    assert_eq!(site.snapshot(), snap);
+}
+
+/// Verifies: REQ-CFG-010/AC1
+#[test]
+fn a_v1_profile_without_a_router_section_is_kept_and_a_model_clash_is_noted() {
+    let text = "control_port = 8765\nllama_server = \"/x/ls\"\n\n\
+                [profiles.OnlyV1]\nmodel = \"/m/v1.gguf\"\n\n\
+                [profiles.A]\nmodel = \"/m/old.gguf\"\n";
+    let (cfg, notes) = to_v2(text, Some("[A]\nmodel = /m/new.gguf\n")).unwrap();
+    assert_eq!(cfg.profiles["OnlyV1"].model, Path::new("/m/v1.gguf"));
+    assert_eq!(
+        cfg.profiles["A"].model,
+        Path::new("/m/new.gguf"),
+        "the router's model runs"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("A") && n.contains("old.gguf")),
+        "{notes:?}"
+    );
+}
+
+// ------------------------------------------------------------------ the CLI
+
+fn cli(site: &Site, args: &[&str]) -> std::process::Output {
+    assert_cmd::Command::cargo_bin("lazyllama")
+        .unwrap()
+        .arg("--config")
+        .arg(&site.config)
+        .args(args)
+        .env("HOME", site.dir.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .timeout(std::time::Duration::from_secs(30))
+        .output()
+        .unwrap()
+}
+
+/// Verifies: REQ-CFG-010/AC1, REQ-CFG-010/AC3
+#[test]
+fn config_migrate_command_writes_the_file_and_reports() {
+    let site = Site::known_good();
+    let before = std::fs::read(&site.config).unwrap();
+    let ini = site.ini.display().to_string();
+    let out = cli(&site, &["config", "migrate", "--router-ini", &ini]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("config.toml.v1.bak"),
+        "the backup is named: {stdout}"
+    );
+    assert_eq!(
+        config::load(Some(&site.config), ENV).unwrap().version,
+        SchemaVersion::V2
+    );
+    assert!(
+        site.names()
+            .iter()
+            .any(|n| std::fs::read(site.dir.path().join(n)).unwrap() == before)
+    );
+
+    // Again: already v2, exit 2 and nothing changes.
+    let snap = site.snapshot();
+    let out = cli(&site, &["config", "migrate"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(site.snapshot(), snap);
+}
+
+/// Verifies: REQ-CFG-010/AC1, REQ-SEC-003/AC4
+#[test]
+fn config_migrate_command_never_prints_a_secret() {
+    let site = Site::new(|_| format!("infer_bearer = \"{SECRET}\"\n"), "");
+    let out = cli(&site, &["config", "migrate"]);
+    assert_eq!(out.status.code(), Some(2));
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!all.contains(SECRET), "{all}");
+    assert!(all.contains("upstream.api_key_env"), "{all}");
+}

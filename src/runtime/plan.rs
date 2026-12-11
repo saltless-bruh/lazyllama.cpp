@@ -118,7 +118,13 @@ impl Instances {
             .iter()
             .map(|(id, model, args)| PresetEntry { id, model, args })
             .collect();
-        let text = preset::render(PresetFormat::UPSTREAM_ROUTER, &entries, &[])
+        let globals: Vec<(String, String)> = self
+            .cfg
+            .runtimes
+            .get(&unit.runtime)
+            .map(|r| r.preset_globals.clone().into_iter().collect())
+            .unwrap_or_default();
+        let text = preset::render(PresetFormat::UPSTREAM_ROUTER, &entries, &globals)
             .map_err(|e| StartError::Unit(format!("cannot build the preset: {e}")))?;
         let path = preset::write(
             &self.main_cfg.state_dir,

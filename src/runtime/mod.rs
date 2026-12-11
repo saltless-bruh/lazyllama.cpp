@@ -93,6 +93,7 @@ mod tests {
                 env: Default::default(),
                 capability_overrides: Default::default(),
                 channel: crate::config::Channel::Stable,
+                preset_globals: Default::default(),
             },
         );
         assert_eq!(
