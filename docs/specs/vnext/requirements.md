@@ -1,6 +1,6 @@
 # Saltnitor vNext — Requirements Specification
 
-> **Spec:** `saltnitor-vnext` · **File:** `requirements.md` · **Revision:** r2.8 · **Date:** 2026-12-11
+> **Spec:** `saltnitor-vnext` · **File:** `requirements.md` · **Revision:** r2.9 · **Date:** 2026-12-11
 > **Baseline code:** `saltless-bruh/saltnitor` @ `c89f278` (`master`) · **Work branch:** `vnext`
 > **Sources:** **[BP]** `SALTNITOR_VNEXT_BLUEPRINT.md` · **[TP]** *Technical Proposal — Saltnitor Qwen MoE Runtime, Tuning Laboratory, and Remote Agent Server*
 > **Companion:** `tasks.md` — the work queue. This file is the contract every task is checked against.
@@ -434,7 +434,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 #### REQ-CFG-009 — Profile sources and IDs
 > MUST · Verify: T · Phase: P4 · Tasks: T4.1 · Src: TP §7, §10
 - **AC1** The config loader SHALL accept profiles inline (`[profiles.<id>]`) and as files `profiles/<id>.toml` next to `config.toml`. (T)
-- **AC2** IF a profile ID does not match `^[a-z0-9][a-z0-9._-]{0,63}$`, or the same ID is defined twice, THEN the config loader SHALL fail with `CONFIG_INVALID`, naming both locations for duplicates. (T)
+- **AC2** IF a profile ID does not match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, or two profile IDs are equal ignoring ASCII case, THEN the config loader SHALL fail with `CONFIG_INVALID`, naming both locations. IDs keep their case everywhere; a request's `model` is matched exactly. *(r2.9, CR-14)* (T)
 
 #### REQ-CFG-010 — Migration v1 → v2
 > MUST · Verify: T · Phase: P4 · Tasks: T4.6, T11.2
@@ -461,7 +461,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 #### REQ-CFG-014 — Helper configuration
 > MUST · Verify: T · Phase: P4 · Tasks: T4.18 · DEC-18 · *(r2.8, CR-13)*
 - **AC1** `[helpers.<id>]` SHALL take `role` (`embedding` | `rerank`), `runtime`, `model` (path), `port`, and optional `threads`, `ctx_size`, and `process_env`. (T)
-- **AC2** Validation SHALL reject a helper ID that equals any profile ID, a port equal to another helper's, the main upstream port, or the control port, an unknown role, and a non-loopback bind; a missing model file SHALL mark the helper unavailable (REQ-CFG-006/AC2), not fail the daemon. (T)
+- **AC2** Validation SHALL reject a helper ID that does not match the REQ-CFG-009/AC2 pattern or that equals any profile ID or other helper ID ignoring ASCII case *(r2.9, CR-14)*, a port equal to another helper's, the main upstream port, or the control port, an unknown role, and a non-loopback bind; a missing model file SHALL mark the helper unavailable (REQ-CFG-006/AC2), not fail the daemon. (T)
 ### 7.5 Security (SEC)
 
 #### REQ-SEC-001 — Centralized authentication
@@ -1802,3 +1802,4 @@ Server-level flags (`--host`, `--port`, `--api-key`, `--models-max`, `--no-model
 | r2.6 | 2026-12-03 | CR-11: T2.7 Files — the TUI is split one folder per mode (`src/tui/modes/<mode>/`) with a shared action list and one dispatcher, instead of `screens/` + `widgets/` by layer. REQ-ARCH-003/AC1 already allows the tree to differ. No requirement, AC or ID changed. |
 | r2.7 | 2026-12-03 | CR-12: T2.5 also replaces the preflight `sh -c "command -v …"` (`src/main.rs:104` at `d52ce1c`) with a Rust `PATH` lookup in `src/service/preflight.rs`; T2.5 now cites REQ-ARCH-006/AC2. Found by the T2.0 red run (G2 row 4a). No requirement, AC or ID changed. |
 | r2.8 | 2026-12-11 | CR-13 (operator-approved): helper instances. DEC-03 limits only the main runtime tree; new DEC-18 (CPU-only embedding/rerank helpers, one `llama-server` per helper, never swapped); NG-11 narrowed (`/v1/embeddings` through helpers only). New REQ-RT-023, REQ-CFG-014, REQ-PRX-021 (P4), REQ-ORC-016 (P5), REQ-SCH-013 (P6). `tasks.md`: new T4.18, T4.19; T4.0 helper scenario; T5.10 and T6.1 cite the new requirements; G4 row 2 and claims. No IDs retired or reused. |
+| r2.9 | 2026-12-11 | CR-14 (operator-approved): REQ-CFG-009/AC2 — profile IDs keep their case (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) and must be unique ignoring ASCII case; REQ-CFG-014/AC2 — helper IDs use the same pattern and case-insensitive uniqueness against profiles and helpers. Keeps REQ-MIG-007/AC1, REQ-CFG-010/AC2 and T4.12 as written. No IDs added, retired or reused. |

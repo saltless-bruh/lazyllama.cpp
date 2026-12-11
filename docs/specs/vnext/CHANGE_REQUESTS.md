@@ -75,4 +75,4 @@ Proposal (operator chose option c, 2026-12-11; rejected: a — lowercase everywh
 - **REQ-CFG-009/AC2** becomes: "IF a profile ID does not match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, or two profile IDs are equal ignoring ASCII case, THEN the config loader SHALL fail with `CONFIG_INVALID`, naming both locations." IDs keep their case everywhere (config, preset section, `model`, `/v1/models`); lookup of a request's `model` stays exact.
 - **REQ-CFG-014/AC2**: "a helper ID that equals any profile ID" becomes "a helper ID that equals any profile ID or other helper ID ignoring ASCII case"; helper IDs use the same pattern.
 Impact: two ACs reworded; no IDs added, retired or reused. REQ-MIG-007, REQ-CFG-010 and T4.12 hold as written; existing configs, tests and clients need no change. `config migrate` keeps section names as they are and fails with `CONFIG_INVALID` on a case-only collision. Appendix I records r2.9.
-Status: PROPOSED
+Status: APPROVED (operator, 2026-12-11 — in session; applied as r2.9)

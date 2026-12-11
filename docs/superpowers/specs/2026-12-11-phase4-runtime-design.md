@@ -1,7 +1,7 @@
 # Phase 4 — Runtime Manager, Config v2, Helpers: Implementation Design
 
 > **Spec:** `saltnitor-vnext` r2.8 · **Phase:** P4 (T4.0–T4.19) · **Gate:** G4 → `v0.4.0`
-> **Status:** draft for operator review · **Date:** 2026-12-11
+> **Status:** approved by the operator (2026-12-11) · **Date:** 2026-12-11
 > **Approach (operator, 2026-12-11):** grow the P3 `runtime/` module into a manager of named instances; config v2 is the only config type in the program. Profile IDs keep their case (option c, CR-14).
 
 This document says *how* P4 meets its requirements. It adds no scope. Where it and `requirements.md` disagree, the spec wins.
