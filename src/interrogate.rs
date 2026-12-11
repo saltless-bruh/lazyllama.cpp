@@ -68,12 +68,12 @@ mod tests {
         };
         assert_eq!(
             history_path(&e),
-            std::path::PathBuf::from("/st/saltnitor/history")
+            std::path::PathBuf::from("/st/lazyllama/history")
         );
         let e2 = |k: &str| (k == "HOME").then(|| "/h".to_string());
         assert_eq!(
             history_path(&e2),
-            std::path::PathBuf::from("/h/.local/state/saltnitor/history")
+            std::path::PathBuf::from("/h/.local/state/lazyllama/history")
         );
     }
 

@@ -109,10 +109,10 @@ mod scope_tests {
     #[test]
     fn sudo_only_for_system_units() {
         assert_eq!(
-            argv(Scope::User, "sudo", "restart", "saltnitor"),
+            argv(Scope::User, "sudo", "restart", "lazyllama"),
             (
                 "systemctl".to_string(),
-                vec!["--user".into(), "restart".into(), "saltnitor".into()]
+                vec!["--user".into(), "restart".into(), "lazyllama".into()]
             )
         );
         assert_eq!(

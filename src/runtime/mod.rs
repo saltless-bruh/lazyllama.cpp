@@ -52,7 +52,7 @@ pub fn effective_mode(cfg: &ConfigV1, unit: &str) -> (Mode, String) {
 
 /// The managed command line: the operator's `launch_router.sh`, plus a per-start API key.
 /// The key is passed as a file (`--api-key-file`, 0600): a command line is readable by every
-/// local user through `/proc`, which would hand out the way around Saltnitor (REQ-SEC-009).
+/// local user through `/proc`, which would hand out the way around LazyLlama (REQ-SEC-009).
 pub fn router_args(router_ini: Option<&str>, port: u16, key_file: &str) -> Vec<String> {
     let mut a = Vec::new();
     if let Some(ini) = router_ini {

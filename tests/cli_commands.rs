@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 const PROFILE: &str = "[profiles.A]\nmodel = \"a.gguf\"\nest_vram_gb = 1.0\nest_ram_gb = 1.0\n";
 
 fn cli(home: &Path, run: &Path, args: &[&str]) -> Output {
-    assert_cmd::Command::cargo_bin("saltnitor")
+    assert_cmd::Command::cargo_bin("lazyllama")
         .unwrap()
         .args(args)
         .env("HOME", home)
@@ -68,10 +68,10 @@ async fn status_json_reports_daemon_state() {
 fn status_offline_exits_3_prints_offline() {
     let home = common::ShortDir::new("ch");
     let run = common::ShortDir::new("cr");
-    std::fs::create_dir_all(home.0.join(".config/saltnitor")).unwrap();
+    std::fs::create_dir_all(home.0.join(".config/lazyllama")).unwrap();
     let port = common::free_control_port();
     std::fs::write(
-        home.0.join(".config/saltnitor/config.toml"),
+        home.0.join(".config/lazyllama/config.toml"),
         format!("control_port = {port}\n"),
     )
     .unwrap();
@@ -94,8 +94,8 @@ fn status_offline_exits_3_prints_offline() {
 async fn wrong_admin_token_exits_4() {
     let d = daemon().await;
     let other = common::ShortDir::new("cx");
-    std::fs::create_dir_all(other.0.join("saltnitor")).unwrap();
-    std::fs::write(other.0.join("saltnitor/admin.token"), "not-the-token").unwrap();
+    std::fs::create_dir_all(other.0.join("lazyllama")).unwrap();
+    std::fs::write(other.0.join("lazyllama/admin.token"), "not-the-token").unwrap();
     let o = cli(&d.home.0, &other.0, &["status"]);
     assert_eq!(
         o.status.code(),
@@ -217,7 +217,7 @@ fn destructive_commands_never_prompt() {
     let run = common::ShortDir::new("pr");
     for args in [&["service", "stop"][..], &["process", "kill", "1"][..]] {
         let t = Instant::now();
-        let o = assert_cmd::Command::cargo_bin("saltnitor")
+        let o = assert_cmd::Command::cargo_bin("lazyllama")
             .unwrap()
             .args(args)
             .env("HOME", &home.0)
@@ -250,9 +250,9 @@ fn a_wedged_daemon_is_reported_offline_not_waited_on_forever() {
     let run = common::ShortDir::new("wr");
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); // accepts, never answers
     let port = silent.local_addr().unwrap().port();
-    std::fs::create_dir_all(home.0.join(".config/saltnitor")).unwrap();
+    std::fs::create_dir_all(home.0.join(".config/lazyllama")).unwrap();
     std::fs::write(
-        home.0.join(".config/saltnitor/config.toml"),
+        home.0.join(".config/lazyllama/config.toml"),
         format!("control_port = {port}\n"),
     )
     .unwrap();

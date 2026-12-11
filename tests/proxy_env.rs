@@ -3,7 +3,7 @@
 //! daemon's environment must not divert inference traffic (INV-06, REQ-PRX-002).
 //! One test per binary: it edits the process environment.
 use axum::{Router, routing::get};
-use saltnitor::proxy_stream::{ProxyLimits, upstream_client};
+use lazyllama::proxy_stream::{ProxyLimits, upstream_client};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

@@ -1,9 +1,9 @@
-# Saltnitor CLI reference (v0.3)
+# LazyLlama CLI reference (v0.3)
 
-One binary, `saltnitor`. With no subcommand it opens the TUI. Every command except `daemon`,
+One binary, `lazyllama`. With no subcommand it opens the TUI. Every command except `daemon`,
 `tui` and `config check` talks to a running daemon through its documented API: the Unix socket
-`$XDG_RUNTIME_DIR/saltnitor/saltnitor.sock` first, then `http://127.0.0.1:<control_port>`
-with the admin token from `$XDG_RUNTIME_DIR/saltnitor/admin.token`.
+`$XDG_RUNTIME_DIR/lazyllama/lazyllama.sock` first, then `http://127.0.0.1:<control_port>`
+with the admin token from `$XDG_RUNTIME_DIR/lazyllama/admin.token`.
 
 Global flags: `--json` (print JSON only), `--config <file>`, and the v0.2 overrides `--port`,
 `--host`, `--service-name`. No command prompts. Output has no color or cursor codes.
@@ -23,24 +23,24 @@ Global flags: `--json` (print JSON only), `--config <file>`, and the v0.2 overri
 With `--json`, a failure prints `{"error": "OFFLINE" | "UNAUTHORIZED" | "REJECTED" | "USAGE" | "CONFIG_INVALID" | "ERROR", "message": "…"}`
 on stdout and nothing on stderr (`config check` keeps its `{"valid": false, "error": …}` shape).
 
-Pipes: when the reader closes stdout early (`saltnitor process list --json | head -c 200`), the
+Pipes: when the reader closes stdout early (`lazyllama process list --json | head -c 200`), the
 command stops quietly with exit 0. Any other write error (for example a full disk) exits 1.
 
 ## Commands
 
 | Command | API | `--json` output |
 |---|---|---|
-| `saltnitor daemon [--allow-root]` | — | runs the daemon (see `docs/operations.md`) |
-| `saltnitor tui` | socket/loopback + `/admin/events` | — |
-| `saltnitor config check` | none (starts nothing) | `{"valid", "path", "source", "config"}`; secrets are `"***"` |
-| `saltnitor status` | `GET /v1/status` | the status object: `daemon_state`, `version`, `api_version`, `runtime{id, mode, commit, binary_hash_prefix, unknown_reason, health}`, `resident{profile, unit_state, since}`, `telemetry{vram_used_mb, vram_total_mb, ram_used_gb, ram_total_gb, gpu_util_pct}`, `startup_residency`, `tasks[{name, state, restarts, last_error}]`, plus the v0.2 fields |
-| `saltnitor model list` | `GET /v1/models` | `{"object":"list","data":[{"id",…}]}` |
-| `saltnitor profile list` | `GET /admin/profiles` | `[{"id","model","offload","est_vram_gb","est_ram_gb"}]` |
-| `saltnitor service start\|restart` | `POST /admin/runtime/{verb}` | `{"ok", "verb", "mode"}` |
-| `saltnitor service stop --yes` | `POST /admin/runtime/stop` | as above |
-| `saltnitor process list` | `GET /admin/processes` | `[{"pid","name","memory_bytes","gpu_memory_bytes","gpu_memory_reason","command","start_time_ticks","uid"}]` |
-| `saltnitor process term <pid>` | `POST /admin/processes/<pid>/term` | `{"accepted", "result"}` |
-| `saltnitor process kill <pid> --yes` | `POST /admin/processes/<pid>/kill` | as above |
+| `lazyllama daemon [--allow-root]` | — | runs the daemon (see `docs/operations.md`) |
+| `lazyllama tui` | socket/loopback + `/admin/events` | — |
+| `lazyllama config check` | none (starts nothing) | `{"valid", "path", "source", "config"}`; secrets are `"***"` |
+| `lazyllama status` | `GET /v1/status` | the status object: `daemon_state`, `version`, `api_version`, `runtime{id, mode, commit, binary_hash_prefix, unknown_reason, health}`, `resident{profile, unit_state, since}`, `telemetry{vram_used_mb, vram_total_mb, ram_used_gb, ram_total_gb, gpu_util_pct}`, `startup_residency`, `tasks[{name, state, restarts, last_error}]`, plus the v0.2 fields |
+| `lazyllama model list` | `GET /v1/models` | `{"object":"list","data":[{"id",…}]}` |
+| `lazyllama profile list` | `GET /admin/profiles` | `[{"id","model","offload","est_vram_gb","est_ram_gb"}]` |
+| `lazyllama service start\|restart` | `POST /admin/runtime/{verb}` | `{"ok", "verb", "mode"}` |
+| `lazyllama service stop --yes` | `POST /admin/runtime/stop` | as above |
+| `lazyllama process list` | `GET /admin/processes` | `[{"pid","name","memory_bytes","gpu_memory_bytes","gpu_memory_reason","command","start_time_ticks","uid"}]` |
+| `lazyllama process term <pid>` | `POST /admin/processes/<pid>/term` | `{"accepted", "result"}` |
+| `lazyllama process kill <pid> --yes` | `POST /admin/processes/<pid>/kill` | as above |
 
 `service` acts on the runtime's owner: the daemon's child in managed mode (`llama_server` set),
 the systemd unit in external mode. `process term|kill` send the start time and UID from the

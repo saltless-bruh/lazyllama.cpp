@@ -1,7 +1,7 @@
 //! Gate acceptance suite (REQ-TST-012, REQ-TST-014). One cargo target, `test = false`, so
 //! plain `cargo test` never runs it. Run with `cargo test --test acceptance`.
 //!
-//! Every test here is black-box: it drives the built `saltnitor` binary in a pseudo-terminal
+//! Every test here is black-box: it drives the built `lazyllama` binary in a pseudo-terminal
 //! against `fake-llama-server`, and never imports `src/`. The one exception is `g1_process`,
 //! which calls the process-control module API named in `README.md` (CR-7: the library crate
 //! arrives with T1.8). Until that API exists, build the rest of the suite with

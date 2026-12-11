@@ -13,11 +13,11 @@ WorkingDirectory=/path/to/your/llama.cpp
 # CHANGE THIS: Replace paths with your llama-server and models directory
 ExecStart=/path/to/your/llama.cpp/llama-server --host 127.0.0.1 --port 8080 --models-dir /path/to/your/models
 
-# Auto-restart if the daemon crashes or is killed by Saltnitor
+# Auto-restart if the daemon crashes or is killed by LazyLlama
 Restart=always
 RestartSec=3
 
-# Ensure logs bypass Python/System buffers to stream instantly to Saltnitor
+# Ensure logs bypass Python/System buffers to stream instantly to LazyLlama
 Environment=PYTHONUNBUFFERED=1
 
 [Install]

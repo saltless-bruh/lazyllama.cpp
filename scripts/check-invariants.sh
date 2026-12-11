@@ -15,6 +15,7 @@ declare -A FIX=(
   [file-size]="split the file by responsibility; 400 lines before #[cfg(test)] is the cap (design §5)"
   [vague-name]="name the file for what it does (design §2 anti-goals)"
   [artifact]="untrack it (git rm --cached) and add it to .gitignore (REQ-REPO-002)"
+  [old-name]="the project is LazyLlama (CR-15): use lazyllama / LAZYLLAMA; old-name lookups live only in src/config/legacy.rs (REQ-MIG-008)"
 )
 hits=()   # "rule<TAB>file:line<TAB>message"
 scan() { # rule, grep -E pattern, pathspec...
@@ -29,6 +30,13 @@ scan home-path    '/home/[a-z_][a-z0-9_-]*/' ':!docs/specs' ':!*.md' ':!tests/fi
 # tests/ is out of scope: the protected acceptance suite carries placeholder bearer tokens.
 scan secret       '(sk-[A-Za-z0-9]{8,}|Bearer [A-Za-z0-9._-]{12,}|api[_-]?key *= *"[^"$<]{8,}")' 'src/' 'scripts/' 'examples/' '.github/' 'tools/*/src/' 'README.md'
 scan build-tool   'Command::new\("(git|cmake|make)"\)' 'src/'
+# old-name (T4.20, CR-15): history keeps the old name (spec changelog, CRs, evidence, past plans and
+# briefs, released CHANGELOG entries, fixtures, baseline literals); everything else is renamed.
+scan old-name     '[Ss]altnitor|SALTNITOR' ':!src/config/legacy.rs' ':!docs/specs/vnext/' \
+  ':!docs/superpowers/plans/' ':!docs/superpowers/briefs/g[123]-*' ':!docs/superpowers/specs/2026-0*' \
+  ':!docs/superpowers/specs/2026-1[01]-*' ':!docs/superpowers/specs/2026-12-03-*' ':!CHANGELOG.md' \
+  ':!tests/fixtures/' ':!.gitignore' ':!scripts/check-invariants.sh' ':!scripts/gate.sh' ':!CLAUDE.md' \
+  ':!docs/upgrade.md' ':!README.md'
 # tui-boundary (design §5): only src/tui/dispatch.rs may do I/O or call side-effect functions.
 # Importing types (process::ProcessInfo, process::Target) stays allowed; only the calls below are banned.
 tui_banned_calls=(
@@ -58,7 +66,7 @@ while IFS= read -r f; do
 done < <(git ls-files -- ':(glob)src/**/*.rs')
 # `:(glob)**/` makes each pattern match at any depth, not only at the repository root (REQ-REPO-002/AC1).
 for f in $(git ls-files -- ':(glob)**/router.ini' '*.gguf' ':(glob)**/target/**' \
-    ':(glob)**/saltnitor_crash_*' ':(glob)**/.saltnitor_history' ':(glob)**/crash_dump_*' \
+    ':(glob)**/lazyllama_crash_*' ':(glob)**/.lazyllama_history' ':(glob)**/saltnitor_crash_*' ':(glob)**/.saltnitor_history' ':(glob)**/crash_dump_*' \
     ':(glob)**/*.trace.csv' ':(glob)**/benchmark-results/**' ':(glob)**/*.local.toml' \
     ':(glob)**/.vscode/**'); do
   hits+=("artifact"$'\t'"$f:1"$'\t'"tracked runtime artifact")

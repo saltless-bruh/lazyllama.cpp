@@ -24,7 +24,7 @@ pub(super) async fn h_models(State(api): State<Arc<ControlApi>>) -> Json<serde_j
     let data: Vec<serde_json::Value> = api
         .profiles
         .keys()
-        .map(|id| serde_json::json!({ "id": id, "object": "model", "owned_by": "saltnitor" }))
+        .map(|id| serde_json::json!({ "id": id, "object": "model", "owned_by": "lazyllama" }))
         .collect();
     Json(serde_json::json!({ "object": "list", "data": data }))
 }
@@ -33,7 +33,7 @@ pub(super) async fn h_models(State(api): State<Arc<ControlApi>>) -> Json<serde_j
 /// Point an IDE/agent (Pi, OpenCode, Cline, ...) at THIS control API as its baseUrl,
 /// and every request first makes the requested model resident (idempotent, oracle-
 /// gated, evicting the incumbent) and is THEN forwarded to the router, with the reply
-/// streamed straight back. This is the path where the agent literally "calls Saltnitor
+/// streamed straight back. This is the path where the agent literally "calls LazyLlama
 /// to switch models" — one swap-orchestrating endpoint that works for any agent that
 /// speaks the OpenAI chat API. (Agents that don't want the oracle can still point at
 /// the router :8080 directly; the router's --models-max 1 auto-swaps on the model id.)

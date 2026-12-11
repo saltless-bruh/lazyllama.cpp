@@ -12,7 +12,7 @@ git -C "$ROOT" worktree add -q "$work/wt" HEAD
 cd "$work/wt"
 cp "$ROOT/scripts/check-invariants.sh" scripts/check-invariants.sh   # test the scanner as it is on disk
 # Planted text is assembled from pieces so this file does not trip the scanner it tests.
-home=/home; key=sk-
+home=/home; key=sk-; old=salt; old="${old}nitor"
 : > scripts/invariants-baseline.txt
 scripts/check-invariants.sh | awk '/^RULE [a-z-]+ /{print $2 "\t" substr($3,1,length($3)-1)}' > scripts/invariants-baseline.txt || true
 seed=$(cat scripts/invariants-baseline.txt)
@@ -29,10 +29,11 @@ check kill-by-name 'let _ = Command::new("killall").arg("x");' src/events.rs
 check home-path    "const P: &str = \"$home/someone/x\";" src/events.rs
 check secret       "const K: &str = \"${key}abcdefghijklmnop\";" src/events.rs
 check build-tool   'Command::new("cmake").arg("..");' src/events.rs
+check old-name     "const N: &str = \"$old\";" src/events.rs
 check artifact     'tracked' router.ini
 # nested and editor-dir artifacts (REQ-REPO-002/AC1): the scan is not root-anchored
 mkdir -p src/nested/benchmark-results .vscode
-check artifact     'tracked' src/nested/saltnitor_crash_1.txt
+check artifact     'tracked' src/nested/lazyllama_crash_1.txt
 check artifact     'tracked' src/nested/run.trace.csv
 check artifact     'tracked' src/nested/dev.local.toml
 check artifact     'tracked' src/nested/benchmark-results/r.json

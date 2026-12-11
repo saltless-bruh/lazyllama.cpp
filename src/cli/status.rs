@@ -1,4 +1,4 @@
-//! `saltnitor status` (REQ-CLI-001): `/v1/status`, as text or JSON.
+//! `lazyllama status` (REQ-CLI-001): `/v1/status`, as text or JSON.
 use super::output::Exit;
 use super::session;
 use serde_json::Value;

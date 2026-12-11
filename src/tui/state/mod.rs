@@ -128,7 +128,7 @@ pub struct App {
     pub last_ttft: u128,
     /// Interrogator result: measured, estimated or `n/a` (REQ-TUI-006/007).
     pub last_metrics: crate::model::interrogate::Metrics,
-    /// Port of Saltnitor's own endpoint; the interrogator goes through it (REQ-TUI-007/AC1).
+    /// Port of LazyLlama's own endpoint; the interrogator goes through it (REQ-TUI-007/AC1).
     pub control_port: u16,
 
     // --- Bottom Deck State ---
@@ -234,7 +234,12 @@ impl App {
 
     /// Console input line, history from disk, and the Interrogator placeholder text.
     fn init_console(&mut self) {
-        let history_file = crate::storage::history::history_path(&|k| std::env::var(k).ok());
+        // Read-only fallback to the pre-rename history; saving always writes the new path.
+        let history_file = crate::config::legacy::readable(
+            crate::storage::history::history_path(&|k| std::env::var(k).ok()),
+            "history",
+            &mut Vec::new(),
+        );
         self.console_history
             .extend(crate::storage::history::load_history(&history_file));
         self.history_index = self.console_history.len();
@@ -306,7 +311,7 @@ impl App {
     pub fn crash_dump_text(&self, timestamp: &str) -> String {
         let cpu_load = self.cpu_history.last().copied().unwrap_or(0);
         let mut content = format!(
-            "--- SALTNITOR CRASH DUMP [{}] ---\n\nTARGET MODEL: {}\nVRAM USAGE:   {:.2} / {:.2} GB\nRAM USAGE:    {:.2} / {:.2} GB\nGPU TEMP:     {} C\nGPU POWER:    {}\nCPU LOAD:     {}%\n\n--- RECENT LOGS ---\n",
+            "--- LAZYLLAMA CRASH DUMP [{}] ---\n\nTARGET MODEL: {}\nVRAM USAGE:   {:.2} / {:.2} GB\nRAM USAGE:    {:.2} / {:.2} GB\nGPU TEMP:     {} C\nGPU POWER:    {}\nCPU LOAD:     {}%\n\n--- RECENT LOGS ---\n",
             timestamp,
             self.active_model,
             self.vram_used,

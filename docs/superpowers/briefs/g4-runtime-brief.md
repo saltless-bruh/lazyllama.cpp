@@ -9,7 +9,7 @@ Do **not** read the implementation design or plan: your tests come from the requ
 interface below.
 
 Phase 4 makes the runtime data instead of code. A config can name several `llama-server` builds
-(`[runtimes.<id>]`); Saltnitor learns what each build supports only by probing it (`--help`,
+(`[runtimes.<id>]`); LazyLlama learns what each build supports only by probing it (`--help`,
 `--version`), rejects a profile the build cannot run **before** starting anything, switches builds
 with one CLI command, and runs CPU-only helper models (embedding, rerank) that a chat-model switch
 never stops. Your tests decide whether that is true.
@@ -21,7 +21,7 @@ never stops. Your tests decide whether that is true.
 ```toml
 schema_version = 2
 [daemon]
-port = <saltnitor control port>
+port = <lazyllama control port>
 default_runtime = "a"              # runtime started at daemon start
 [security]
 require_auth = false               # allowed because every listener is loopback
@@ -48,20 +48,20 @@ port = <helper port>
   variable in `[runtimes.<id>.env]`. The daemon runs `--help` / `--version` probes with the same
   env, so `FAKE_HELP_FIXTURE` / `FAKE_VERSION_FIXTURE` there select the probe text.
 - **Generated preset:** in router mode the daemon writes the preset to
-  `$XDG_STATE_HOME/saltnitor/presets/*.ini` (or `~/.local/state/saltnitor/presets/`) and starts
+  `$XDG_STATE_HOME/lazyllama/presets/*.ini` (or `~/.local/state/lazyllama/presets/`) and starts
   the runtime with `--models-preset <that file> --models-max 1`. Profile IDs are the section names.
 - **CLI** (all with `--config FILE`; `--json` prints one JSON object; exit codes 0 ok, 1 error,
   2 usage/config, 3 offline, 5 rejected):
-  - `saltnitor runtime list --json` → `{"runtimes":[{"id","active":bool,"available":bool,
+  - `lazyllama runtime list --json` → `{"runtimes":[{"id","active":bool,"available":bool,
     "fingerprint":{"commit":str|null,"binary_sha256":str|null},"capabilities":{"<name>":
     {"present":bool,"provenance":str,"evidence":str}}}]}`. Capability names are Appendix C names
     (plus `embedding` and `rerank` for the helper roles).
-  - `saltnitor runtime use <id> [--force]` → exit 0 when the daemon now runs `<id>`.
-  - `saltnitor profile apply <id>` → exit 0, or exit 5 with
+  - `lazyllama runtime use <id> [--force]` → exit 0 when the daemon now runs `<id>`.
+  - `lazyllama profile apply <id>` → exit 0, or exit 5 with
     `{"error":"RUNTIME_CAPABILITY_MISSING","message":…}` (message names the unsupported params).
-  - `saltnitor runtime promote <candidate> --to <target>` → exit 5 with `VALIDATION_REQUIRED`
+  - `lazyllama runtime promote <candidate> --to <target>` → exit 5 with `VALIDATION_REQUIRED`
     when no passing validation record matches the candidate's current binary hash.
-  - `saltnitor config migrate --config FILE [--router-ini PATH]` → rewrites FILE as v2, keeps a
+  - `lazyllama config migrate --config FILE [--router-ini PATH]` → rewrites FILE as v2, keeps a
     backup next to it, exit 0.
 - **HTTP:** `POST /v1/chat/completions` (main runtime), `POST /v1/embeddings` and
   `POST /v1/rerank` (helpers, selected by the body's `model` = helper ID), `GET /v1/status`

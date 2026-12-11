@@ -1,6 +1,6 @@
-# Saltnitor vNext — Requirements Specification
+# LazyLlama vNext — Requirements Specification
 
-> **Spec:** `saltnitor-vnext` · **File:** `requirements.md` · **Revision:** r2.9 · **Date:** 2026-12-11
+> **Spec:** `lazyllama-vnext` · **File:** `requirements.md` · **Revision:** r2.10 · **Date:** 2026-12-11
 > **Baseline code:** `saltless-bruh/saltnitor` @ `c89f278` (`master`) · **Work branch:** `vnext`
 > **Sources:** **[BP]** `SALTNITOR_VNEXT_BLUEPRINT.md` · **[TP]** *Technical Proposal — Saltnitor Qwen MoE Runtime, Tuning Laboratory, and Remote Agent Server*
 > **Companion:** `tasks.md` — the work queue. This file is the contract every task is checked against.
@@ -82,9 +82,9 @@ IDs are never reused. Retired IDs are listed in Appendix I.
 
 ## 2. Scope
 
-**Target identity (BP §1):** Saltnitor is a hardware-aware runtime control plane and tuning laboratory for local llama.cpp inference. It manages model residency, monitors host pressure, benchmarks runtime configurations, and exposes local models to OpenAI-compatible clients and coding agents.
+**Target identity (BP §1):** LazyLlama is a hardware-aware runtime control plane and tuning laboratory for local llama.cpp inference. It manages model residency, monitors host pressure, benchmarks runtime configurations, and exposes local models to OpenAI-compatible clients and coding agents.
 
-**Division of responsibility (TP §1):** Saltnitor manages the runtime. llama.cpp executes the model. Qwen reasons. The coding agent controls tools and the project. Tailscale connects the machines.
+**Division of responsibility (TP §1):** LazyLlama manages the runtime. llama.cpp executes the model. Qwen reasons. The coding agent controls tools and the project. Tailscale connects the machines.
 
 ### 2.1 Non-goals
 
@@ -99,7 +99,7 @@ IDs are never reused. Retired IDs are listed in Appendix I.
 | NG-07 | Architecture hard-coded to Qwen or Codacus | BP §2, TP §42 |
 | NG-08 | Post-processing or repairing model output (text, tool calls, reasoning) | BP §14 |
 | NG-09 | Accessing the laptop's repository or executing agent tools on the server | TP §26–27 |
-| NG-10 | Fetching, pulling, or building runtime source trees from inside Saltnitor (operator scripts only) | BP §9 |
+| NG-10 | Fetching, pulling, or building runtime source trees from inside LazyLlama (operator scripts only) | BP §9 |
 | NG-11 | `/v1/responses` and `/v1/completions` in this spec cycle; `/v1/embeddings` only through helper instances (DEC-18, REQ-PRX-021) (see REQ-PRX-020) *(r2.8, CR-13)* | BP §14 "Future" |
 
 ### 2.2 Assumptions
@@ -121,7 +121,7 @@ These are BP §30 design rules plus TP principles, restated so they can be check
 
 | ID | Invariant | Enforced by | Source |
 |---|---|---|---|
-| INV-01 | **Inference belongs to llama.cpp.** Saltnitor never executes tensors, samples tokens, or transforms model output. | review rubric (REQ-TST-015); byte-exact tests (REQ-PRX-003) | BP §30.1, §14 |
+| INV-01 | **Inference belongs to llama.cpp.** LazyLlama never executes tensors, samples tokens, or transforms model output. | review rubric (REQ-TST-015); byte-exact tests (REQ-PRX-003) | BP §30.1, §14 |
 | INV-02 | **No fake capabilities.** Every capability comes from a probe of the actual runtime or an explicit override recorded with provenance `override`. | fixture tests (REQ-RT-005) | BP §30.2 |
 | INV-03 | **Unsupported settings are rejected or hidden** — never passed through silently, never shown as working. | REQ-RT-008 tests | BP §30.3 |
 | INV-04 | **Performance claims need stored evidence.** Every performance number in TUI/CLI/API/exports/docs traces to a stored record ID. No literal performance numbers in `src/` outside tests/fixtures. | invariant scan; REQ-BEN-004 | BP §30.4, §20 |
@@ -132,7 +132,7 @@ These are BP §30 design rules plus TP principles, restated so they can be check
 | INV-09 | **No kill by name.** Signals target exact PIDs or pidfds. | invariant scan | BP §30.9 |
 | INV-10 | **Invalid configuration is never silently replaced** by defaults or partial data. | REQ-CFG-003 tests | BP §30.10 |
 | INV-11 | **No coupling to Qwen or one fork.** The literals `qwen`/`codacus` (case-insensitive) appear in `src/` only in the fork's backend module and the parameter-registry data; elsewhere only in tests/fixtures/examples/docs. | invariant scan | BP §30.11; TP §42 |
-| INV-12 | **No unvalidated production runtime change.** Saltnitor never pulls, builds, or edits runtime channel directories. Changing the stable build needs a passing validation record. | invariant scan (no git/cmake/make in `src/`); REQ-RT-013 | BP §30.12 |
+| INV-12 | **No unvalidated production runtime change.** LazyLlama never pulls, builds, or edits runtime channel directories. Changing the stable build needs a passing validation record. | invariant scan (no git/cmake/make in `src/`); REQ-RT-013 | BP §30.12 |
 | INV-13 | **Tests do not stand in for functionality.** No test-only branches in production code, no outputs keyed to test inputs, no stubs or placeholders behind passing tests. Every gate includes runtime-surface checks. | review rubric (REQ-TST-015); CI lints (REQ-CI-007) | BP §30.13 |
 | INV-14 | **Reproducibility tuple.** Every benchmark run, validation record, observed-memory record and crash record stores runtime fingerprint (commit SHA + binary hash), model file hash, resolved profile (incl. effective env), and hardware/driver identity. | DB NOT NULL constraints (REQ-BEN-003) | BP §30.14; TP §5 |
 | INV-15 | **Every optimization is disable-able**, including ones the runtime enables by default, and a baseline profile can always be derived. | REQ-PROF-006 tests | BP §30.15; TP §13 |
@@ -150,7 +150,7 @@ These are BP §30 design rules plus TP principles, restated so they can be check
 |---|---|---|
 | DEC-01 | BP §27 migration order and §34 priority order are authoritative. TP §39 phases map onto them (Appendix G). | BP is the implementation spec; TP starts with runtime work, which BP puts after hardening. |
 | DEC-02 | The residency scheduler (BP §13; roadmap v0.6) is built in **P6, before the benchmark lab**. | Lab runs need exclusive leases; "a swap never terminates an active request" is a correctness property. |
-| DEC-03 | **One active main runtime process tree per host.** Helper instances (DEC-18) are separate process trees outside the router and outside the resident unit *(r2.8, CR-13)*. With `native_router`, Saltnitor runs `llama-server` in router mode (`--models-preset <generated>`, `--models-max 1`, and `--no-models-autoload` when supported). The preset holds every servable profile of that runtime that shares the same effective process env. Without a router, it uses single-model mode (`-m … --alias <profile-id>`). The **resident unit** is (runtime id, effective-env hash, profile id). | Unifies BP §8.1 `start(profile)` with the existing router design (TP §8). Upstream `--models-max` is not race-safe under concurrent requests (llama.cpp #20137), so Saltnitor serializes all loads. |
+| DEC-03 | **One active main runtime process tree per host.** Helper instances (DEC-18) are separate process trees outside the router and outside the resident unit *(r2.8, CR-13)*. With `native_router`, LazyLlama runs `llama-server` in router mode (`--models-preset <generated>`, `--models-max 1`, and `--no-models-autoload` when supported). The preset holds every servable profile of that runtime that shares the same effective process env. Without a router, it uses single-model mode (`-m … --alias <profile-id>`). The **resident unit** is (runtime id, effective-env hash, profile id). | Unifies BP §8.1 `start(profile)` with the existing router design (TP §8). Upstream `--models-max` is not race-safe under concurrent requests (llama.cpp #20137), so LazyLlama serializes all loads. |
 | DEC-04 | **TOML profiles are the single source of truth.** The router preset INI is generated into the state dir. A hand-written `router.ini` is imported once by `config migrate`. | Removes the hardcoded path (BD-06) and dual truth. |
 | DEC-05 | `runtime_process_mode = "managed"` is the default. `"external"` (systemd-managed llama-server) stays supported, and features it cannot offer are reported as unavailable. A v1 config without a runtime executable falls back to `external` (REQ-SVC-001/AC2). | BP §22 |
 | DEC-06 | Config schema v2 follows BP §10 sections. TP §29 `[control] bind = "tailscale"` becomes `[remote] mode = "tailscale"`. The TP §7 layout (`profiles/*.toml`, `workloads/*.json`) is supported. | One schema |
@@ -162,7 +162,7 @@ These are BP §30 design rules plus TP principles, restated so they can be check
 | DEC-12 | Lab runs (benchmarks, traces, tuners) hold an exclusive **lab lease**. By default, inference during a lab run gets `MODEL_BUSY` + `Retry-After` (`lab_policy = "reject"`, configurable to `queue`). | Measurement validity |
 | DEC-13 | A profile may overlay process-level env (`process_env`) to allow one-variable experiments (TP §14). Effective env is part of the resident-unit identity. | TP §9, §14 |
 | DEC-14 | `/v1/ensure` and `/v1/ensure/stream` are kept for Saltcode `ensure_resident()` compatibility; a header-authenticated POST stream is added; `?token=` only in compat mode. | BP §4.4 |
-| DEC-15 | One binary, `saltnitor`, with subcommands (`daemon`, `tui`, CLI verbs). A `saltnitord` alias MAY be added. | BP §6.1 |
+| DEC-15 | One binary, `lazyllama`, with subcommands (`daemon`, `tui`, CLI verbs). A `lazyllamad` alias MAY be added. | BP §6.1 |
 | DEC-16 | Phases are numbered P0–P11; P0 equals BP Phase 0. | Alignment |
 | DEC-17 | The MoE cache "capacity" knob is abstract: the runtime exposes it as slots per layer (Codacus `--moe-cache-slots`) or as a size (e.g., upstream RFC `--moe-cache <MiB>`). Tuners search whichever integer the capability record names. | Dialects differ across forks (research, Sep 2026). |
 | DEC-18 | **Helper instances.** Besides the main runtime tree, the daemon runs zero or more helper instances: each its own `llama-server` process tree in single-model mode, CPU only, on loopback, loaded at daemon start and never swapped. Roles: `embedding`, `rerank` *(r2.8, CR-13)*. | Operator request: RAG helpers next to the chat model without VRAM use or eviction; one process per helper follows the upstream guidance for `--embedding`/`--rerank` (CR-13). |
@@ -176,7 +176,7 @@ These are BP §30 design rules plus TP principles, restated so they can be check
 | OQ-03 | Oracle accuracy targets (§6) | Proposed values stand until G5 |
 | OQ-04 | Soak and sustained-use durations (§6) | Proposed values stand |
 | OQ-05 | Tailscale Serve (HTTPS + identity headers) instead of a direct tailnet bind | Direct bind; Serve deferred |
-| OQ-06 | Expose Prometheus `/metrics` for Saltnitor itself | SHOULD, authenticated (REQ-SCH-007/AC4) |
+| OQ-06 | Expose Prometheus `/metrics` for LazyLlama itself | SHOULD, authenticated (REQ-SCH-007/AC4) |
 
 ---
 
@@ -307,6 +307,12 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 - **AC6** The crash-dump action SHALL CONTINUE TO exist, now with the semantics of REQ-BEN-014. (T)
 - **AC7** Until v1.0, a v1 config file SHALL CONTINUE TO load: the config loader converts it in memory with the `config migrate` mapping, writes nothing, and logs the REQ-CFG-005/AC1 deprecation warning. (T)
 
+#### REQ-MIG-008 — Old-name fallback
+> MUST · Verify: T · Phase: P4 · Tasks: T4.20 · *(r2.10, CR-15)*
+- **AC1** Until v1.0, IF `~/.config/lazyllama/config.toml` does not exist and `~/.config/saltnitor/config.toml` does, THEN the config loader SHALL load the old file, write nothing, and log a deprecation warning naming both paths. (T)
+- **AC2** Until v1.0, IF a `LAZYLLAMA_*` env var is unset and the matching `SALTNITOR_*` var is set, THEN the daemon and CLI SHALL use it and log a deprecation warning. (T)
+- **AC3** Runtime files (`$XDG_RUNTIME_DIR/lazyllama/`) and new state SHALL use only the new names; history read from the old state dir SHALL be read-only. (T)
+
 ### 7.2 Repository (REPO)
 
 #### REQ-REPO-001 — Lockfile
@@ -316,7 +322,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-REPO-002 — No runtime artifacts in VCS
 > MUST · Verify: T · Phase: P1 · Tasks: T1.2 · Src: BP §24 · Fixes: BD-09
-- **AC1** The repository SHALL NOT track `.saltnitor_history`, `crash_dump_*.txt`, `saltnitor_crash_*.txt`, `*.trace.csv`, `benchmark-results/`, `*.local.toml`, `.vscode/`, or `router.ini`, and `.gitignore` SHALL list those patterns. (T via REQ-CI-008)
+- **AC1** The repository SHALL NOT track `.saltnitor_history`, `.lazyllama_history`, `crash_dump_*.txt`, `saltnitor_crash_*.txt`, `lazyllama_crash_*.txt`, `*.trace.csv`, `benchmark-results/`, `*.local.toml`, `.vscode/`, or `router.ini`, and `.gitignore` SHALL list those patterns. (T via REQ-CI-008)
 
 #### REQ-REPO-003 — `legacy.zip` disposition
 > MUST · Verify: I · Phase: P1 · Tasks: T1.2 · Src: BP §24 · Fixes: BD-09
@@ -390,7 +396,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-CFG-001 — Config location
 > MUST · Verify: T · Phase: P1 · Tasks: T1.7
-- **AC1** The config loader SHALL use `$XDG_CONFIG_HOME/saltnitor/config.toml`, falling back to `~/.config/saltnitor/config.toml`, unless `--config <path>` is given. (T)
+- **AC1** The config loader SHALL use `$XDG_CONFIG_HOME/lazyllama/config.toml`, falling back to `~/.config/lazyllama/config.toml`, unless `--config <path>` is given. (T)
 - **AC2** WHEN the daemon starts, it SHALL log the resolved config path. (T)
 - **AC3** WHILE running under `sudo`, the config loader SHALL NOT silently switch to another user's config. (T)
 
@@ -438,24 +444,24 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-CFG-010 — Migration v1 → v2
 > MUST · Verify: T · Phase: P4 · Tasks: T4.6, T11.2
-- **AC1** WHEN the operator runs `saltnitor config migrate [--router-ini <path>]`, the CLI SHALL write a v2 config in which every router section becomes a profile, keys map to registry params or `extra_args`, and the result validates. (T)
+- **AC1** WHEN the operator runs `lazyllama config migrate [--router-ini <path>]`, the CLI SHALL write a v2 config in which every router section becomes a profile, keys map to registry params or `extra_args`, and the result validates. (T)
 - **AC2** `[PROP]` For any valid v1 config plus router INI, the preset generated from the migrated v2 config SHALL be semantically equal to the original INI (same sections, same key/values). (T)
 - **AC3** The CLI SHALL back up the original files before writing. Nothing SHALL rewrite config files implicitly; loading a v1 file converts it in memory only (REQ-MIG-007/AC7). (T)
 
 #### REQ-CFG-011 — Live reload
 > SHOULD · Verify: T · Phase: P4 · Tasks: T4.2
-- **AC1** WHEN the daemon receives `SIGHUP` or `saltnitor config reload`, it SHOULD validate the new config completely before applying it. (T)
+- **AC1** WHEN the daemon receives `SIGHUP` or `lazyllama config reload`, it SHOULD validate the new config completely before applying it. (T)
 - **AC2** IF the new config is invalid, THEN the daemon SHOULD keep the running config and report the error in status and logs. (T)
 - **AC3** Settings that need a restart SHOULD be reported as pending. (T)
 
 #### REQ-CFG-012 — Safe writes
 > MUST · Verify: T · Phase: P4 · Tasks: T4.6, T4.15
-- **AC1** WHEN Saltnitor writes a config, profile, or generated preset, it SHALL write atomically (temp file in the same dir → fsync → rename) and keep one `.bak`. (T)
+- **AC1** WHEN LazyLlama writes a config, profile, or generated preset, it SHALL write atomically (temp file in the same dir → fsync → rename) and keep one `.bak`. (T)
 - **AC2** `[PROP]` For any TOML file edited by the tuner, comments, ordering, and unrelated keys SHALL be preserved byte-for-byte outside the edited values. (T)
 
 #### REQ-CFG-013 — Config check
 > MUST · Verify: T · Phase: P3 · Tasks: T3.1
-- **AC1** WHEN the operator runs `saltnitor config check [--config <path>]`, the CLI SHALL validate without starting services, print the effective config with secrets redacted, and exit 0 (valid) or 2 (invalid). (T)
+- **AC1** WHEN the operator runs `lazyllama config check [--config <path>]`, the CLI SHALL validate without starting services, print the effective config with secrets redacted, and exit 0 (valid) or 2 (invalid). (T)
 
 
 #### REQ-CFG-014 — Helper configuration
@@ -505,7 +511,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-SEC-008 — UDS protection
 > MUST · Verify: T · Phase: P3 · Tasks: T3.3
-- **AC1** The daemon SHALL create `$XDG_RUNTIME_DIR/saltnitor/` with mode 0700 and the socket with mode 0600. (T)
+- **AC1** The daemon SHALL create `$XDG_RUNTIME_DIR/lazyllama/` with mode 0700 and the socket with mode 0600. (T)
 - **AC2** IF a UDS peer's credential UID differs from the daemon UID, THEN the daemon SHALL reject the connection. (T)
 
 #### REQ-SEC-009 — Upstream isolation
@@ -630,7 +636,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-PRX-014 — `/v1/models`
 > MUST · Verify: T · Phase: P4 · Tasks: T4.9 · Src: TP §31 · Fixes: BD-28
-- **AC1** WHEN `GET /v1/models` is requested, the proxy SHALL return `{"object":"list","data":[{"id":"<profile>","object":"model","owned_by":"saltnitor"}]}` for profiles with `serve = true` whose runtime and model are available. (T)
+- **AC1** WHEN `GET /v1/models` is requested, the proxy SHALL return `{"object":"list","data":[{"id":"<profile>","object":"model","owned_by":"lazyllama"}]}` for profiles with `serve = true` whose runtime and model are available. (T)
 - **AC2** IF a profile is unavailable or `serve = false`, THEN it SHALL be omitted here; unavailable profiles are listed in `/v1/status` with reasons. (T)
 - **AC3** The proxy SHALL NOT surface upstream-internal model IDs that are not profiles (e.g., a phantom `default` preset entry). (T)
 
@@ -745,7 +751,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-DMN-001 — Headless daemon
 > MUST · Verify: T · Phase: P3 · Tasks: T3.2 · Src: BP §6.1
-- **AC1** WHEN started with `saltnitor daemon` and no TTY (`setsid … </dev/null`), the daemon SHALL serve its APIs and log to stdout/journald. (T)
+- **AC1** WHEN started with `lazyllama daemon` and no TTY (`setsid … </dev/null`), the daemon SHALL serve its APIs and log to stdout/journald. (T)
 
 #### REQ-DMN-002 — Ownership
 > MUST · Verify: I · Phase: P3 · Tasks: T3.2 · Src: BP §6.1
@@ -827,7 +833,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-TUI-001 — Daemon client
 > MUST · Verify: T · Phase: P3 · Tasks: T3.6 · Src: BP §6.2
-- **AC1** WHEN `saltnitor tui` starts, it SHALL connect over UDS, then loopback. (T)
+- **AC1** WHEN `lazyllama tui` starts, it SHALL connect over UDS, then loopback. (T)
 - **AC2** IF the daemon is unreachable, THEN the TUI SHALL show an OFFLINE screen listing the endpoints it tried, retry, and never spawn a daemon of its own. (T)
 
 #### REQ-TUI-002 — No root
@@ -857,7 +863,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 > MUST · Verify: T · Phase: P1 · Tasks: T1.15 · Fixes: BD-18, BD-21
 - **AC1** The interrogator SHALL send through the daemon's OpenAI endpoint with the configured client key and measure TTFT client-side. (T)
 - **AC2** WHEN the final SSE chunk contains `timings`, the interrogator SHALL show PP/TG t/s from it. Otherwise it SHALL show client estimates labeled `est.`, or `n/a`. (T)
-- **AC3** The interrogator SHALL store history in `$XDG_STATE_HOME/saltnitor/history`. (T)
+- **AC3** The interrogator SHALL store history in `$XDG_STATE_HOME/lazyllama/history`. (T)
 
 #### REQ-TUI-008 — Size guard
 > MUST · Verify: T · Phase: P3 · Tasks: T3.6
@@ -1241,7 +1247,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-BEN-003 — Run identity
 > MUST · Verify: T · Phase: P7 · Tasks: T7.2 · Src: BP §19.3, TP §22 · INV-14
-- **AC1** IF a run lacks any of: Saltnitor version (+ git SHA), runtime fingerprint, model hash and quant, resolved profile snapshot, hardware (GPU, VRAM, CPU, RAM), driver, CUDA, OS/kernel, timestamp with timezone, or config hash, THEN storage SHALL refuse the insert (NOT NULL constraints). (T)
+- **AC1** IF a run lacks any of: LazyLlama version (+ git SHA), runtime fingerprint, model hash and quant, resolved profile snapshot, hardware (GPU, VRAM, CPU, RAM), driver, CUDA, OS/kernel, timestamp with timezone, or config hash, THEN storage SHALL refuse the insert (NOT NULL constraints). (T)
 
 #### REQ-BEN-004 — Measured values only
 > MUST · Verify: T · Phase: P7 · Tasks: T7.6 · INV-04 · BP §20
@@ -1279,7 +1285,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-BEN-011 — Agent benchmark
 > MUST · Verify: T · Phase: P7 · Tasks: T7.9, T10.8 · Src: BP §19.1C, TP §21
-- **AC1** The benchmark lab SHALL group proxied requests into a session (header `X-Saltnitor-Session`, or a time window plus key label) and record turns, tool calls, failed tool calls, prompt/completion tokens, model reloads, the TTFT distribution, and wall-clock time. (T)
+- **AC1** The benchmark lab SHALL group proxied requests into a session (header `X-LazyLlama-Session`, or a time window plus key label) and record turns, tool calls, failed tool calls, prompt/completion tokens, model reloads, the TTFT distribution, and wall-clock time. (T)
 - **AC2** Client-side facts (compactions, tests passed/failed, task success) SHALL be imported with provenance `client`. (T)
 
 #### REQ-BEN-012 — Capture and replay
@@ -1363,7 +1369,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-REM-001 — Default binds
 > MUST · Verify: T · Phase: P4 · Tasks: T4.1, T9.1 · Src: BP §15 · Fixes: BD-31
-- **AC1** By default, the runtime SHALL listen on `127.0.0.1:8080` and Saltnitor on `127.0.0.1:8765`. Both are configurable. (T)
+- **AC1** By default, the runtime SHALL listen on `127.0.0.1:8080` and LazyLlama on `127.0.0.1:8765`. Both are configurable. (T)
 
 #### REQ-REM-002 — Remote mode
 > MUST · Verify: T · Phase: P9 · Tasks: T9.1 · Src: BP §15, TP §29 · INV-06
@@ -1374,11 +1380,11 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 #### REQ-REM-003 — Detection failure
 > MUST · Verify: T · Phase: P9 · Tasks: T9.1 · INV-06
 - **AC1** IF the Tailscale address cannot be determined, THEN the daemon SHALL start no remote listener, set `daemon_state = DEGRADED` with a reason, and never fall back to a wildcard or LAN address. (T)
-- **AC2** WHILE degraded for this reason, the daemon SHOULD retry detection periodically and add the listener once the address appears (Tailscale may start after Saltnitor). (T)
+- **AC2** WHILE degraded for this reason, the daemon SHOULD retry detection periodically and add the listener once the address appears (Tailscale may start after LazyLlama). (T)
 
 #### REQ-REM-004 — (retired in r2; covered by REQ-SEC-002/AC2)
 
-#### REQ-REM-005 — Only Saltnitor is exposed
+#### REQ-REM-005 — Only LazyLlama is exposed
 > MUST · Verify: T · Phase: P9 · Tasks: T9.3 · Src: BP §15, TP §29 · INV-07
 - **AC1** Before enabling remote listeners, the daemon SHALL check that the runtime process tree listens only on loopback. IF not, THEN it SHALL refuse remote mode with an error. (T)
 
@@ -1394,7 +1400,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-REM-009 — Streaming over the tailnet
 > MUST · Verify: D · Phase: P9 · Tasks: T9.8 · Src: BP §29
-- **AC1** WHEN OpenCode runs on the laptop against Saltnitor over Tailscale, it SHALL receive incremental tokens and executable tool calls. (D) `[HW][HUMAN]`
+- **AC1** WHEN OpenCode runs on the laptop against LazyLlama over Tailscale, it SHALL receive incremental tokens and executable tool calls. (D) `[HW][HUMAN]`
 
 #### REQ-REM-010 — Admin via SSH
 > MUST · Verify: I · Phase: P9 · Tasks: T9.5 · Src: TP §35
@@ -1415,7 +1421,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 > MUST · Verify: T · Phase: P3 · Tasks: T3.5, T4.11
 - **AC1** WHILE in external mode, the service module SHALL control the unit with `systemctl` (user or system unit; `sudo -n` only for system units) and follow its journald log. (T)
 
-#### REQ-SVC-004 — Saltnitor unit files
+#### REQ-SVC-004 — LazyLlama unit files
 > MUST · Verify: I · Phase: P3 · Tasks: T3.9, T9.5 · Src: BP §22, TP §34
 - **AC1** `examples/systemd/` SHALL provide a user unit (`Restart=on-failure`, lingering documented) and a system unit with `User=` and `After=network-online.target tailscaled.service`. (I)
 - **AC2** The docs SHALL explain that a user unit cannot order itself after `tailscaled.service`, which is why detection is retried (REQ-REM-003/AC2). (I)
@@ -1580,7 +1586,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-VAL-005 — Tool calls intact
 > MUST · Verify: D · Phase: P10 · Tasks: T10.10 · Src: TP §40
-- **AC1** OpenCode and DeepSeek Harness SHALL receive and execute structured tool calls through Saltnitor. Proxy byte-exactness is verified, and the model-level tool-call validity rate is recorded. (D) `[HW]`
+- **AC1** OpenCode and DeepSeek Harness SHALL receive and execute structured tool calls through LazyLlama. Proxy byte-exactness is verified, and the model-level tool-call validity rate is recorded. (D) `[HW]`
 
 #### REQ-VAL-006 — Remote operation
 > MUST · Verify: D · Phase: P10 · Tasks: T10.11 · Src: TP §40
@@ -1596,7 +1602,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-VAL-009 — Flagship demonstration
 > MUST · Verify: D · Phase: P10 · Tasks: T10.12 · Src: BP §33
-- **AC1** OpenCode or DeepSeek Harness SHALL complete a real repository task through Saltnitor → Tailscale → Codacus llama.cpp → Qwen3.6-35B-A3B → RTX 3060, while Saltnitor records runtime identity, active model, memory pressure, inference performance, tool-call workload, request history, crashes/retries, and the exact tuning profile. (D) `[HW][HUMAN]`
+- **AC1** OpenCode or DeepSeek Harness SHALL complete a real repository task through LazyLlama → Tailscale → Codacus llama.cpp → Qwen3.6-35B-A3B → RTX 3060, while LazyLlama records runtime identity, active model, memory pressure, inference performance, tool-call workload, request history, crashes/retries, and the exact tuning profile. (D) `[HW][HUMAN]`
 
 ### 7.26 Release (REL)
 
@@ -1720,7 +1726,7 @@ Names come from probes of the configured build (REQ-RT-003/005). Items marked �
 | `host_register` ◆ | env `GGML_CUDA_REGISTER_HOST=1` | bool | PROCESS | `host_register_env` | yes (pinned RAM) | unset (off) |
 | `expert_prefetch` ◆ | env `GGML_SCHED_PREFETCH_EXPERTS=1` | bool | PROCESS | `expert_prefetch_env` | no | unset (off) |
 
-Server-level flags (`--host`, `--port`, `--api-key`, `--models-max`, `--no-models-autoload`, `--metrics`) are PROCESS scope and set by Saltnitor, not by profiles. Sampler settings are not profile params (router presets ignore them; REQ-RT-008/AC3).
+Server-level flags (`--host`, `--port`, `--api-key`, `--models-max`, `--no-models-autoload`, `--metrics`) are PROCESS scope and set by LazyLlama, not by profiles. Sampler settings are not profile params (router presets ignore them; REQ-RT-008/AC3).
 
 ## Appendix E — State machines
 
@@ -1803,3 +1809,4 @@ Server-level flags (`--host`, `--port`, `--api-key`, `--models-max`, `--no-model
 | r2.7 | 2026-12-03 | CR-12: T2.5 also replaces the preflight `sh -c "command -v …"` (`src/main.rs:104` at `d52ce1c`) with a Rust `PATH` lookup in `src/service/preflight.rs`; T2.5 now cites REQ-ARCH-006/AC2. Found by the T2.0 red run (G2 row 4a). No requirement, AC or ID changed. |
 | r2.8 | 2026-12-11 | CR-13 (operator-approved): helper instances. DEC-03 limits only the main runtime tree; new DEC-18 (CPU-only embedding/rerank helpers, one `llama-server` per helper, never swapped); NG-11 narrowed (`/v1/embeddings` through helpers only). New REQ-RT-023, REQ-CFG-014, REQ-PRX-021 (P4), REQ-ORC-016 (P5), REQ-SCH-013 (P6). `tasks.md`: new T4.18, T4.19; T4.0 helper scenario; T5.10 and T6.1 cite the new requirements; G4 row 2 and claims. No IDs retired or reused. |
 | r2.9 | 2026-12-11 | CR-14 (operator-approved): REQ-CFG-009/AC2 — profile IDs keep their case (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) and must be unique ignoring ASCII case; REQ-CFG-014/AC2 — helper IDs use the same pattern and case-insensitive uniqueness against profiles and helpers. Keeps REQ-MIG-007/AC1, REQ-CFG-010/AC2 and T4.12 as written. No IDs added, retired or reused. |
+| r2.10 | 2026-12-11 | CR-15 (operator-approved): project renamed Saltnitor → LazyLlama (repo `lazyllama.cpp`, binary `lazyllama`); DEC-15 and every product-owned path, env var, unit, file prefix and the spec ID (`lazyllama-vnext`) renamed in place; history (Appendix I, BD-*, baseline references, source file names, the `sk-saltnitor-2026` literal) kept. New REQ-MIG-008 (old-name fallback until v1.0); `tasks.md`: new T4.20. |

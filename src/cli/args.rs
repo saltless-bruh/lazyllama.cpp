@@ -2,7 +2,7 @@
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
-/// Saltnitor: hardware-aware control plane for local llama.cpp inference.
+/// LazyLlama: hardware-aware control plane for local llama.cpp inference.
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 pub struct Cli {
@@ -22,7 +22,7 @@ pub struct Cli {
     #[arg(short, long, global = true)]
     pub service_name: Option<String>,
 
-    /// Config file to load (default: $XDG_CONFIG_HOME/saltnitor/config.toml, then ~/.config/...).
+    /// Config file to load (default: $XDG_CONFIG_HOME/lazyllama/config.toml, then ~/.config/...).
     #[arg(long, value_name = "FILE", global = true)]
     pub config: Option<PathBuf>,
 }

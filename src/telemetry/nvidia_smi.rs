@@ -114,7 +114,7 @@ mod tests {
     #[tokio::test]
     async fn probe_missing_binary_is_not_installed() {
         assert!(matches!(
-            probe_device("saltnitor-no-such-binary").await,
+            probe_device("lazyllama-no-such-binary").await,
             GpuProbe::NotInstalled
         ));
     }

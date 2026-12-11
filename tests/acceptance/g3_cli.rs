@@ -6,7 +6,7 @@ use crate::harness::{
 
 /// Verifies: REQ-CLI-001/AC1
 ///
-/// `saltnitor status --json` against a running daemon exits 0 and prints one JSON object with
+/// `lazyllama status --json` against a running daemon exits 0 and prints one JSON object with
 /// a `daemon_state` that matches what the daemon's own `/v1/status` reports.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn g3_status_json_against_a_running_daemon_reports_daemon_state() {
@@ -37,7 +37,7 @@ async fn g3_status_json_against_a_running_daemon_reports_daemon_state() {
 
 /// Verifies: REQ-CLI-003/AC1
 ///
-/// With no daemon, `saltnitor status --json` (and the plain form) exits 3 and prints
+/// With no daemon, `lazyllama status --json` (and the plain form) exits 3 and prints
 /// `OFFLINE`. It starts nothing: no process of this site remains, nothing listens on
 /// `control_port` or on the runtime port, and no daemon lock or socket appears.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -74,9 +74,9 @@ async fn g3_status_with_no_daemon_exits_3_prints_offline_and_starts_nothing() {
         leftovers.is_empty(),
         "processes remain after the CLI exited: {leftovers:?}"
     );
-    for name in ["saltnitor.sock", "daemon.lock"] {
+    for name in ["lazyllama.sock", "daemon.lock"] {
         assert!(
-            !site.xdg.path().join("saltnitor").join(name).exists(),
+            !site.xdg.path().join("lazyllama").join(name).exists(),
             "the CLI created {name}"
         );
     }

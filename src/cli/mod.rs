@@ -1,4 +1,4 @@
-//! The `saltnitor` command line (REQ-CLI-001…005): one binary, subcommands, exit codes.
+//! The `lazyllama` command line (REQ-CLI-001…005): one binary, subcommands, exit codes.
 pub mod args;
 pub mod catalog;
 pub mod config_check;

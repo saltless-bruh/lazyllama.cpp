@@ -1,12 +1,12 @@
-# Contributing to Saltnitor
+# Contributing to LazyLlama
 
-First off, thank you for considering contributing to Saltnitor!
+First off, thank you for considering contributing to LazyLlama!
 
-Saltnitor is built in Rust using the `ratatui` library. Our goal is to maintain a high-performance, visually dense, and hardware-agnostic terminal dashboard.
+LazyLlama is built in Rust using the `ratatui` library. Our goal is to maintain a high-performance, visually dense, and hardware-agnostic terminal dashboard.
 
 ## Where things live
 
-Saltnitor is one process. Everything that changes what the screen shows arrives as an `Event` on one
+LazyLlama is one process. Everything that changes what the screen shows arrives as an `Event` on one
 `tokio::mpsc` channel (`src/events.rs`). The screen never reads the outside world directly.
 
 ```

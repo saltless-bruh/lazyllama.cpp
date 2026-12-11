@@ -1,13 +1,13 @@
-# Operating Saltnitor (v0.3)
+# Operating LazyLlama (v0.3)
 
-Saltnitor v0.3 is one binary with three roles:
+LazyLlama v0.3 is one binary with three roles:
 
 ```
-saltnitor daemon ──owns──▶ proxy :8765 (/healthz, /v1/*, /admin/*)  +  socket $XDG_RUNTIME_DIR/saltnitor/saltnitor.sock
+lazyllama daemon ──owns──▶ proxy :8765 (/healthz, /v1/*, /admin/*)  +  socket $XDG_RUNTIME_DIR/lazyllama/lazyllama.sock
       │                    state · telemetry · logs · event stream
-      └──(managed mode)──▶ saltnitor runtime-guard ──▶ llama-server router ──▶ one worker per loaded model
-saltnitor tui      ──client──▶ the daemon (socket, then loopback)   quitting it stops nothing
-saltnitor status … ──client──▶ the daemon (works over SSH)          see docs/cli.md
+      └──(managed mode)──▶ lazyllama runtime-guard ──▶ llama-server router ──▶ one worker per loaded model
+lazyllama tui      ──client──▶ the daemon (socket, then loopback)   quitting it stops nothing
+lazyllama status … ──client──▶ the daemon (works over SSH)          see docs/cli.md
 ```
 
 The daemon must run before the TUI or the CLI can do anything. A TUI without a daemon shows
@@ -21,9 +21,9 @@ The daemon must run before the TUI or the CLI can do anything. A TUI without a d
 | no `llama_server` (v0.2 configs) | external | your systemd unit (for example `llama-router.service`); the daemon uses `systemctl` and follows its journal |
 | `runtime_process_mode = "external"` | external | as above, even when `llama_server` is set |
 
-In managed mode the runtime lives under `saltnitor runtime-guard`. If the daemon dies for any
+In managed mode the runtime lives under `lazyllama runtime-guard`. If the daemon dies for any
 reason (including `kill -9`), the guard kills the router **and its per-model workers** within
-2 s, so no process keeps holding VRAM. `saltnitor service stop --yes` and Ctrl+K stop it on
+2 s, so no process keeps holding VRAM. `lazyllama service stop --yes` and Ctrl+K stop it on
 purpose; the emergency stop reports VRAM before and after.
 
 A managed start fails with `RUNTIME_START_FAILED … held by pid N` when the runtime port is
@@ -32,13 +32,13 @@ busy — usually because the external unit still runs. Stop it first.
 ## Install as a user unit (recommended)
 
 ```bash
-cargo install --path .                       # → ~/.cargo/bin/saltnitor
+cargo install --path .                       # → ~/.cargo/bin/lazyllama
 mkdir -p ~/.config/systemd/user
-cp examples/systemd/saltnitor.service ~/.config/systemd/user/
+cp examples/systemd/lazyllama.service ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now saltnitor
+systemctl --user enable --now lazyllama
 loginctl enable-linger "$USER"               # keep it running after logout; start at boot
-journalctl --user -u saltnitor -f            # logs (RUST_LOG filters them)
+journalctl --user -u lazyllama -f            # logs (RUST_LOG filters them)
 ```
 
 **Lingering.** Without `enable-linger`, systemd stops user units when your last session ends
@@ -61,9 +61,9 @@ system unit below.
 
 ## Install as a system unit
 
-`examples/systemd/saltnitor-system.service` runs the daemon as a normal user (`User=`) with
-`After=network-online.target tailscaled.service`. It sets `RuntimeDirectory=saltnitor` and
-`Environment=XDG_RUNTIME_DIR=/run`, so the socket is `/run/saltnitor/saltnitor.sock`. Clients
+`examples/systemd/lazyllama-system.service` runs the daemon as a normal user (`User=`) with
+`After=network-online.target tailscaled.service`. It sets `RuntimeDirectory=lazyllama` and
+`Environment=XDG_RUNTIME_DIR=/run`, so the socket is `/run/lazyllama/lazyllama.sock`. Clients
 of the same user must export `XDG_RUNTIME_DIR=/run` to find it (or they fall back to loopback,
 which needs the admin token in that directory too). The daemon refuses to run as root unless
 `--allow-root`.
@@ -71,12 +71,12 @@ which needs the admin token in that directory too). The daemon refuses to run as
 ## Switching from `llama-router.service` (the G3 host check)
 
 1. Stop the old unit and leave it installed for fallback: `sudo systemctl stop llama-router`.
-2. Add to `~/.config/saltnitor/config.toml`: `llama_server = "<path to llama-server>"` and
+2. Add to `~/.config/lazyllama/config.toml`: `llama_server = "<path to llama-server>"` and
    `runtime_process_mode = "managed"` (keep `router_ini`, `port`, `control_port`).
-3. `saltnitor config check`, then start the user unit.
-4. `saltnitor status` (also over SSH); open and quit `saltnitor tui` a few times — nothing
+3. `lazyllama config check`, then start the user unit.
+4. `lazyllama status` (also over SSH); open and quit `lazyllama tui` a few times — nothing
    restarts, a stream in OpenCode keeps going.
-5. `kill -9 "$(systemctl --user show -p MainPID --value saltnitor)"` must leave `nvidia-smi` with no `llama-server` within 2 s.
+5. `kill -9 "$(systemctl --user show -p MainPID --value lazyllama)"` must leave `nvidia-smi` with no `llama-server` within 2 s.
 6. Fallback: stop the user unit, `sudo systemctl start llama-router`.
 
 Retire `llama-router.service` only after G3 passes.
@@ -85,12 +85,12 @@ Retire `llama-router.service` only after G3 passes.
 
 | Symptom | Do |
 |---|---|
-| `saltnitor: daemon already running (pid N, socket S)` | one daemon per user; use the running one, or stop it (`systemctl --user stop saltnitor`) |
+| `lazyllama: daemon already running (pid N, socket S)` | one daemon per user; use the running one, or stop it (`systemctl --user stop lazyllama`) |
 | `XDG_RUNTIME_DIR is not set` | run from a login session, or use the units above |
-| `status` prints `OFFLINE` (exit 3) | the daemon is not running: `systemctl --user status saltnitor`, `journalctl --user -u saltnitor` |
+| `status` prints `OFFLINE` (exit 3) | the daemon is not running: `systemctl --user status lazyllama`, `journalctl --user -u lazyllama` |
 | exit 4 (unauthorized) from the CLI over loopback | the admin token changes at every daemon start; make sure the client sees the same `XDG_RUNTIME_DIR` |
-| `daemon_state` is `CRASHED` | the runtime exited on its own; the log shows its last lines; `saltnitor service start` |
-| `daemon_state` is `DEGRADED` | the runtime is unhealthy or a listener failed; see `tasks` in `saltnitor status --json` |
+| `daemon_state` is `CRASHED` | the runtime exited on its own; the log shows its last lines; `lazyllama service start` |
+| `daemon_state` is `DEGRADED` | the runtime is unhealthy or a listener failed; see `tasks` in `lazyllama status --json` |
 | GPU memory still full after stopping | `nvidia-smi --query-compute-apps=pid,used_memory --format=csv`; in managed mode this should not happen — report it with the daemon log |
 
 The daemon removes its socket and token on a clean stop. After a crash a leftover socket is

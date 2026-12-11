@@ -29,7 +29,7 @@ fn service_keys(unit: &str) -> Vec<(String, String)> {
 /// Verifies: REQ-DMN-009/AC1
 #[test]
 fn unit_stop_signals_only_the_daemon_so_it_can_drain() {
-    for unit in ["saltnitor.service", "saltnitor-system.service"] {
+    for unit in ["lazyllama.service", "lazyllama-system.service"] {
         let keys = service_keys(unit);
         assert!(
             keys.contains(&("KillMode".into(), "mixed".into())),

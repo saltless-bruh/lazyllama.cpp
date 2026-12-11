@@ -1,4 +1,4 @@
-//! `saltnitor runtime-guard` (hidden): owns the runtime's process tree for the daemon.
+//! `lazyllama runtime-guard` (hidden): owns the runtime's process tree for the daemon.
 //!
 //! The `llama-server` router forks one worker per loaded model, and the worker holds the VRAM.
 //! `PR_SET_PDEATHSIG` on the router alone would leave the worker running when the daemon dies.

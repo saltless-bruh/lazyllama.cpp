@@ -24,7 +24,7 @@ pub const MODEL: &str = "A";
 pub const TOKEN: &str = "acceptance-secret-token";
 
 pub fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_saltnitor")
+    env!("CARGO_BIN_EXE_lazyllama")
 }
 
 /// Bind `127.0.0.1:0`, read the port, release it.
@@ -49,7 +49,7 @@ impl TempDir {
     pub fn new(tag: &str) -> Self {
         let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "saltnitor-acceptance-{}-{}-{}",
+            "lazyllama-acceptance-{}-{}-{}",
             std::process::id(),
             n,
             tag
@@ -154,11 +154,11 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// Write `config_toml` to `$HOME/.config/saltnitor/config.toml`, launch the binary in a
+    /// Write `config_toml` to `$HOME/.config/lazyllama/config.toml`, launch the binary in a
     /// pty, and wait until `GET /healthz` answers 200 (or fail with the captured screen).
     pub async fn spawn(config_toml: &str, control_port: u16) -> Daemon {
         let home = TempDir::new("home");
-        home.write(".config/saltnitor/config.toml", config_toml);
+        home.write(".config/lazyllama/config.toml", config_toml);
         let runtime = RuntimeDir::new();
 
         let pty = native_pty_system()
@@ -180,7 +180,7 @@ impl Daemon {
         let child = pty
             .slave
             .spawn_command(cmd)
-            .expect("spawn saltnitor in pty");
+            .expect("spawn lazyllama in pty");
         drop(pty.slave);
 
         let captured: Captured = Arc::new(Mutex::new(Vec::new()));
@@ -217,7 +217,7 @@ impl Daemon {
         loop {
             if let Ok(Some(status)) = self.child.try_wait() {
                 panic!(
-                    "saltnitor exited during startup with {status:?}\n--- pty output ---\n{}",
+                    "lazyllama exited during startup with {status:?}\n--- pty output ---\n{}",
                     self.screen()
                 );
             }
@@ -228,7 +228,7 @@ impl Daemon {
             }
             assert!(
                 Instant::now() < deadline,
-                "saltnitor did not answer /healthz on :{} within {START_TIMEOUT:?}\n--- pty output ---\n{}",
+                "lazyllama did not answer /healthz on :{} within {START_TIMEOUT:?}\n--- pty output ---\n{}",
                 self.control_port,
                 self.screen()
             );
@@ -365,7 +365,7 @@ pub fn run_with_runtime_dir(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn saltnitor");
+        .expect("spawn lazyllama");
     // Drain both pipes on threads so a chatty child can never block on a full pipe.
     let stdout = drain(child.stdout.take().expect("stdout pipe"));
     let stderr = drain(child.stderr.take().expect("stderr pipe"));
@@ -504,7 +504,7 @@ impl Site {
             fake_server_bin().display(),
             router_ini.display()
         );
-        home.write(".config/saltnitor/config.toml", &config);
+        home.write(".config/lazyllama/config.toml", &config);
         home.write("scenario.toml", &spec.scenario_toml());
         Site {
             home,
@@ -516,7 +516,7 @@ impl Site {
         }
     }
 
-    /// `setsid saltnitor daemon </dev/null`, stdout and stderr to files, no pty.
+    /// `setsid lazyllama daemon </dev/null`, stdout and stderr to files, no pty.
     pub async fn launch(self) -> Headless {
         let out = std::fs::File::create(self.home.path().join("daemon.out")).expect("stdout file");
         let err = std::fs::File::create(self.home.path().join("daemon.err")).expect("stderr file");
@@ -534,7 +534,7 @@ impl Site {
             .stdout(out)
             .stderr(err)
             .spawn()
-            .expect("spawn `setsid saltnitor daemon`");
+            .expect("spawn `setsid lazyllama daemon`");
         let mut daemon = Headless {
             child,
             reaped: false,
@@ -545,7 +545,7 @@ impl Site {
         daemon
     }
 
-    /// Run `saltnitor <args>` with this site's `$HOME` and `$XDG_RUNTIME_DIR`, off the async
+    /// Run `lazyllama <args>` with this site's `$HOME` and `$XDG_RUNTIME_DIR`, off the async
     /// runtime's threads.
     pub async fn cli(&self, args: &[&str]) -> (ExitStatus, String, String) {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -600,7 +600,7 @@ impl Headless {
             if let Ok(Some(status)) = self.child.try_wait() {
                 self.reaped = true;
                 panic!(
-                    "`saltnitor daemon` exited during startup with {status:?}\n{}",
+                    "`lazyllama daemon` exited during startup with {status:?}\n{}",
                     self.logs()
                 );
             }
@@ -889,7 +889,7 @@ pub fn assert_complete_stream(body: &[u8], items: &[String]) {
     );
 }
 
-/// `saltnitor tui` in a pty, with the daemon's `$HOME` and `$XDG_RUNTIME_DIR`.
+/// `lazyllama tui` in a pty, with the daemon's `$HOME` and `$XDG_RUNTIME_DIR`.
 pub struct Tui {
     child: Box<dyn Child + Send + Sync>,
     _master: Box<dyn MasterPty>,
@@ -919,7 +919,7 @@ impl Tui {
         let child = pty
             .slave
             .spawn_command(cmd)
-            .expect("spawn saltnitor tui in pty");
+            .expect("spawn lazyllama tui in pty");
         drop(pty.slave);
         let captured: Captured = Arc::new(Mutex::new(Vec::new()));
         let mut reader = pty.master.try_clone_reader().expect("pty reader");

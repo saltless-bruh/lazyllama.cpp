@@ -189,7 +189,7 @@ async fn pins_bd28_models_lists_every_configured_profile() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|m| m["object"] == "model" && m["owned_by"] == "saltnitor")
+            .all(|m| m["object"] == "model" && m["owned_by"] == "lazyllama")
     );
 }
 
@@ -556,7 +556,7 @@ async fn chat_oracle_reject_is_507_envelope() {
     );
 }
 
-/// BD-02 fixed by T1.11: the first byte through Saltnitor arrives long before the stream ends
+/// BD-02 fixed by T1.11: the first byte through LazyLlama arrives long before the stream ends
 /// (the baseline buffered the whole body). Verifies: REQ-MIG-007/AC1, REQ-PRX-002/AC1
 #[tokio::test]
 async fn first_byte_arrives_before_completion_bd02_fixed() {
@@ -588,7 +588,7 @@ async fn first_byte_arrives_before_completion_bd02_fixed() {
         direct.0, direct.1, direct.2
     );
     println!(
-        "BD-02 via saltnitor: status={} first_byte_ms={} total_ms={}",
+        "BD-02 via lazyllama: status={} first_byte_ms={} total_ms={}",
         via.0, via.1, via.2
     );
     assert_eq!((direct.0, via.0), (200, 200));
@@ -618,7 +618,7 @@ async fn bd32_status_object_not_recognised() {
         .await
         .unwrap();
     println!(
-        "BD-32: fake reports A loaded (status object); saltnitor resident_models = {}",
+        "BD-32: fake reports A loaded (status object); lazyllama resident_models = {}",
         v["resident_models"]
     );
 }

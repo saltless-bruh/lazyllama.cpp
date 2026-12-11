@@ -1,4 +1,4 @@
-//! A real `saltnitor daemon` process for daemon integration tests: throw-away `HOME`, a private
+//! A real `lazyllama daemon` process for daemon integration tests: throw-away `HOME`, a private
 //! short `XDG_RUNTIME_DIR`, output to a file, killed on drop. Never the real runtime dir.
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -67,7 +67,7 @@ pub struct DaemonProc {
 }
 
 impl DaemonProc {
-    /// `setsid saltnitor daemon </dev/null` with `extra` appended to a minimal external-mode config.
+    /// `setsid lazyllama daemon </dev/null` with `extra` appended to a minimal external-mode config.
     pub fn start_setsid(extra: &str) -> Self {
         Self::start_setsid_on(free_port(), extra)
     }
@@ -79,7 +79,7 @@ impl DaemonProc {
     /// Start with extra environment variables (e.g. `RUST_LOG`, `FAKE_SCENARIO`).
     pub fn start_with(control_port: u16, extra: &str, env: &[(&str, &str)]) -> Self {
         Self::start_bin(
-            PathBuf::from(env!("CARGO_BIN_EXE_saltnitor")),
+            PathBuf::from(env!("CARGO_BIN_EXE_lazyllama")),
             control_port,
             extra,
             env,
@@ -90,7 +90,7 @@ impl DaemonProc {
     pub fn start_bin(bin: PathBuf, control_port: u16, extra: &str, env: &[(&str, &str)]) -> Self {
         let home = ShortDir::new("h");
         let run = ShortDir::new("r");
-        let cfg_dir = home.0.join(".config/saltnitor");
+        let cfg_dir = home.0.join(".config/lazyllama");
         std::fs::create_dir_all(&cfg_dir).unwrap();
         let port_line = if extra.lines().any(|l| l.starts_with("port ")) {
             String::new()
@@ -98,7 +98,7 @@ impl DaemonProc {
             format!("port = {}\n", free_port())
         };
         let config = format!(
-            "control_port = {control_port}\n{port_line}service_name = \"saltnitor-test-none\"\n{extra}\n"
+            "control_port = {control_port}\n{port_line}service_name = \"lazyllama-test-none\"\n{extra}\n"
         );
         std::fs::write(cfg_dir.join("config.toml"), config).unwrap();
         let log = home.0.join("daemon.log");

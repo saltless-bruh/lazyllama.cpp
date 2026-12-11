@@ -58,12 +58,12 @@ pub(crate) fn load_settings(cli: Cli) -> Settings {
     let loaded = match config::load(cli.config.as_deref(), &|k| std::env::var(k).ok()) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("saltnitor: invalid config (CONFIG_INVALID)\n{e}");
+            eprintln!("lazyllama: invalid config (CONFIG_INVALID)\n{e}");
             std::process::exit(2); // before any listener, task, or child (REQ-CFG-003/AC1)
         }
     };
     for n in &loaded.notes {
-        eprintln!("saltnitor: {n}"); // REQ-CFG-001/AC2
+        eprintln!("lazyllama: {n}"); // REQ-CFG-001/AC2
     }
     let mut config_notes = loaded.notes.clone();
     let toml_conf = loaded.config;
@@ -76,18 +76,18 @@ pub(crate) fn load_settings(cli: Cli) -> Settings {
     ) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("saltnitor: invalid config (CONFIG_INVALID)\n{e}");
+            eprintln!("lazyllama: invalid config (CONFIG_INVALID)\n{e}");
             std::process::exit(2); // REQ-SEC-003/AC2
         }
     };
     for n in &token_notes {
-        eprintln!("saltnitor: {n}");
+        eprintln!("lazyllama: {n}");
     }
     config_notes.extend(token_notes);
     let proxy_limits =
         proxy_stream::ProxyLimits::from_config(&toml_conf.timeouts, toml_conf.max_body_bytes);
     if let Err(e) = proxy_stream::upstream_client(&proxy_limits) {
-        eprintln!("saltnitor: {e}"); // before any listener or the terminal (REQ-ERR-005/AC1)
+        eprintln!("lazyllama: {e}"); // before any listener or the terminal (REQ-ERR-005/AC1)
         std::process::exit(1);
     }
 
@@ -119,7 +119,7 @@ pub(crate) fn load_settings(cli: Cli) -> Settings {
 /// Enforce pre-flight checks; exits the process when a required tool is missing.
 pub(crate) fn preflight() {
     if let Err(e) = service::preflight::check_dependencies() {
-        eprintln!("\n[!] SALTNITOR BOOT SEQUENCE HALTED");
+        eprintln!("\n[!] LAZYLLAMA BOOT SEQUENCE HALTED");
         eprintln!("[!] {}", e);
         eprintln!(
             "[!] Please install the required packages (e.g., 'iproute2', 'psmisc', 'systemd') and try again.\n"
@@ -197,6 +197,6 @@ pub(crate) fn control_api(
 /// The `allow_query_token` warning, when it applies.
 pub(crate) fn query_token_warning(s: &Settings) -> Option<&'static str> {
     s.toml_conf.allow_query_token.unwrap_or(false).then_some(
-        "saltnitor: security: allow_query_token=true — ?token= is accepted on GET /v1/ensure/stream only; the value is redacted in logs",
+        "lazyllama: security: allow_query_token=true — ?token= is accepted on GET /v1/ensure/stream only; the value is redacted in logs",
     )
 }

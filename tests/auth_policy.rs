@@ -2,9 +2,9 @@
 //! Enumerates the route policy against the real router (REQ-SEC-001, REQ-SEC-005, REQ-PRX-016).
 use axum::http::Method;
 use fake_llama_server::Scenario;
+use lazyllama::auth::{Auth, POLICY, Presented, RoutePolicy, Scope, decide};
+use lazyllama::control_api::{ControlApi, HANDLER_PATHS, serve};
 use proptest::prelude::*;
-use saltnitor::auth::{Auth, POLICY, Presented, RoutePolicy, Scope, decide};
-use saltnitor::control_api::{ControlApi, HANDLER_PATHS, serve};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +16,7 @@ async fn rig(
     allow_query: bool,
 ) -> (
     String,
-    mpsc::Receiver<saltnitor::events::Event>,
+    mpsc::Receiver<lazyllama::events::Event>,
     fake_llama_server::Handle,
 ) {
     let fake = fake_llama_server::spawn(
@@ -142,7 +142,7 @@ async fn query_token_in_compat_mode_works_only_on_get_ensure_stream_and_is_redac
         .unwrap();
     assert_eq!(other.status(), 401, "?token= is never accepted elsewhere");
     while let Ok(ev) = rx.try_recv() {
-        if let saltnitor::events::Event::LogLine(l) = ev {
+        if let lazyllama::events::Event::LogLine(l) = ev {
             assert!(!l.contains(TOKEN), "token leaked into a log line: {l}");
         }
     }
@@ -163,7 +163,7 @@ async fn failed_auth_is_logged_once_per_peer_per_second_without_the_token() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     let mut lines = vec![];
     while let Ok(ev) = rx.try_recv() {
-        if let saltnitor::events::Event::LogLine(l) = ev
+        if let lazyllama::events::Event::LogLine(l) = ev
             && l.starts_with("auth: 401")
         {
             lines.push(l);
@@ -209,7 +209,7 @@ fn admin_scope_with_an_inference_token_is_forbidden() {
     };
     assert_eq!(
         decide(&admin, &Method::GET, p),
-        Err(saltnitor::error::ErrorCode::AuthForbidden)
+        Err(lazyllama::error::ErrorCode::AuthForbidden)
     );
 }
 
@@ -218,20 +218,20 @@ proptest! {
     #[test]
     fn bearer_header_parsing_is_tolerant_and_exact(scheme in "[Bb][Ee][Aa][Rr][Ee][Rr]", spaces in " {1,3}", junk in "[A-Za-z0-9._-]{1,40}") {
         let header = format!("{scheme}{spaces}{TOKEN}");
-        prop_assert_eq!(saltnitor::auth::bearer_from_header(&header), Some(TOKEN));
+        prop_assert_eq!(lazyllama::auth::bearer_from_header(&header), Some(TOKEN));
         prop_assume!(junk != TOKEN);
         let junk_header = format!("Bearer {junk}");
-        prop_assert_eq!(saltnitor::auth::bearer_from_header(&junk_header), Some(junk.as_str()));
-        prop_assert!(!saltnitor::auth::token_matches(Some(TOKEN), &junk));
-        prop_assert!(saltnitor::auth::token_matches(Some(TOKEN), TOKEN));
+        prop_assert_eq!(lazyllama::auth::bearer_from_header(&junk_header), Some(junk.as_str()));
+        prop_assert!(!lazyllama::auth::token_matches(Some(TOKEN), &junk));
+        prop_assert!(lazyllama::auth::token_matches(Some(TOKEN), TOKEN));
     }
 }
 
 /// Verifies: REQ-SEC-007/AC1
 #[test]
 fn admin_routes_need_a_uds_peer_or_the_admin_token() {
-    use saltnitor::auth::{AdminCred, decide_with_admin, policy_for};
-    use saltnitor::error::ErrorCode;
+    use lazyllama::auth::{AdminCred, decide_with_admin, policy_for};
+    use lazyllama::error::ErrorCode;
     let admin = policy_for("/admin/session").expect("one row covers /admin/*");
     let status = policy_for("/v1/status").unwrap();
     let p = |token_configured, bearer_valid| Presented {

@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
 //! `sudo -n systemctl <verb> <unit>` never fails silently (REQ-ERR-005/AC1, BD-15).
-use saltnitor::events::Event;
-use saltnitor::systemctl::{run, run_and_report};
+use lazyllama::events::Event;
+use lazyllama::systemctl::{run, run_and_report};
 use std::os::unix::fs::PermissionsExt;
 use tokio::sync::mpsc;
 

@@ -105,7 +105,7 @@ fn clippy_config_sets_threshold_100_and_denies_too_many_lines() {
 
 /// Verifies: REQ-ARCH-004/AC1
 ///
-/// The enforcement half: clippy over the library and binary targets of the `saltnitor` package
+/// The enforcement half: clippy over the library and binary targets of the `lazyllama` package
 /// (not tests, not the acceptance target, not `tools/fake-llama-server`) with
 /// `clippy::too_many_lines` at deny succeeds. It runs in its own target directory so it never
 /// waits on the build lock of the `cargo test` that runs it.
@@ -119,7 +119,7 @@ fn clippy_with_too_many_lines_denied_passes_on_lib_and_bins() {
         .args([
             "clippy",
             "--package",
-            "saltnitor",
+            "lazyllama",
             "--lib",
             "--bins",
             "--locked",

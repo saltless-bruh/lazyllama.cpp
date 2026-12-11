@@ -18,7 +18,7 @@ const ORPHAN_EXIT_MS_DEFAULT: u64 = 30_000;
 /// An interrupted test run (the test process killed, so no `Drop` ran) can leave the fake
 /// orphaned. When its parent changes, it exits after `FAKE_ORPHAN_EXIT_MS` (default 30 s). The
 /// delay is far longer than any test's "no orphan within 2 s" budget, so it never hides a real
-/// orphan defect in Saltnitor; it only keeps aborted runs from leaving fakes behind for hours.
+/// orphan defect in LazyLlama; it only keeps aborted runs from leaving fakes behind for hours.
 fn orphan_watchdog() {
     let parent = std::os::unix::process::parent_id();
     let after = std::env::var("FAKE_ORPHAN_EXIT_MS")

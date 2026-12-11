@@ -50,7 +50,7 @@ pub enum ModelsShape {
     /// Current upstream router: `"status": {"value": "loaded"}`.
     #[default]
     StatusObject,
-    /// What Saltnitor's `router_loaded()` reads at c89f278: `"status": "loaded"`.
+    /// What LazyLlama's `router_loaded()` reads at c89f278: `"status": "loaded"`.
     Legacy,
 }
 

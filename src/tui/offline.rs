@@ -14,12 +14,12 @@ pub fn draw(f: &mut Frame, tried: &[String]) {
         Line::from(""),
         Line::from(Span::styled("OFFLINE", bold(Color::Red))),
         Line::from(""),
-        Line::from("No Saltnitor daemon answered. Endpoints tried:"),
+        Line::from("No LazyLlama daemon answered. Endpoints tried:"),
     ];
     lines.extend(tried.iter().map(|t| Line::from(format!("  {t}"))));
     lines.extend([
         Line::from(""),
-        Line::from("Start it with `saltnitor daemon`, or `systemctl --user start saltnitor`."),
+        Line::from("Start it with `lazyllama daemon`, or `systemctl --user start lazyllama`."),
         Line::from("Retrying every second. Press q to quit."),
     ]);
     let p = Paragraph::new(lines)
@@ -28,7 +28,7 @@ pub fn draw(f: &mut Frame, tried: &[String]) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" SALTNITOR ")
+                .title(" LAZYLLAMA ")
                 .style(Style::default().fg(Color::Red)),
         );
     f.render_widget(p, f.area());

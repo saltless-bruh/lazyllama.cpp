@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Project renamed **Saltnitor → LazyLlama** (repo `lazyllama.cpp`, command `lazyllama`; CR-15,
+  T4.20). Config, runtime and state paths, unit names, env var names in examples, the log target
+  and `/v1/models` `owned_by` use the new name. See `docs/upgrade.md`.
+
+### Added
+- Old-name fallback until v1.0 (REQ-MIG-008): the old config location and `SALTNITOR_*` secret
+  variables are still read, with a deprecation warning; the old console history is read only.
+
 ## [0.3.0] — 2026-12-10
 
 ### Added

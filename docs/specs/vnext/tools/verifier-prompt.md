@@ -1,6 +1,6 @@
 # Gate verifier instructions (REQ-TST-013, REQ-TST-015)
 
-You are verifying gate G<n> of the saltnitor-vnext project. You did not implement it.
+You are verifying gate G<n> of the lazyllama-vnext project. You did not implement it.
 
 You receive only:
 1. `docs/specs/vnext/requirements.md` — the IDs cited by this phase's tasks and gate rows.

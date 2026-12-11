@@ -2,8 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Project:** Saltnitor — hardware-aware control plane and tuning lab for local `llama.cpp` inference (`saltnitor`, Rust 2024)
-**Spec:** `saltnitor-vnext` r2.9 · baseline `master` @ `c89f278` · work branch `vnext`
+**Project:** LazyLlama (repo `lazyllama.cpp`; named Saltnitor until v0.3.0) — hardware-aware control plane and tuning lab for local `llama.cpp` inference (`lazyllama`, Rust 2024)
+**Spec:** `lazyllama-vnext` r2.10 · baseline `master` @ `c89f278` · work branch `vnext`
 
 This file is loaded on every turn. It is short on purpose: at most 220 lines (REQ-DOC-005). Read it, then read the spec.
 
@@ -15,10 +15,10 @@ The specification is the source of truth. Code serves the spec, not the other wa
 
 | File | Role | When you read it |
 |---|---|---|
-| `docs/specs/vnext/requirements.md` | The contract: 279 requirements (`REQ-<AREA>-nnn`), 453 EARS acceptance criteria, invariants `INV-01…18`, decisions `DEC-*`, baseline defects `BD-01…34`, parameters §6 | §0–§6 once; then only the IDs your task cites |
-| `docs/specs/vnext/tasks.md` | The work queue: 152 tasks, phases P0–P11, each ending in a gate G0–G11 | Every session; it is your working file |
+| `docs/specs/vnext/requirements.md` | The contract: 280 requirements (`REQ-<AREA>-nnn`), 456 EARS acceptance criteria, invariants `INV-01…18`, decisions `DEC-*`, baseline defects `BD-01…34`, parameters §6 | §0–§6 once; then only the IDs your task cites |
+| `docs/specs/vnext/tasks.md` | The work queue: 153 tasks, phases P0–P11, each ending in a gate G0–G11 | Every session; it is your working file |
 | `docs/specs/vnext/sources/SALTNITOR_VNEXT_BLUEPRINT.md` — **[BP]** | The feature guide: what each new component promises and how it should behave (daemon, runtime backends, oracle v2, scheduler, proxy v2, benchmark lab, MoE lab, TUI redesign, error model, design rules §30) | When a task's **Read first** cites `BP §n`, or you need the intent behind a requirement |
-| `docs/specs/vnext/sources/Technical Proposal — Saltnitor Qwen MoE Runtime, Tuning Laboratory, and Remote Agent Server.md` — **[TP]** | The *why*: the motivation for vNext. It turns Saltnitor into a runtime/tuning lab for Qwen3.6-35B-A3B on the Codacus `perf` fork, served remotely over Tailscale to OpenCode / DeepSeek Harness | When a task cites `TP §n`, or when judging whether a design choice serves the goal |
+| `docs/specs/vnext/sources/Technical Proposal — Saltnitor Qwen MoE Runtime, Tuning Laboratory, and Remote Agent Server.md` — **[TP]** | The *why*: the motivation for vNext. It turns LazyLlama into a runtime/tuning lab for Qwen3.6-35B-A3B on the Codacus `perf` fork, served remotely over Tailscale to OpenCode / DeepSeek Harness | When a task cites `TP §n`, or when judging whether a design choice serves the goal |
 | `docs/specs/vnext/tools/spec_lint.py` | Keeps requirements and tasks consistent and checks test → requirement traceability | Before committing any spec or test change |
 | `docs/specs/vnext/SPEC_AUDIT_REPORT.md` | Why the spec is shaped this way | Only when a rule seems arbitrary |
 
@@ -84,14 +84,14 @@ Two kinds of process: the **daemon** owns everything; the **TUI** and **CLI** ar
  proxy/ensure (LoadStarted/Finished, ActiveModelSet) ────────────────────────┼─▶ mpsc<Event> ─▶ daemon::server::hub
  runtime/ (guard ─▶ llama-server, managed) ─▶ logs · health ─────────────────┘        │ Shared (state machine, status)
  axum: /healthz /v1/* /admin/* on 127.0.0.1:8765 + UDS (peer UID) ◀── admin token ──┘ └▶ broadcast<WireEvent> ─▶ /admin/events
- saltnitor tui ─▶ client/ ─▶ tui/bridge (WireEvent → Event) ─▶ App ─▶ draw   keys ─▶ Action ─▶ tui/dispatch ─▶ POST /admin/*
+ lazyllama tui ─▶ client/ ─▶ tui/bridge (WireEvent → Event) ─▶ App ─▶ draw   keys ─▶ Action ─▶ tui/dispatch ─▶ POST /admin/*
 ```
 
 - `src/main.rs` → `cli::run`: `daemon` (`daemon::run`), `tui` (default, `tui::run::run_client`), `status`/`model`/`profile`/`service`/`process` (`cli/`), hidden `runtime-guard` (`runtime/guard.rs`). Layout: `cli/ client/ daemon/{state,server,tasks,admin,actions,events,lock,shutdown,paths,token} runtime/ config/ proxy/ model/ telemetry/ service/ process/ tui/{state,modes/<screen>/{keys,panel},bridge,offline,screens,dispatch}`; `tools/fake-llama-server/`, `tests/acceptance/` + `tests/fixtures/` (protected).
 - Only `src/tui/dispatch.rs` may cause side effects from the TUI (`tui-boundary`); its actions run in `daemon/actions.rs`. Files over 400 lines before `#[cfg(test)]`, banned names such as `utils`/`helpers`, and functions over 100 lines fail CI. Old top-level files (`app`, `auth`, `control_api`, `gpu`, `hotswap`, `interrogate`, `proc_keys`, `proxy_stream`, `systemctl`, `config_v1`, `ui`) are `pub use` shims; write new code at the new path. All file persistence lives in `src/storage/`.
-- Runtime files: `$XDG_RUNTIME_DIR/saltnitor/{saltnitor.sock,admin.token,daemon.lock}`. Managed mode when `llama_server` is set; the guard kills the router and its workers when the daemon dies.
-- `src/proxy/` is the oracle and proxy. Its model ids are `router.ini` **section names**, matched to `[profiles.<id>]` in `~/.config/saltnitor/config.toml`. The oracle is a filename heuristic (`parse_params_b`/`parse_bpw`) unless `est_vram_gb` is set. `ensure_lock` serializes loads.
-- Config: `~/.config/saltnitor/config.toml` (under `sudo`, `/home/$SUDO_USER/...` is used). CLI flags override it. Invalid config exits 2 with a `file:line:col` diagnostic (BD-01 fixed in P1).
+- Runtime files: `$XDG_RUNTIME_DIR/lazyllama/{lazyllama.sock,admin.token,daemon.lock}`. Managed mode when `llama_server` is set; the guard kills the router and its workers when the daemon dies.
+- `src/proxy/` is the oracle and proxy. Its model ids are `router.ini` **section names**, matched to `[profiles.<id>]` in `~/.config/lazyllama/config.toml`. The oracle is a filename heuristic (`parse_params_b`/`parse_bpw`) unless `est_vram_gb` is set. `ensure_lock` serializes loads.
+- Config: `~/.config/lazyllama/config.toml` (under `sudo`, `/home/$SUDO_USER/...` is used). CLI flags override it. Invalid config exits 2 with a `file:line:col` diagnostic (BD-01 fixed in P1).
 
 ---
 
@@ -140,7 +140,7 @@ Do not mark `[x]` on partial work. Write `[!] BLOCKED: <task> — <AC> cannot be
 
 | Don't | Why |
 |---|---|
-| Build a tensor runtime, sampler, or output post-processor | Saltnitor manages the runtime. llama.cpp executes the model (NG-01, NG-08) |
+| Build a tensor runtime, sampler, or output post-processor | LazyLlama manages the runtime. llama.cpp executes the model (NG-01, NG-08) |
 | Special-case test inputs, stub a feature, or return a placeholder to go green | Tests are the oracle for an agent. Gaming them is the failure this spec is built to catch (INV-13, REQ-TST-015) |
 | Edit `requirements.md`, gate rows, `tests/acceptance/`, fixtures, snapshots, or `scripts/gate.sh` to pass | They are protected (CODEOWNERS). Only the operator changes the oracle (REQ-TST-007, -012) |
 | Treat "it loaded" as "it works" | Load success is not stability. `stable` requires surviving the validation workload (INV-05) |
@@ -157,7 +157,7 @@ These need a human. **Write a `BLOCKED:` entry and stop.** Do not improvise.
 
 - Any `[HW]` step (needs the reference host and GPU) or `[HUMAN]` step (operator action or sign-off). Never tick one yourself, and never write `Verdict: PASSED` on a gate.
 - The **live system outside this repo**. Read it for context, but never modify it from code or tests:
-  `~/ai-models/llama.cpp/` (llama-server build, live `router.ini`, `examples/external-mode/launch_router.sh`, models) · `/etc/systemd/system/llama-router.service` · `/etc/sudoers.d/saltnitor` · `~/.config/saltnitor/config.toml` · `~/ai-runtimes/*` (future runtime channels, built by the operator only).
+  `~/ai-models/llama.cpp/` (llama-server build, live `router.ini`, `examples/external-mode/launch_router.sh`, models) · `/etc/systemd/system/llama-router.service` · `/etc/sudoers.d/saltnitor` · `~/.config/lazyllama/config.toml` and the old `~/.config/saltnitor/` · `~/ai-runtimes/*` (future runtime channels, built by the operator only).
 - New crates outside the policy (REQ-ARCH-008), public API or config-key changes the task doesn't describe, destructive git operations, and anything blocked by an open `OQ-*`.
 - Security design beyond what `REQ-SEC-*` specifies.
 
@@ -202,7 +202,7 @@ When an AC is ambiguous, ask. A wrong interpretation implemented confidently cos
 
 ```
 Reference host   Pop!_OS · Ryzen 7 7700 (8C/16T) · 32 GB DDR5 · RTX 3060 12 GB · one GPU
-Ports            Saltnitor 8765 · llama-server 8080 (loopback)
+Ports            LazyLlama 8765 · llama-server 8080 (loopback)
 Oracle reserve   800 MB VRAM · 1 024 MB RAM      Risk (headroom)  LOW ≥ 1 024 · MEDIUM ≥ 512 · HIGH ≥ 0 · REJECT < 0 MB
 Proxy            p95 overhead ≤ 10 ms · first chunk forwarded ≤ 200 ms · cancel ≤ 1 000 ms · body ≤ 32 MiB
 Structure (P2+)  main.rs ≤ 150 lines · any fn ≤ 100 lines · CLAUDE.md ≤ 220 lines
@@ -210,4 +210,4 @@ Structure (P2+)  main.rs ≤ 150 lines · any fn ≤ 100 lines · CLAUDE.md ≤ 
 
 The governing sentence, and the reason every boundary exists:
 
-> **Saltnitor manages the runtime. llama.cpp executes the model. Qwen reasons. The coding agent controls tools and the project. Tailscale connects the machines.**
+> **LazyLlama manages the runtime. llama.cpp executes the model. Qwen reasons. The coding agent controls tools and the project. Tailscale connects the machines.**

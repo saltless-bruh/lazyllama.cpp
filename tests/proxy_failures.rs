@@ -1,12 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
 //! Cancellation, timeouts, upstream failures and request limits of the streaming proxy
-//! (REQ-PRX-006, -008, -010, -011, -017, -018), through Saltnitor's real router and the fake runtime.
+//! (REQ-PRX-006, -008, -010, -011, -017, -018), through LazyLlama's real router and the fake runtime.
 mod common;
 use common::*;
 use fake_llama_server::Fault;
-use saltnitor::control_api::{ControlApi, serve};
-use saltnitor::events::Event;
-use saltnitor::proxy_stream::ProxyLimits;
+use lazyllama::control_api::{ControlApi, serve};
+use lazyllama::events::Event;
+use lazyllama::proxy_stream::ProxyLimits;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

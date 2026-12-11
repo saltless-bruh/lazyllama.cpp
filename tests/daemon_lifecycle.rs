@@ -20,7 +20,7 @@ async fn status(d: &DaemonProc) -> serde_json::Value {
 async fn second_instance_exits_1_with_pid_and_socket() {
     let d = DaemonProc::start_setsid("");
     assert_eq!(d.wait_healthz(Duration::from_secs(10)).await, 200);
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_saltnitor"))
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lazyllama"))
         .arg("daemon")
         .env("HOME", &d.home.0)
         .env("XDG_RUNTIME_DIR", d.runtime_dir())
@@ -31,7 +31,7 @@ async fn second_instance_exits_1_with_pid_and_socket() {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("already running"), "{err}");
     assert!(err.contains(&format!("pid {}", d.pid())), "{err}");
-    assert!(err.contains("saltnitor.sock"), "{err}");
+    assert!(err.contains("lazyllama.sock"), "{err}");
     assert!(
         !err.contains("bind"),
         "refused by the lock, not by a busy port: {err}"
@@ -82,8 +82,8 @@ async fn sigterm_drains_inflight_stream_then_cleans_up() {
     }
     let code = common::wait_exit(&mut m.d.child, Duration::from_secs(15)).expect("daemon exits");
     assert_eq!(code.code(), Some(0), "{}", m.d.log());
-    let dir = m.d.runtime_dir().join("saltnitor");
-    assert!(!dir.join("saltnitor.sock").exists(), "socket removed");
+    let dir = m.d.runtime_dir().join("lazyllama");
+    assert!(!dir.join("lazyllama.sock").exists(), "socket removed");
     assert!(!dir.join("admin.token").exists(), "token removed");
     assert!(live_with_marker(&m.marker).is_empty(), "runtime stopped");
 }
@@ -116,7 +116,7 @@ async fn no_preload_reports_on_first_request() {
 /// Verifies: REQ-NFR-004/AC1
 #[tokio::test]
 async fn daemon_accepts_within_startup_budget() {
-    let budget = Duration::from_millis(saltnitor::config::STARTUP_MS);
+    let budget = Duration::from_millis(lazyllama::config::STARTUP_MS);
     let t = Instant::now();
     let m = start_managed(
         "[routes.\"GET /health\"]\nkind = \"hang_before_headers\"\n",
@@ -147,11 +147,11 @@ async fn restart_after_sigkill_reuses_stale_socket_and_lock() {
         d.log()
     );
     let c = reqwest::Client::builder()
-        .unix_socket(d.runtime_dir().join("saltnitor/saltnitor.sock"))
+        .unix_socket(d.runtime_dir().join("lazyllama/lazyllama.sock"))
         .build()
         .unwrap();
     let r = c
-        .get("http://saltnitor/admin/session")
+        .get("http://lazyllama/admin/session")
         .send()
         .await
         .unwrap();
@@ -164,7 +164,7 @@ fn unknown_preload_profile_is_invalid_config() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = dir.path().join("c.toml");
     std::fs::write(&cfg, "preload_profile = \"nope\"\n").unwrap();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_saltnitor"))
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lazyllama"))
         .args(["config", "check", "--config"])
         .arg(&cfg)
         .env("HOME", dir.path())
@@ -188,10 +188,10 @@ async fn sigterm_with_an_attached_event_stream_exits_promptly() {
     let mut d = DaemonProc::start_setsid("");
     assert_eq!(d.wait_healthz(Duration::from_secs(10)).await, 200);
     let c = reqwest::Client::builder()
-        .unix_socket(d.runtime_dir().join("saltnitor/saltnitor.sock"))
+        .unix_socket(d.runtime_dir().join("lazyllama/lazyllama.sock"))
         .build()
         .unwrap();
-    let mut events = c.get("http://saltnitor/admin/events").send().await.unwrap();
+    let mut events = c.get("http://lazyllama/admin/events").send().await.unwrap();
     assert_eq!(events.status(), 200);
     rustix::process::kill_process(
         rustix::process::Pid::from_raw(d.pid() as i32).unwrap(),

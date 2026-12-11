@@ -2,15 +2,15 @@
 source: src/tui/screens.rs
 expression: render(&mut app)
 ---
-"┌ SALTNITOR ───────────────────────────────────────────────────────────────────────────────────────┐"
+"┌ LAZYLLAMA ───────────────────────────────────────────────────────────────────────────────────────┐"
 "│                                                                                                  │"
 "│                                              OFFLINE                                             │"
 "│                                                                                                  │"
-"│                          No Saltnitor daemon answered. Endpoints tried:                          │"
-"│                            unix:/run/user/1000/saltnitor/saltnitor.sock                          │"
+"│                          No LazyLlama daemon answered. Endpoints tried:                          │"
+"│                            unix:/run/user/1000/lazyllama/lazyllama.sock                          │"
 "│                                        http://127.0.0.1:8765                                     │"
 "│                                                                                                  │"
-"│             Start it with `saltnitor daemon`, or `systemctl --user start saltnitor`.             │"
+"│             Start it with `lazyllama daemon`, or `systemctl --user start lazyllama`.             │"
 "│                              Retrying every second. Press q to quit.                             │"
 "│                                                                                                  │"
 "│                                                                                                  │"

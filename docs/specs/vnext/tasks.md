@@ -1,6 +1,6 @@
-# Saltnitor vNext — Implementation Tasks
+# LazyLlama vNext — Implementation Tasks
 
-> **Spec:** `saltnitor-vnext` · **File:** `tasks.md` · **Revision:** r2 (post-audit) · **Date:** 2026-09-27
+> **Spec:** `lazyllama-vnext` · **File:** `tasks.md` · **Revision:** r2 (post-audit) · **Date:** 2026-09-27
 > **Contract:** `requirements.md` (same directory). Every task cites the requirement IDs it must satisfy; every gate row cites what it proves.
 > **Baseline:** `saltless-bruh/saltnitor` @ `c89f278` · **Work branch:** `vnext`
 
@@ -101,7 +101,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Reqs:** REQ-REPO-007, REQ-DOC-005, REQ-DOC-007
   - **Files:** `docs/specs/vnext/{requirements.md,tasks.md,PROGRESS.md,CHANGE_REQUESTS.md}`, `docs/specs/vnext/{sources,baseline,evidence,tools}/`, `CLAUDE.md`, `.github/workflows/rust.yml` (CR-1)
   - **Do:** create `vnext` from `master`; `git mv` both spec files and the rest of `specs/` into `docs/specs/vnext/`. Move both source documents into `docs/specs/vnext/sources/`: `specs/SALTNITOR_VNEXT_BLUEPRINT.md` and `docs/proposal/Technical Proposal — Saltnitor Qwen MoE Runtime, Tuning Laboratory, and Remote Agent Server.md`. Add empty PROGRESS and CHANGE_REQUESTS logs. Update every `specs/…` and `docs/proposal/…` path in the root `CLAUDE.md` to the new locations, and confirm it still meets REQ-DOC-005 (no `AGENTS.md`; r2.1) *(operator decisions, 2026-09-28)*. Add `vnext` to the `push`/`pull_request` branches of `rust.yml` (CR-1).
-  - **Done when:** `git branch --show-current` prints `vnext`; `wc -l CLAUDE.md` ≤ 220; CLAUDE.md links (does not copy) the spec files; `AGENTS.md` does not exist; `specs/` and `docs/proposal/` no longer exist; `grep -nE "specs/(requirements|tasks|spec_lint|SALTNITOR)|docs/proposal" CLAUDE.md` finds only `docs/specs/vnext/` paths.
+  - **Done when:** `git branch --show-current` prints `vnext`; `wc -l CLAUDE.md` ≤ 220; CLAUDE.md links (does not copy) the spec files; `AGENTS.md` does not exist; `specs/` and `docs/proposal/` no longer exist; `grep -nE "specs/(requirements|tasks|spec_lint|LAZYLLAMA)|docs/proposal" CLAUDE.md` finds only `docs/specs/vnext/` paths.
 
 - [x] **T0.2 — Behavior inventory** `[P]`
   - **Reqs:** REQ-MIG-001
@@ -303,8 +303,8 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Reqs:** REQ-TUI-006, REQ-TUI-007
   - **Depends:** T1.11
   - **Files:** `src/main.rs` (interrogator), `src/app.rs`, `src/ui.rs`
-  - **Do:** send interrogator traffic through Saltnitor's own `/v1/chat/completions` (not the router port) with the configured client key, so it measures the real path; parse `timings` from the final SSE chunk.
-  - **Done when:** a recorded SSE transcript with `timings` renders PP/TG from it; one without renders `n/a` or `est.`; history lives in `$XDG_STATE_HOME/saltnitor/history`.
+  - **Do:** send interrogator traffic through LazyLlama's own `/v1/chat/completions` (not the router port) with the configured client key, so it measures the real path; parse `timings` from the final SSE chunk.
+  - **Done when:** a recorded SSE transcript with `timings` renders PP/TG from it; one without renders `n/a` or `est.`; history lives in `$XDG_STATE_HOME/lazyllama/history`.
 
 - [x] **T1.16 — README, CHANGELOG, SECURITY truthfulness**
   - **Reqs:** REQ-DOC-001, REQ-DOC-003
@@ -324,11 +324,11 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 | 6 | Tests not weakened | `git diff <G0 commit> -- tests/ '**/snapshots/**'` | every changed assertion, expected value, or snapshot sits in a commit that states why and carries a `Protected-change:` trailer; the operator approves the list in `evidence/G1.md` (CR-8) | REQ-TST-007 |
 | 7 | Traceability | `spec_lint.py --tests --phase P1` | every P1 MUST AC with `(T)` cited by a passing test | REQ-TST-016 |
 | D1 | Real streaming | binary + fake runtime `slow-stream`; `curl -N` through :8765 with `ts` timestamps | chunks arrive incrementally | REQ-PRX-002 |
-| D2 | Bad config | `saltnitor --config bad.toml; echo $?` | 2 and the full diagnostic | REQ-CFG-003 |
+| D2 | Bad config | `lazyllama --config bad.toml; echo $?` | 2 and the full diagnostic | REQ-CFG-003 |
 | D3 | Process terminate in TUI | terminate a dummy process by PID; `X` asks for confirmation | as specified | REQ-PROC-003 |
 | V | Independent verification and falsification | Standard gate procedure steps 2–3 | verifier ≠ implementer; rubric clean; every listed claim `NOT_FALSIFIED` | REQ-TST-013, REQ-TST-015 |
 
-**Claims to falsify:** "streams token-by-token through Saltnitor"; "unauthenticated inference is refused when auth is configured"; "a malformed config never starts the app"; "the process sniper targets exactly one PID". **Evidence:** `evidence/G1.md`. **Tag:** `v0.2.0`.
+**Claims to falsify:** "streams token-by-token through LazyLlama"; "unauthenticated inference is refused when auth is configured"; "a malformed config never starts the app"; "the process sniper targets exactly one PID". **Evidence:** `evidence/G1.md`. **Tag:** `v0.2.0`.
 <!-- /phase:P1 -->
 
 ---
@@ -448,13 +448,13 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Reqs:** REQ-DMN-001, REQ-DMN-002, REQ-DMN-007/AC1, REQ-ARCH-005, REQ-PRX-015, REQ-ERR-004/AC2, REQ-ERR-005/AC2
   - **Depends:** T3.1
   - **Files:** `src/daemon/{mod,server,state}.rs`
-  - **Done when:** the daemon-state transition table (Appendix E) is fully tested; `/v1/status` is served from daemon state; `setsid saltnitor daemon </dev/null` serves `/healthz`; a daemon started with its port occupied exits non-zero; a background task killed by fault injection is reported in log and status and restarted where safe.
+  - **Done when:** the daemon-state transition table (Appendix E) is fully tested; `/v1/status` is served from daemon state; `setsid lazyllama daemon </dev/null` serves `/healthz`; a daemon started with its port occupied exits non-zero; a background task killed by fault injection is reported in log and status and restarted where safe.
 
 - [x] **T3.3 — Local admin transport**
   - **Reqs:** REQ-DMN-003, REQ-SEC-007/AC1, REQ-SEC-008, REQ-SEC-010
   - **Depends:** T3.2
   - **Files:** `src/daemon/admin.rs`
-  - **Do:** UDS at `$XDG_RUNTIME_DIR/saltnitor/saltnitor.sock` (dir 0700, socket 0600, `SO_PEERCRED` UID check), plus `/admin/*` on loopback with an admin token; refuse UID 0 without `--allow-root`.
+  - **Do:** UDS at `$XDG_RUNTIME_DIR/lazyllama/lazyllama.sock` (dir 0700, socket 0600, `SO_PEERCRED` UID check), plus `/admin/*` on loopback with an admin token; refuse UID 0 without `--allow-root`.
   - **Done when:** tests cover the modes, peer-UID rejection (the predicate unit-tested where the environment prevents a real second UID), the admin token required on loopback, and an inference key rejected on `/admin/*`.
 
 - [x] **T3.4 — Event stream**
@@ -512,7 +512,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 | 2 | Acceptance suite | `cargo test --test acceptance g3_` (unmodified) | pass: TUI exits while inference continues; daemon without a terminal; CLI inspects status; survives client disconnects; no orphans | REQ-DMN-001, REQ-DMN-005, REQ-DMN-006, REQ-CLI-001, REQ-SVC-002 |
 | 3 | UDS security | T3.3 tests | pass | REQ-SEC-008 |
 | 4 | Traceability | `spec_lint.py --tests --phase P3` | pass | REQ-TST-016 |
-| D1 | Real host `[HW]` | user unit with a real llama-server: start; TUI attach/detach; `saltnitor status` over SSH | as specified | REQ-DMN-001, REQ-SVC-004, REQ-CLI-005 |
+| D1 | Real host `[HW]` | user unit with a real llama-server: start; TUI attach/detach; `lazyllama status` over SSH | as specified | REQ-DMN-001, REQ-SVC-004, REQ-CLI-005 |
 | V | Independent verification and falsification | Standard gate procedure steps 2–3 | verifier ≠ implementer; rubric clean; every listed claim `NOT_FALSIFIED` | REQ-TST-013, REQ-TST-015 |
 
 **Claims to falsify:** "closing the TUI never stops inference"; "the daemon runs headless under systemd"; "the CLI works over SSH". **Evidence:** `evidence/G3.md`. **Tag:** `v0.3.0`.
@@ -527,6 +527,12 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 **Entry:** G3 PASSED. **Read first:** BP §8–10, §16, §22; TP §3–10; `requirements.md` DEC-03/04/13/17, Appendices C–D.
 **Out of scope:** scheduler leases (P6: use the interim in-flight counter), NVML (P5), MoE lab features (P8).
 
+- [x] **T4.20 — Rename to LazyLlama** *(r2.10, CR-15; done before T4.0's tests are written)*
+  - **Reqs:** REQ-MIG-008
+  - **Files:** whole repo (names only), `src/config/loader.rs`, `src/storage/history.rs`, `examples/systemd/lazyllama*.service`, `docs/upgrade.md`, `scripts/check-invariants.sh`
+  - **Do:** rename package, binary, paths, env vars, units, docs, examples, snapshots and tests from `saltnitor` to `lazyllama`; keep history as listed in CR-15; add the old-name fallbacks; `docs/upgrade.md` lists the operator steps.
+  - **Done when:** no product-owned `saltnitor` name remains outside the kept-history list (checked by `scripts/check-invariants.sh`); SV passes; REQ-MIG-008 tests pass.
+
 - [ ] **T4.0 — G4 acceptance tests (red)** · *independent author* `[HUMAN]` approval
   - **Reqs:** REQ-TST-012, REQ-TST-014
   - **Files:** `tests/acceptance/g4_*.rs`, `scripts/gate.sh` (G4 rows)
@@ -536,12 +542,12 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 - [ ] **T4.1 — Config schema v2** · *test-first*
   - **Reqs:** REQ-CFG-005, REQ-CFG-006, REQ-CFG-007, REQ-CFG-008, REQ-CFG-009, REQ-SEC-002, REQ-SEC-003, REQ-SEC-014, REQ-RT-002, REQ-PROF-001, REQ-PROF-008, REQ-REM-001, REQ-TST-001
   - **Files:** `src/config/schema_v2.rs`, `src/config/validation.rs`, `tests/config_v2.rs`, `examples/config/config.toml`
-  - **Done when:** tests cover every validation rule (duplicate IDs across both sources, non-loopback with auth off, literal secrets, undefined env var in a path, environment-unavailable marking), and `saltnitor config check examples/config/config.toml` exits 0.
+  - **Done when:** tests cover every validation rule (duplicate IDs across both sources, non-loopback with auth off, literal secrets, undefined env var in a path, environment-unavailable marking), and `lazyllama config check examples/config/config.toml` exits 0.
 
 - [ ] **T4.2 — Live reload**
   - **Reqs:** REQ-CFG-011, REQ-CLI-001
   - **Depends:** T4.1
-  - **Done when:** tests show SIGHUP with an invalid config keeps the old config and reports an error, and a valid config applies with pending-restart items listed; `saltnitor config reload` takes the same path as SIGHUP.
+  - **Done when:** tests show SIGHUP with an invalid config keeps the old config and reports an error, and a valid config applies with pending-restart items listed; `lazyllama config reload` takes the same path as SIGHUP.
 
 - [ ] **T4.3 — Parameter registry**
   - **Reqs:** REQ-PROF-002, REQ-PROF-006
@@ -764,7 +770,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 | D2 | Accuracy `[HW]` | T5.13 | within targets, or revised targets accepted in writing | REQ-ORC-009 |
 | V | Independent verification and falsification | Standard gate procedure steps 2–3 | verifier ≠ implementer; rubric clean; every listed claim `NOT_FALSIFIED` | REQ-TST-013, REQ-TST-015 |
 
-**Claims to falsify:** "Saltnitor refuses loads that would OOM given current GPU usage"; "a second load of the same config is predicted from observation". **Evidence:** `evidence/G5.md`.
+**Claims to falsify:** "LazyLlama refuses loads that would OOM given current GPU usage"; "a second load of the same config is predicted from observation". **Evidence:** `evidence/G5.md`.
 <!-- /phase:P5 -->
 
 ---
@@ -996,13 +1002,13 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Depends:** T8.3
   - **Files:** `src/benchmark/moe_trace.rs`
   - **Do:** run the trace tool per workload under a lab lease, with the invocation confirmed by the T4.13 fixtures (`MOE_TRACE_OUT=… llama-moe-trace -m … -n 512 -p …`); merge by the documented method (concatenation); store artifacts and metadata. If the fixture contradicts the README, follow the fixture and file a change request.
-  - **Done when:** an end-to-end test with a fake trace tool produces per-workload files, a merged profile, and complete metadata; a mixed-model merge is refused; `saltnitor trace <profile>` drives the workflow.
+  - **Done when:** an end-to-end test with a fake trace tool produces per-workload files, a merged profile, and complete metadata; a mixed-model merge is refused; `lazyllama trace <profile>` drives the workflow.
 
 - [ ] **T8.5 — Cache capacity tuner** · *test-first*
   - **Reqs:** REQ-MOE-005, REQ-ORC-014, REQ-CLI-001
   - **Depends:** T8.3, T6.7
   - **Files:** `src/benchmark/capacity_tuner.rs`
-  - **Done when:** REQ-MOE-005/AC3 passes; the `tuner.min_free_vram_mb` check is enforced; every trial is stored; the safe profile is restored after each failure; nothing is auto-promoted; `saltnitor tune capacity <profile>` drives the tuner.
+  - **Done when:** REQ-MOE-005/AC3 passes; the `tuner.min_free_vram_mb` check is enforced; every trial is stored; the safe profile is restored after each failure; nothing is auto-promoted; `lazyllama tune capacity <profile>` drives the tuner.
 
 - [ ] **T8.6 — MTP workflow**
   - **Reqs:** REQ-MOE-007
@@ -1039,11 +1045,11 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 | 1 | CI green | CI | pass | REQ-CI-001 |
 | 2 | Acceptance suite | `cargo test --test acceptance g8_` (unmodified) | pass | REQ-MOE-001, REQ-MOE-002, REQ-MOE-005, REQ-MOE-009, REQ-MOE-012, REQ-PROF-006 |
 | 3 | Traceability | `spec_lint.py --tests --phase P8` | pass | REQ-TST-016 |
-| D1 | Every important Codacus parameter configurable through Saltnitor `[HW]` | walk each confirmed Codacus capability in F4 → apply → confirm argv/env reached the runtime | all applicable | REQ-MOE-001, REQ-TUI-004 |
+| D1 | Every important Codacus parameter configurable through LazyLlama `[HW]` | walk each confirmed Codacus capability in F4 → apply → confirm argv/env reached the runtime | all applicable | REQ-MOE-001, REQ-TUI-004 |
 | D2 | Real trace and capacity search `[HW]` | T8.10 | artifacts stored | REQ-MOE-003, REQ-MOE-005 |
 | V | Independent verification and falsification | Standard gate procedure steps 2–3 | verifier ≠ implementer; rubric clean; every listed claim `NOT_FALSIFIED` | REQ-TST-013, REQ-TST-015 |
 
-**Claims to falsify:** "every Codacus optimization can be toggled from Saltnitor and is really applied"; "the capacity tuner never recommends a value that failed the 32K prompt". **Evidence:** `evidence/G8.md`. **Tag:** `v0.5.0`.
+**Claims to falsify:** "every Codacus optimization can be toggled from LazyLlama and is really applied"; "the capacity tuner never recommends a value that failed the 32K prompt". **Evidence:** `evidence/G8.md`. **Tag:** `v0.5.0`.
 <!-- /phase:P8 -->
 
 ---
@@ -1051,7 +1057,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 <!-- phase:P9 -->
 ## Phase 9 — Remote Agent Serving (v0.6)
 
-**Goal:** Saltnitor is the only, authenticated, tailnet-reachable inference endpoint, and it recovers without physical access (BP §15; TP Part 3).
+**Goal:** LazyLlama is the only, authenticated, tailnet-reachable inference endpoint, and it recovers without physical access (BP §15; TP Part 3).
 **Entry:** G8 PASSED. **Read first:** BP §15, §22; TP §25–38; `requirements.md` REM-*, SVC-*, DEC-10/11.
 **Out of scope:** choosing the production profile (P10). Use any stable profile here (DEC-11).
 
@@ -1112,7 +1118,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 | 1 | CI green | CI | pass | REQ-CI-001 |
 | 2 | Acceptance suite | `cargo test --test acceptance g9_` (unmodified) | pass | REQ-REM-002, REQ-REM-003, REQ-REM-005, REQ-SVC-006, REQ-SVC-007, REQ-SVC-008 |
 | 3 | Traceability | `spec_lint.py --tests --phase P9` | pass | REQ-TST-016 |
-| D1 | llama-server remains localhost-only `[HW]` | `ss -ltnp` on the host | runtime on 127.0.0.1 only; Saltnitor on 127.0.0.1 + 100.x only | REQ-REM-005 |
+| D1 | llama-server remains localhost-only `[HW]` | `ss -ltnp` on the host | runtime on 127.0.0.1 only; LazyLlama on 127.0.0.1 + 100.x only | REQ-REM-005 |
 | D2 | Work laptop connects through Tailscale `[HUMAN]` | from outside the home network | connects; unauthenticated → 401 | REQ-SEC-002, REQ-REM-007 |
 | D3 | OpenCode streams tokens correctly `[HUMAN]` | visible incremental output; the request log shows streaming TTFT | pass | REQ-REM-009, REQ-PRX-002 |
 | D4 | Tool calls work `[HUMAN]` | OpenCode executes a tool call from the model | pass | REQ-REM-009 |
@@ -1121,7 +1127,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 | D7 | Soak `[HW]` | `soak.gate_hours` | no leak | REQ-NFR-005 |
 | V | Independent verification and falsification | Standard gate procedure steps 2–3 | verifier ≠ implementer; rubric clean; every listed claim `NOT_FALSIFIED` | REQ-TST-013, REQ-TST-015 |
 
-**Claims to falsify:** "only Saltnitor is reachable from the tailnet"; "a remote agent streams and uses tools normally"; "crashes recover without physical access". **Evidence:** `evidence/G9.md`. **Tag:** `v0.6.0`.
+**Claims to falsify:** "only LazyLlama is reachable from the tailnet"; "a remote agent streams and uses tools normally"; "crashes recover without physical access". **Evidence:** `evidence/G9.md`. **Tag:** `v0.6.0`.
 <!-- /phase:P9 -->
 
 ---
@@ -1135,7 +1141,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 - [ ] **T10.0 — Validation runbook and report generator**
   - **Reqs:** REQ-VAL-003, REQ-BEN-006, REQ-BEN-007, REQ-CLI-001
   - **Files:** `docs/validation/RUNBOOK.md`, `src/benchmark/report.rs`, `examples/ladders/qwen36-rtx3060.toml`
-  - **Do:** `saltnitor bench report --ladder <id>` renders `docs/validation/qwen36-rtx3060.md` from DB records only (comparison table, best-of, deltas vs. baseline with noise labels, negative results kept). The runbook gives exact commands per stage.
+  - **Do:** `lazyllama bench report --ladder <id>` renders `docs/validation/qwen36-rtx3060.md` from DB records only (comparison table, best-of, deltas vs. baseline with noise labels, negative results kept). The runbook gives exact commands per stage.
   - **Done when:** the generator passes golden tests on seeded records, and the runbook is operator-reviewed.
 
 - [ ] **T10.1 — Stage 0 baseline** `[HW][HUMAN]`
@@ -1203,7 +1209,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 
 | # | Check | Command / procedure | Pass condition | Reqs |
 |---|---|---|---|---|
-| 1 | Ladder complete | `saltnitor bench history --ladder <id> --json` | stages 0–9 present; ≥ 3 repetitions each; one variable per step or a recorded justification; re-validations present | REQ-VAL-001, REQ-VAL-002, REQ-MOE-012 |
+| 1 | Ladder complete | `lazyllama bench history --ladder <id> --json` | stages 0–9 present; ≥ 3 repetitions each; one variable per step or a recorded justification; re-validations present | REQ-VAL-001, REQ-VAL-002, REQ-MOE-012 |
 | 2 | Honest improvement | the generated report | improvement or its absence stated with noise labels, from records only | REQ-VAL-003 |
 | 3 | Stability | T10.9 evidence | 0 OOMs, 0 unrecovered crashes | REQ-VAL-004 |
 | 4 | Tool calls | T10.10 evidence | both clients pass | REQ-VAL-005 |
@@ -1325,7 +1331,7 @@ The `AGENTS.md` skeleton was retired on 2026-09-28. The root `CLAUDE.md` is the 
 
 | Area | MUST (with task) | SHOULD (with task) | MAY | Cited by a gate row |
 |---|---|---|---|---|
-| MIG | 7 (7) | 0 (0) | 0 | 5 |
+| MIG | 8 (8) | 0 (0) | 0 | 5 |
 | REPO | 6 (6) | 2 (2) | 0 | 3 |
 | CI | 7 (7) | 1 (1) | 0 | 5 |
 | CFG | 13 (13) | 1 (1) | 0 | 2 |
@@ -1351,6 +1357,6 @@ The `AGENTS.md` skeleton was retired on 2026-09-28. The root `CLAUDE.md` is the 
 | NFR | 2 (2) | 3 (3) | 0 | 2 |
 | VAL | 9 (9) | 0 (0) | 0 | 9 |
 | REL | 6 (6) | 0 (0) | 0 | 6 |
-| **Total** | **263 (263)** | **15 (15)** | **1** | **102** |
+| **Total** | **264 (264)** | **15 (15)** | **1** | **102** |
 
-Tasks: 152 · Gates: 12 · Per-requirement task links (with AC scopes): see the `Tasks:` field of each requirement.
+Tasks: 153 · Gates: 12 · Per-requirement task links (with AC scopes): see the `Tasks:` field of each requirement.

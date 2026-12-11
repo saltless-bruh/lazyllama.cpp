@@ -3,7 +3,7 @@ name = "fake-llama-server"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "Scenario-driven stand-in for llama-server, for Saltnitor tests only (REQ-TST-011)"
+description = "Scenario-driven stand-in for llama-server, for LazyLlama tests only (REQ-TST-011)"
 
 # Test tooling, outside REQ-CI-007's "non-test code": placeholders are denied, unwrap/expect are not.
 [lints.clippy]

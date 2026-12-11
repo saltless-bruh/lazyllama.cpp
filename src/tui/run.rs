@@ -40,14 +40,14 @@ fn handle(app: &mut App, ev: Event, ctx: &DispatchCtx) {
     }
 }
 
-/// `saltnitor tui`: a daemon client (REQ-TUI-001). Invalid config exits 2; otherwise it shows
+/// `lazyllama tui`: a daemon client (REQ-TUI-001). Invalid config exits 2; otherwise it shows
 /// OFFLINE until a daemon answers, and never starts anything long-lived but the key poller.
 pub async fn run_client(cli: crate::cli::Cli) -> crate::cli::Exit {
     use crate::cli::Exit;
     let loaded = match crate::config::load(cli.config.as_deref(), &|k| std::env::var(k).ok()) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("saltnitor: invalid config (CONFIG_INVALID)\n{e}");
+            eprintln!("lazyllama: invalid config (CONFIG_INVALID)\n{e}");
             return Exit::Usage;
         }
     };
@@ -68,7 +68,20 @@ pub async fn run_client(cli: crate::cli::Cli) -> crate::cli::Exit {
         0,
     );
     app.control_port = control_port;
-    app.client_bearer = crate::config::client_bearer(conf.client_key_env.as_deref());
+    let mut notes = Vec::new();
+    app.client_bearer = crate::config::client_bearer(
+        conf.client_key_env.as_deref(),
+        &|k| std::env::var(k).ok(),
+        &mut notes,
+    );
+    for n in loaded
+        .notes
+        .iter()
+        .filter(|n| n.contains("REQ-MIG-008"))
+        .chain(&notes)
+    {
+        eprintln!("lazyllama: {n}"); // before the terminal is taken over
+    }
     app.redactor = crate::proxy::auth::Redactor::new(app.client_bearer.iter().cloned().collect());
     app.offline = Some(vec!["connecting...".into()]);
     let (tx, rx) = mpsc::channel::<Event>(UI_QUEUE);
@@ -86,7 +99,7 @@ pub async fn run_client(cli: crate::cli::Cli) -> crate::cli::Exit {
     match run(app, rx, ctx).await {
         Ok(()) => Exit::Ok,
         Err(e) => {
-            eprintln!("saltnitor: terminal: {e}");
+            eprintln!("lazyllama: terminal: {e}");
             Exit::Error
         }
     }
@@ -130,7 +143,7 @@ pub async fn run(mut app: App, mut rx: mpsc::Receiver<Event>, ctx: DispatchCtx) 
     disable_raw_mode()?;
     io::stdout().execute(LeaveAlternateScreen)?;
     if let Some(e) = history_error {
-        eprintln!("saltnitor: {e}");
+        eprintln!("lazyllama: {e}");
     }
     Ok(())
 }

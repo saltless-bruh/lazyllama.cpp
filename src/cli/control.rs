@@ -1,4 +1,4 @@
-//! `saltnitor service …` and `saltnitor process …` (REQ-CLI-001, REQ-SVC-005).
+//! `lazyllama service …` and `lazyllama process …` (REQ-CLI-001, REQ-SVC-005).
 use super::args::{ProcessCmd, ServiceCmd};
 use super::catalog::lines;
 use super::output::Exit;

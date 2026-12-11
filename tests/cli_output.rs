@@ -9,8 +9,8 @@ fn config_file(dir: &tempfile::TempDir, text: &str) -> PathBuf {
     path
 }
 
-fn saltnitor(dir: &tempfile::TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("saltnitor").unwrap();
+fn lazyllama(dir: &tempfile::TempDir) -> Command {
+    let mut cmd = Command::cargo_bin("lazyllama").unwrap();
     cmd.env("HOME", dir.path())
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_RUNTIME_DIR");
@@ -41,7 +41,7 @@ sys.stderr.write(p.stderr.decode()); sys.exit(p.returncode)
         .args([
             "-c",
             script,
-            env!("CARGO_BIN_EXE_saltnitor"),
+            env!("CARGO_BIN_EXE_lazyllama"),
             "config",
             "check",
         ])
@@ -64,7 +64,7 @@ fn a_full_disk_on_stdout_is_an_error_not_a_panic() {
         .write(true)
         .open("/dev/full")
         .unwrap();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_saltnitor"))
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lazyllama"))
         .args(["config", "check", "--config"])
         .arg(&cfg)
         .env("HOME", dir.path())
@@ -81,7 +81,7 @@ fn a_full_disk_on_stdout_is_an_error_not_a_panic() {
 fn json_failures_print_json_and_nothing_else() {
     let dir = tempfile::tempdir().unwrap();
     let offline = config_file(&dir, &format!("control_port = {}\n", unused_port()));
-    let out = saltnitor(&dir)
+    let out = lazyllama(&dir)
         .args(["--json", "status", "--config"])
         .arg(&offline)
         .output()
@@ -97,7 +97,7 @@ fn json_failures_print_json_and_nothing_else() {
 
     let bad = config_file(&dir, "port = \"not a number\"\n");
     for args in [["--json", "config", "check"], ["--json", "status", "--"]] {
-        let mut cmd = saltnitor(&dir);
+        let mut cmd = lazyllama(&dir);
         cmd.args(args.iter().filter(|a| **a != "--"));
         let out = cmd.arg("--config").arg(&bad).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}");

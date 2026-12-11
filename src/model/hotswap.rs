@@ -1,5 +1,5 @@
 //! The TUI hot-swap's direct call to the raw router. It is a different hop from the interrogator
-//! (which goes through Saltnitor with the *client* key): the router wants its own `--api-key`
+//! (which goes through LazyLlama with the *client* key): the router wants its own `--api-key`
 //! (`infer_bearer`), and no credential ever leaves the machine (INV-06, REQ-SEC-012/AC1).
 use std::net::IpAddr;
 use std::time::Duration;

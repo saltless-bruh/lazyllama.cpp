@@ -8,6 +8,7 @@
     reason = "ConfigError is a one-shot startup diagnostic; boxing it would only obscure the public fields"
 )]
 
+pub mod legacy;
 mod loader;
 mod schema;
 mod validation;

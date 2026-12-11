@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
 use ErrorCode::*;
 use axum::response::IntoResponse;
-use saltnitor::error::{ApiError, ErrorCode};
+use lazyllama::error::{ApiError, ErrorCode};
 
 /// Appendix B, transcribed. Changing a row here is a spec change (REQ-ERR-002/AC1).
 const APPENDIX_B: [(ErrorCode, &str, Option<u16>, &str); 22] = [

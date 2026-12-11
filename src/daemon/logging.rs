@@ -1,8 +1,8 @@
 //! Daemon logging (REQ-DMN-010): `tracing` with levels, a `RUST_LOG` filter (default
-//! `saltnitor=info`), no color off a terminal, and no timestamps under journald (it adds its own).
+//! `lazyllama=info`), no color off a terminal, and no timestamps under journald (it adds its own).
 use tracing_subscriber::EnvFilter;
 
-pub const DEFAULT_FILTER: &str = "saltnitor=info";
+pub const DEFAULT_FILTER: &str = "lazyllama=info";
 
 /// Install the subscriber once; a second call (tests) is a no-op.
 pub fn init() {

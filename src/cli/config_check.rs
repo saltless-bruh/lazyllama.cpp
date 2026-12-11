@@ -1,4 +1,4 @@
-//! `saltnitor config check` (REQ-CFG-013): validate, print the effective config with secrets
+//! `lazyllama config check` (REQ-CFG-013): validate, print the effective config with secrets
 //! redacted, start nothing.
 use super::output::{Exit, outln};
 use crate::config::{self, ConfigV1};
@@ -37,7 +37,7 @@ pub fn run(flag: Option<&Path>, json_out: bool) -> Exit {
     match toml::to_string_pretty(&effective) {
         Ok(text) => super::output::out(&text),
         Err(e) => {
-            eprintln!("saltnitor: cannot render the effective config: {e}");
+            eprintln!("lazyllama: cannot render the effective config: {e}");
             return Exit::Error;
         }
     }
@@ -48,7 +48,7 @@ fn invalid(diagnostic: &str, json_out: bool) -> Exit {
     if json_out {
         outln(json!({ "valid": false, "error": diagnostic }));
     } else {
-        eprintln!("saltnitor: invalid config (CONFIG_INVALID)\n{diagnostic}");
+        eprintln!("lazyllama: invalid config (CONFIG_INVALID)\n{diagnostic}");
     }
     Exit::Usage
 }

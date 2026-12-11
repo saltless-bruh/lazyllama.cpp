@@ -110,7 +110,7 @@ pub fn check(t: &Target, g: &Guard) -> Result<(), ProcessError> {
     }
     if leader == g.self_pid {
         return Err(ProcessError::Protected(
-            "saltnitor will not signal itself".into(),
+            "lazyllama will not signal itself".into(),
         ));
     }
     if g.runtime_pids.contains(&leader) {

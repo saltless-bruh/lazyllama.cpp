@@ -190,7 +190,7 @@ gate_g1() {
   add_row 6 "Tests not weakened" MANUAL "operator approves the row-6a list in evidence/G1.md (CR-8)"
   run_row 7 "Traceability" python3 "$TOOLS/spec_lint.py" --tests --phase P1
   add_row D1 "Real streaming" MANUAL "binary + fake runtime slow-stream; curl -N through :8765 with ts timestamps: chunks arrive incrementally"
-  add_row D2 "Bad config" MANUAL "saltnitor --config bad.toml; echo \$? -> 2 and the full diagnostic"
+  add_row D2 "Bad config" MANUAL "lazyllama --config bad.toml; echo \$? -> 2 and the full diagnostic"
   add_row D3 "Process terminate in TUI" MANUAL "terminate a dummy process by PID; X asks for confirmation"
   add_row V "Independent verification and falsification" MANUAL "verifier ≠ implementer; rubric clean; every listed claim NOT_FALSIFIED"
   PROTECTED_SINCE=$g0
@@ -252,7 +252,7 @@ gate_g3() {
   run_row 2 "Acceptance suite (G3 tests from T3.0, unmodified)" cargo test --test acceptance --locked g3_
   add_row 3 "UDS security" MANUAL "T3.3 tests pass (REQ-SEC-008): cargo test --locked uds"
   run_row 4 "Traceability" python3 "$TOOLS/spec_lint.py" --tests --phase P3
-  add_row D1 "Real host [HW]" MANUAL "user unit with a real llama-server: start; TUI attach/detach; saltnitor status over SSH"
+  add_row D1 "Real host [HW]" MANUAL "user unit with a real llama-server: start; TUI attach/detach; lazyllama status over SSH"
   add_row V "Independent verification and falsification" MANUAL "verifier ≠ implementer; rubric clean; claims NOT_FALSIFIED: closing the TUI never stops inference; the daemon runs headless under systemd; the CLI works over SSH"
   PROTECTED_SINCE=v0.2.0
 }

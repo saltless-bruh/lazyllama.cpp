@@ -225,7 +225,7 @@ async fn crash_dump(State(ctx): State<Arc<AdminCtx>>, Json(c): Json<CrashDump>) 
         .chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
         .collect();
-    let path = format!("{home}/saltnitor_crash_{stamp}.txt");
+    let path = format!("{home}/lazyllama_crash_{stamp}.txt");
     log(&ctx, format!(">>> CRASH DUMP -> {path}"));
     tokio::spawn(crate::storage::crash_dump::write_crash_dump(
         path,

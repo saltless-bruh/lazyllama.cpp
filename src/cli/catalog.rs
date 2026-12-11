@@ -1,4 +1,4 @@
-//! `saltnitor model list` and `saltnitor profile list` (REQ-CLI-001).
+//! `lazyllama model list` and `lazyllama profile list` (REQ-CLI-001).
 use super::args::{ModelCmd, ProfileCmd};
 use super::output::{Exit, not_available};
 use super::session;

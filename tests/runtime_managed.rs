@@ -178,7 +178,7 @@ async fn runtime_output_lands_in_log_ring() {
     let m = start_managed("", &[]);
     ready(&m).await;
     wait_tree(&m).await;
-    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
     let end = Instant::now() + Duration::from_secs(10);
     loop {
         let v: serde_json::Value = reqwest::Client::new()
@@ -233,7 +233,7 @@ async fn emergency_stop_reports_vram_before_and_after() {
     ready(&m).await;
     let procs = wait_tree_worker(&m).await;
     let groups = runtime_groups(&m, &procs);
-    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
     let r = reqwest::Client::new()
         .post(m.d.url("/admin/runtime/emergency-stop"))
         .bearer_auth(token.trim())
@@ -366,7 +366,7 @@ async fn request_during_runtime_start_waits_for_health() {
 }
 
 fn admin(m: &Managed) -> reqwest::RequestBuilder {
-    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
     reqwest::Client::new()
         .post(m.d.url("/admin/runtime/stop"))
         .bearer_auth(token.trim().to_string())
@@ -460,7 +460,7 @@ async fn start_failure_after_crash_does_not_stick_in_starting() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let holder = std::net::TcpListener::bind(("127.0.0.1", m.runtime_port)).unwrap();
-    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
     let r = reqwest::Client::new()
         .post(m.d.url("/admin/runtime/start"))
         .bearer_auth(token.trim())
@@ -526,7 +526,7 @@ async fn failed_tuner_restart_is_reported() {
     wait_healthy(&m).await;
     assert_eq!(admin(&m).send().await.unwrap().status(), 200);
     let holder = std::net::TcpListener::bind(("127.0.0.1", m.runtime_port)).unwrap();
-    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
     let r = reqwest::Client::new()
         .post(m.d.url("/admin/tuner/apply"))
         .bearer_auth(token.trim())
@@ -552,13 +552,13 @@ async fn failed_tuner_restart_is_reported() {
 async fn runtime_restarts_after_the_daemon_binary_is_replaced() {
     // `cargo install` replaces the binary while the daemon runs.
     let dir = common::ShortDir::new("bin");
-    let copy = dir.0.join("saltnitor");
-    std::fs::copy(env!("CARGO_BIN_EXE_saltnitor"), &copy).unwrap();
+    let copy = dir.0.join("lazyllama");
+    std::fs::copy(env!("CARGO_BIN_EXE_lazyllama"), &copy).unwrap();
     let m = common::runtime_rig::start_managed_bin("", copy.clone());
     ready(&m).await;
     wait_healthy(&m).await;
     std::fs::remove_file(&copy).unwrap();
-    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
     let r = reqwest::Client::new()
         .post(m.d.url("/admin/runtime/restart"))
         .bearer_auth(token.trim())

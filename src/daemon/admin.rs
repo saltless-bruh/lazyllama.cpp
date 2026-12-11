@@ -17,7 +17,7 @@ pub fn peer_allowed(peer_uid: u32, daemon_uid: u32) -> bool {
 /// REQ-SEC-010/AC2: the refusal message when the daemon would run as root unasked.
 pub fn root_refusal(euid: u32, allow_root: bool) -> Option<&'static str> {
     (euid == 0 && !allow_root).then_some(
-        "saltnitor: refusing to run the daemon as root; run it as a normal user (pass --allow-root to override)",
+        "lazyllama: refusing to run the daemon as root; run it as a normal user (pass --allow-root to override)",
     )
 }
 

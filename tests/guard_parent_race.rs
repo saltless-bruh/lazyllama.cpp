@@ -41,7 +41,7 @@ fn guard_kills_runtime_when_daemon_dies_after_its_spawning_thread() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("runtime.pid");
     let status = Command::new("python3")
-        .args(["-c", PARENT, env!("CARGO_BIN_EXE_saltnitor")])
+        .args(["-c", PARENT, env!("CARGO_BIN_EXE_lazyllama")])
         .arg(&marker)
         .status()
         .expect("python3");

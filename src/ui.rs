@@ -55,7 +55,7 @@ pub(crate) mod tests {
         };
         let me = ProcessInfo {
             pid: 4300,
-            name: "saltnitor".into(),
+            name: "lazyllama".into(),
             memory_bytes: 100_000_000,
             gpu_memory_bytes: None,
             gpu_memory_reason: Some("not a GPU process".into()),

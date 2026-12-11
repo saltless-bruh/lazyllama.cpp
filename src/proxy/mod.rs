@@ -1,6 +1,6 @@
 //! HTTP proxy and control API handlers (extracted in T2.3).
 //!
-//! Saltnitor's headless control API sits in FRONT of llama.cpp's native router
+//! LazyLlama's headless control API sits in FRONT of llama.cpp's native router
 //! (`llama-server --models-preset presets.ini --models-max 1`). The router already does the
 //! hot-swap; this layer adds the VRAM/RAM oracle, a deterministic "ensure resident", a
 //! load-progress SSE stream and the guarded OpenAI-compatible chat proxy.

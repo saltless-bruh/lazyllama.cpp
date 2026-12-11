@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
-use saltnitor::auth::Redactor;
-use saltnitor::config_v1::{ConfigV1, resolve_control_token, validate_key_file};
+use lazyllama::auth::Redactor;
+use lazyllama::config_v1::{ConfigV1, resolve_control_token, validate_key_file};
 use std::os::unix::fs::PermissionsExt;
 
 fn env<'a>(map: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
@@ -152,7 +152,7 @@ fn logs_and_crash_dumps_never_contain_tokens() {
         r.redact("GET /v1/ensure/stream?profile=A&token=zzz9"),
         "GET /v1/ensure/stream?profile=A&token=<redacted>"
     );
-    let mut app = saltnitor::app::App::new(
+    let mut app = lazyllama::app::App::new(
         "cpu".into(),
         1,
         1.0,

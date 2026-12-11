@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use fake_llama_server::{Fault, ModelSpec, ModelsShape, Scenario};
-use saltnitor::events::{Event, LoadOutcome};
+use lazyllama::events::{Event, LoadOutcome};
 use std::time::Duration;
 
 /// Verifies: REQ-DMN-007/AC1

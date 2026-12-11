@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
 //! GPU telemetry never turns "could not measure" into a number (INV-18, REQ-TUI-006/AC1).
-use saltnitor::gpu::{parse_device, parse_sample};
+use lazyllama::gpu::{parse_device, parse_sample};
 
 const SAMPLE: &str = "6144, 55, 120.5, 170.0, 40, 12, 30, 1800, 7000\n";
 
@@ -44,7 +44,7 @@ fn the_device_probe_rejects_what_it_cannot_parse() {
 /// Verifies: REQ-TUI-006/AC1 — a failed poll marks the GPU numbers unmeasured; the next good one restores them
 #[test]
 fn a_failed_poll_marks_the_gpu_values_unmeasured() {
-    let mut app = saltnitor::app::App::new(
+    let mut app = lazyllama::app::App::new(
         "cpu".into(),
         1,
         1.0,

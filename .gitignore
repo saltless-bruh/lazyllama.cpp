@@ -2,8 +2,10 @@
 **/*.rs.bk
 router.ini
 # local state and editor files (T1.2)
+.lazyllama_history
 .saltnitor_history
 crash_dump_*.txt
+lazyllama_crash_*.txt
 saltnitor_crash_*.txt
 *.trace.csv
 benchmark-results/

@@ -48,7 +48,7 @@ pub async fn drain_and_stop(
     paths: &RuntimePaths,
 ) {
     shared.stopping.store(true, Ordering::SeqCst);
-    shared.log("saltnitor: daemon stopping: no new connections; draining".to_string());
+    shared.log("lazyllama: daemon stopping: no new connections; draining".to_string());
     s.stop.send_replace(true);
     let grace = Duration::from_millis(SHUTDOWN_GRACE_MS);
     let drained = tokio::time::timeout(grace, async {
@@ -61,17 +61,17 @@ pub async fn drain_and_stop(
     .await;
     if drained.is_err() {
         shared.log(format!(
-            "saltnitor: requests still in flight after {SHUTDOWN_GRACE_MS} ms are aborted"
+            "lazyllama: requests still in flight after {SHUTDOWN_GRACE_MS} ms are aborted"
         ));
     }
     if matches!(rt.mode, Mode::Managed { .. })
         && let Err(e) = rt.stop().await
     {
-        shared.log(format!("saltnitor: {e}"));
+        shared.log(format!("lazyllama: {e}"));
     }
     for f in [&paths.socket, &paths.token, &paths.dir.join("runtime.key")] {
         // ignored: the file may already be gone; nothing else can be done at exit
         let _ = std::fs::remove_file(f);
     }
-    shared.log("saltnitor: daemon stopped".to_string());
+    shared.log("lazyllama: daemon stopped".to_string());
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # R1 real-world check (CR-2). [HW]: loads and evicts models on the real GPU.
-# Runs a fixed journey through Saltnitor against the LIVE router and records statuses,
+# Runs a fixed journey through LazyLlama against the LIVE router and records statuses,
 # timings and response key paths — never generated text. Run only after the operator says go.
 #
 #   scripts/real-check.sh --label NAME --a PROFILE --b PROFILE --yes
@@ -17,7 +17,7 @@ ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 LABEL="" A="" B="" YES=0 PRINT_SRC=0
 ROUTER="http://127.0.0.1:8080" CONTROL="http://127.0.0.1:8765"
-CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/saltnitor/config.toml"
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/lazyllama/config.toml"
 while [[ $# -gt 0 ]]; do
   case $1 in
     --label) LABEL=$2; shift 2 ;;
@@ -84,7 +84,7 @@ auth_control=(); [[ -n $RC_CONTROL_TOKEN ]] && auth_control=(-H "Authorization: 
 curl -fsS -o /dev/null --max-time 5 "${auth_router[@]}" "$ROUTER/health" \
   || { echo "real-check: router $ROUTER is not up — BLOCKED" >&2; exit 3; }
 
-cargo build --release --locked -p saltnitor -p fake-llama-server >/dev/null
+cargo build --release --locked -p lazyllama -p fake-llama-server >/dev/null
 
 # R0 alongside (read-only). The P0 baseline r0 is captured once (Task 8) and not overwritten.
 if [[ $LABEL != baseline || ! -d $OUT/r0 ]]; then
@@ -107,16 +107,16 @@ cleanup() {
 trap cleanup EXIT
 
 if curl -fsS -o /dev/null --max-time 2 "${auth_control[@]}" "$CONTROL/healthz"; then
-  echo "real-check: using the running Saltnitor at $CONTROL"
+  echo "real-check: using the running LazyLlama at $CONTROL"
 else
-  script -qfec "$ROOT/target/release/saltnitor" /dev/null </dev/null >/dev/null 2>&1 &
+  script -qfec "$ROOT/target/release/lazyllama" /dev/null </dev/null >/dev/null 2>&1 &
   STARTED_PID=$!
   for _ in $(seq 1 100); do
     curl -fsS -o /dev/null --max-time 1 "${auth_control[@]}" "$CONTROL/healthz" && break
     sleep 0.2
   done
   curl -fsS -o /dev/null --max-time 2 "${auth_control[@]}" "$CONTROL/healthz" \
-    || { echo "real-check: Saltnitor control API did not come up at $CONTROL" >&2; exit 4; }
+    || { echo "real-check: LazyLlama control API did not come up at $CONTROL" >&2; exit 4; }
 fi
 
 step() { # name, method, path, body(optional) -> $WORK/<n>.{body,meta}

@@ -4,9 +4,9 @@
 mod common;
 
 use common::{DaemonProc, ShortDir, free_control_port};
+use lazyllama::daemon::paths::RuntimePaths;
+use lazyllama::events::Event;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-use saltnitor::daemon::paths::RuntimePaths;
-use saltnitor::events::Event;
 use std::io::Read;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -31,8 +31,8 @@ async fn bridge_reconnects_after_daemon_restart() {
     let run = d.runtime_dir().display().to_string();
     let paths = RuntimePaths::from_env(&|k| (k == "XDG_RUNTIME_DIR").then(|| run.clone())).unwrap();
     let (tx, mut rx) = mpsc::channel(4096);
-    let slot = saltnitor::tui::bridge::ClientSlot::default();
-    let h = tokio::spawn(saltnitor::tui::bridge::run(
+    let slot = lazyllama::tui::bridge::ClientSlot::default();
+    let h = tokio::spawn(lazyllama::tui::bridge::run(
         Some(paths),
         d.control_port,
         tx,
@@ -75,9 +75,9 @@ fn tui_offline_spawns_nothing() {
     let home = ShortDir::new("th");
     let run = ShortDir::new("tr");
     let port = free_control_port();
-    std::fs::create_dir_all(home.0.join(".config/saltnitor")).unwrap();
+    std::fs::create_dir_all(home.0.join(".config/lazyllama")).unwrap();
     std::fs::write(
-        home.0.join(".config/saltnitor/config.toml"),
+        home.0.join(".config/lazyllama/config.toml"),
         format!("control_port = {port}\n"),
     )
     .unwrap();
@@ -89,7 +89,7 @@ fn tui_offline_spawns_nothing() {
             pixel_height: 0,
         })
         .unwrap();
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_saltnitor"));
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_lazyllama"));
     cmd.arg("tui");
     cmd.env("HOME", &home.0);
     cmd.env("XDG_RUNTIME_DIR", &run.0);
@@ -127,7 +127,7 @@ fn tui_offline_spawns_nothing() {
         "the TUI must not listen on the control port"
     );
     assert!(
-        !run.0.join("saltnitor/saltnitor.sock").exists(),
+        !run.0.join("lazyllama/lazyllama.sock").exists(),
         "no socket of its own"
     );
     let mut w = pty.master.take_writer().unwrap();

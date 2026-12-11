@@ -20,7 +20,7 @@ fn run(config: &str) -> (i32, String, u16, tempfile::TempDir) {
         .unwrap()
         .write_all(config.replace("{PORT}", &port.to_string()).as_bytes())
         .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_saltnitor"))
+    let out = Command::new(env!("CARGO_BIN_EXE_lazyllama"))
         .arg("--config")
         .arg(&path)
         .env("HOME", dir.path())
@@ -70,7 +70,7 @@ fn unknown_key_exits_2_with_a_hint() {
 #[test]
 fn missing_config_flag_file_exits_2() {
     let dir = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_saltnitor"))
+    let out = Command::new(env!("CARGO_BIN_EXE_lazyllama"))
         .arg("--config")
         .arg(dir.path().join("absent.toml"))
         .env("HOME", dir.path())

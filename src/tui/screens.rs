@@ -55,7 +55,7 @@ mod tests {
     fn offline_screen_lists_endpoints() {
         let mut app = fixture();
         app.offline = Some(vec![
-            "unix:/run/user/1000/saltnitor/saltnitor.sock".into(),
+            "unix:/run/user/1000/lazyllama/lazyllama.sock".into(),
             "http://127.0.0.1:8765".into(),
         ]);
         insta::assert_snapshot!(render(&mut app));

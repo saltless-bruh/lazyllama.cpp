@@ -1,4 +1,4 @@
-//! Scenario-driven stand-in for llama-server, for Saltnitor's tests (REQ-TST-011).
+//! Scenario-driven stand-in for llama-server, for LazyLlama's tests (REQ-TST-011).
 //!
 //! * In-process: [`spawn`] a [`Scenario`] on a loopback port and read what it saw from
 //!   [`Handle::recorder`].

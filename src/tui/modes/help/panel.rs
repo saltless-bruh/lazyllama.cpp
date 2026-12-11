@@ -58,7 +58,7 @@ pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
     let popup_block = Paragraph::new(help_text)
         .block(
             Block::default()
-                .title(" Saltnitor Command Manual ")
+                .title(" LazyLlama Command Manual ")
                 .title_bottom(
                     Line::from(Span::styled(
                         " Press [h] or [Esc] to close ",

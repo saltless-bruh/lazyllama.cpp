@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# launch_router.sh (example, external-mode) — boots the llama.cpp NATIVE ROUTER for Saltnitor + Saltcode.
+# launch_router.sh (example, external-mode) — boots the llama.cpp NATIVE ROUTER for LazyLlama + Saltcode.
 #
 # Native-router mode: every model and its per-model flags live in router.ini as
-# [sections]. There is NO router.env. Saltnitor's hot-swap deck loads a section by
+# [sections]. There is NO router.env. LazyLlama's hot-swap deck loads a section by
 # name; the Deep Tuner edits a section's flags in place.
 #
-# If you see ">>> Saltnitor native-router:" in journalctl you are running THIS file.
-# If you see ">>> Booting with Saltnitor payload:" you are still on the OLD script.
+# If you see ">>> LazyLlama native-router:" in journalctl you are running THIS file.
+# If you see ">>> Booting with LazyLlama payload:" you are still on the OLD script.
 #
 # `exec` is deliberate: it REPLACES this shell with llama-server so systemd tracks the
 # server as the unit's main process — required for Ctrl+K (systemctl stop) to kill it.
@@ -34,7 +34,7 @@ if [[ -z "$LLAMA_SERVER" || ! -x "$LLAMA_SERVER" ]]; then
   exit 1
 fi
 
-echo ">>> Saltnitor native-router: $LLAMA_SERVER --models-preset $ROUTER_INI --models-max 1 --host $HOST --port $PORT"
+echo ">>> LazyLlama native-router: $LLAMA_SERVER --models-preset $ROUTER_INI --models-max 1 --host $HOST --port $PORT"
 exec "$LLAMA_SERVER" \
   --models-preset "$ROUTER_INI" \
   --models-max 1 \

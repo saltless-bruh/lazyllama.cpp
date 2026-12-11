@@ -61,7 +61,7 @@ pub async fn connect(
         if let Ok(http) = builder().unix_socket(p.socket.clone()).build() {
             let c = Client {
                 http,
-                base: "http://saltnitor".into(),
+                base: "http://lazyllama".into(),
                 bearer: None,
                 endpoint,
             };

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""spec_lint.py — traceability & consistency checker for the saltnitor-vnext spec pack.
+"""spec_lint.py — traceability & consistency checker for the lazyllama-vnext spec pack.
 
 Usage (from the repository root, or pass paths):
   python3 docs/specs/vnext/tools/spec_lint.py                 # check only (exit 1 on errors)

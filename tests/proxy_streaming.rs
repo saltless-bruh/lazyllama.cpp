@@ -1,11 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
-//! The proxy streams byte-exact through Saltnitor's real router (REQ-PRX-001…005, -009; REQ-SEC-012).
+//! The proxy streams byte-exact through LazyLlama's real router (REQ-PRX-001…005, -009; REQ-SEC-012).
 mod common;
 use common::*;
 use fake_llama_server::Fault;
+use lazyllama::control_api::{ControlApi, serve};
+use lazyllama::proxy_stream::{ProxyLimits, is_hop_by_hop, request_id_for};
 use proptest::prelude::*;
-use saltnitor::control_api::{ControlApi, serve};
-use saltnitor::proxy_stream::{ProxyLimits, is_hop_by_hop, request_id_for};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -141,7 +141,7 @@ async fn the_six_documented_routes_are_served() {
         ("POST", "/v1/ensure"),
         ("GET", "/v1/ensure/stream"),
     ];
-    let mut served: Vec<&str> = saltnitor::control_api::HANDLER_PATHS.to_vec();
+    let mut served: Vec<&str> = lazyllama::control_api::HANDLER_PATHS.to_vec();
     served.sort_unstable();
     let mut documented: Vec<&str> = routes.iter().map(|(_, p)| *p).collect();
     documented.sort_unstable();

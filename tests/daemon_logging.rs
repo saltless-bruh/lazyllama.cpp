@@ -20,7 +20,7 @@ async fn log_with(filter: &str) -> String {
 /// Verifies: REQ-DMN-010/AC1
 #[tokio::test]
 async fn rust_log_filter_is_honored() {
-    let debug = log_with("saltnitor=debug").await;
+    let debug = log_with("lazyllama=debug").await;
     assert!(
         debug.contains("listeners bound"),
         "debug line missing:\n{debug}"
@@ -31,7 +31,7 @@ async fn rust_log_filter_is_honored() {
         "levels are shown:\n{debug}"
     );
 
-    let warn = log_with("saltnitor=warn").await;
+    let warn = log_with("lazyllama=warn").await;
     assert!(
         !warn.contains("listeners bound"),
         "debug line leaked:\n{warn}"

@@ -1,6 +1,6 @@
 # Phase 4 — Runtime Manager, Config v2, Helpers: Implementation Design
 
-> **Spec:** `saltnitor-vnext` r2.8 · **Phase:** P4 (T4.0–T4.19) · **Gate:** G4 → `v0.4.0`
+> **Spec:** `lazyllama-vnext` r2.8 · **Phase:** P4 (T4.0–T4.19) · **Gate:** G4 → `v0.4.0`
 > **Status:** approved by the operator (2026-12-11) · **Date:** 2026-12-11
 > **Approach (operator, 2026-12-11):** grow the P3 `runtime/` module into a manager of named instances; config v2 is the only config type in the program. Profile IDs keep their case (option c, CR-14).
 
@@ -13,7 +13,7 @@ This document says *how* P4 meets its requirements. It adds no scope. Where it a
 P3 made the daemon own one runtime. P4 makes the runtime **replaceable and honest**:
 
 - A runtime is data (`[runtimes.<id>]`), not code. Switching upstream ↔ Codacus needs no source change (REQ-RT-010).
-- Saltnitor knows what a build can do only from probing that build (INV-02). An unsupported setting never reaches a process (INV-03).
+- LazyLlama knows what a build can do only from probing that build (INV-02). An unsupported setting never reaches a process (INV-03).
 - TOML profiles are the single source of truth. The router preset is generated into the state dir. The live `router.ini` is never written again (DEC-04, fixes BD-06).
 - CPU-only helper instances (embedding, rerank) run next to the main runtime and survive every main swap (DEC-18).
 
@@ -242,7 +242,7 @@ crash ─▶ restart with back-off (§6 recovery.backoff_initial_ms / backoff_ma
 
 ## 11. Tuner (T4.15)
 
-F2 Runtime, F3 Models, F4 Tuner (Compute / Context-KV / Speculation / Server). Each control is one registry param; unsupported → hidden or disabled with the reason; each shows its scope label. Apply sends `POST /admin/profile/<id>/params` to the daemon, which edits the profile TOML with `toml_edit` (atomic, `.bak`, comments kept — REQ-CFG-012/AC2) and schedules reload/restart through §6.4. **With a v1 config the tuner is read-only** and says "run `saltnitor config migrate` first", because writing a v2 profile into a v1 file would silently change its schema (operator, 2026-12-11). This removes today's v1 tuner path that edits the live `router.ini` (BD-06); `docs/upgrade.md` says so, and a test asserts the read-only message. The MoE page is absent in P4 (P8, REQ-TUI-004/AC4). "Derive baseline" writes only the off values the active runtime's capabilities support, and lists any optimization it could not express.
+F2 Runtime, F3 Models, F4 Tuner (Compute / Context-KV / Speculation / Server). Each control is one registry param; unsupported → hidden or disabled with the reason; each shows its scope label. Apply sends `POST /admin/profile/<id>/params` to the daemon, which edits the profile TOML with `toml_edit` (atomic, `.bak`, comments kept — REQ-CFG-012/AC2) and schedules reload/restart through §6.4. **With a v1 config the tuner is read-only** and says "run `lazyllama config migrate` first", because writing a v2 profile into a v1 file would silently change its schema (operator, 2026-12-11). This removes today's v1 tuner path that edits the live `router.ini` (BD-06); `docs/upgrade.md` says so, and a test asserts the read-only message. The MoE page is absent in P4 (P8, REQ-TUI-004/AC4). "Derive baseline" writes only the off values the active runtime's capabilities support, and lists any optimization it could not express.
 
 ## 12. Testing and the gate
 
@@ -275,7 +275,7 @@ The T4.0 author tests against this surface; the builder must provide it exactly 
 
 - `[daemon] default_runtime = "<id>"` selects the runtime started at daemon start; `runtime use` switches the live daemon and does not rewrite the config.
 - Probes (`--help`, `--version`) run with the runtime's hermetic env, the same env the server gets.
-- Presets live in `$XDG_STATE_HOME/saltnitor/presets/` (fallback `~/.local/state/saltnitor/presets/`).
+- Presets live in `$XDG_STATE_HOME/lazyllama/presets/` (fallback `~/.local/state/lazyllama/presets/`).
 - `runtime list --json` → `{"runtimes":[{"id","active","available","fingerprint":{"commit","binary_sha256"},"capabilities":{"<name>":{"present","provenance","evidence"}}}]}`; capability names are Appendix C plus `embedding`, `rerank`.
 - `profile apply` / `runtime use` / `runtime promote` refusals exit 5 with `{"error":<code>,"message"}`; `config migrate --config FILE [--router-ini PATH]` rewrites FILE in place with a backup.
 - `/v1/status` carries `helpers: {"<id>": {"role","state","pid","port"}}`.

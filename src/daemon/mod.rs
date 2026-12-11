@@ -43,7 +43,7 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
     let paths = match paths::RuntimePaths::from_env(&|k| std::env::var(k).ok()) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("saltnitor: {e}");
+            eprintln!("lazyllama: {e}");
             return Exit::Error;
         }
     };
@@ -60,7 +60,7 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
     {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("saltnitor: start-up failed: {e}");
+            eprintln!("lazyllama: start-up failed: {e}");
             return Exit::Error;
         }
     };
@@ -85,7 +85,7 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
     let rt = match make_runtime(&mode, scope, &mut settings, &shared, &paths) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("saltnitor: {e}");
+            eprintln!("lazyllama: {e}");
             return Exit::Error;
         }
     };
@@ -94,14 +94,14 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
     let (served, api) = match serve(&paths, &settings, &tx, &shared, &rt).await {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("saltnitor: {e}");
+            eprintln!("lazyllama: {e}");
             return Exit::Error;
         }
     };
     spawn_producers(&settings, &scan, &shared, &tx, &rt);
     shared.apply(Input::Started);
     shared.log(format!(
-        "saltnitor: daemon ready on 127.0.0.1:{} and {}",
+        "lazyllama: daemon ready on 127.0.0.1:{} and {}",
         control_port(&settings),
         paths.socket.display()
     ));
@@ -123,21 +123,21 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
 /// The runtime dir and the single-instance lock (REQ-DMN-008), before anything binds.
 fn take_lock(paths: &paths::RuntimePaths) -> Result<lock::LockGuard, Exit> {
     if let Err(e) = paths.ensure_dir() {
-        eprintln!("saltnitor: cannot create {}: {e}", paths.dir.display());
+        eprintln!("lazyllama: cannot create {}: {e}", paths.dir.display());
         return Err(Exit::Error);
     }
     match lock::acquire(&paths.lock) {
         Ok(l) => Ok(l),
         Err(lock::LockError::Held { pid }) => {
             eprintln!(
-                "saltnitor: daemon already running (pid {}, socket {})",
+                "lazyllama: daemon already running (pid {}, socket {})",
                 pid.map_or("unknown".into(), |p| p.to_string()),
                 paths.socket.display()
             );
             Err(Exit::Error)
         }
         Err(lock::LockError::Io(e)) => {
-            eprintln!("saltnitor: cannot lock {}: {e}", paths.lock.display());
+            eprintln!("lazyllama: cannot lock {}: {e}", paths.lock.display());
             Err(Exit::Error)
         }
     }

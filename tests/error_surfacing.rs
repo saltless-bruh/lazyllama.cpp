@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
-use saltnitor::control_api::{ControlApi, serve};
-use saltnitor::events::Event;
+use lazyllama::control_api::{ControlApi, serve};
+use lazyllama::events::Event;
 use std::sync::Arc;
 
 /// Verifies: REQ-ERR-005/AC1 (bind failure is a visible event, not an eprintln behind the TUI)

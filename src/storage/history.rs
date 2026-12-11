@@ -1,12 +1,12 @@
 //! Interrogator console history file (REQ-TUI-007/AC3, REQ-ERR-005/AC1).
 use std::path::PathBuf;
 
-/// `$XDG_STATE_HOME/saltnitor/history`, else `~/.local/state/saltnitor/history` (REQ-TUI-007/AC3).
+/// `$XDG_STATE_HOME/lazyllama/history`, else `~/.local/state/lazyllama/history` (REQ-TUI-007/AC3).
 pub fn history_path(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     match env("XDG_STATE_HOME").filter(|s| !s.is_empty()) {
-        Some(s) => PathBuf::from(s).join("saltnitor/history"),
+        Some(s) => PathBuf::from(s).join("lazyllama/history"),
         None => {
-            PathBuf::from(env("HOME").unwrap_or_default()).join(".local/state/saltnitor/history")
+            PathBuf::from(env("HOME").unwrap_or_default()).join(".local/state/lazyllama/history")
         }
     }
 }

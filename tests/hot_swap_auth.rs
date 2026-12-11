@@ -2,7 +2,7 @@
 //! The TUI hot-swap talks to the raw router with the router's own key, never the daemon client
 //! key, and never sends a bearer off-host (REQ-SEC-012/AC1, INV-06, INV-16).
 use axum::{Router, extract::State, http::HeaderMap, routing::post};
-use saltnitor::hotswap::{direct_router_bearer, warm_load};
+use lazyllama::hotswap::{direct_router_bearer, warm_load};
 use std::sync::{Arc, Mutex};
 
 /// Verifies: REQ-SEC-012/AC1 — the router's key goes only to a loopback router, only when enabled
