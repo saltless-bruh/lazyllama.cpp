@@ -1,7 +1,7 @@
 //! Daemon start-up pieces: settings from config, environment and flags; preflight; host probe;
 //! the control API built from settings.
 use crate::cli::Cli;
-use crate::config::{self, ConfigV1};
+use crate::config::{self, ConfigV2};
 use crate::events::Event;
 use crate::telemetry::{
     nvidia_smi::{GpuProbe, NVIDIA_SMI, probe_device},
@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 
 /// Settings resolved from the config file, the environment and the CLI flags.
 pub(crate) struct Settings {
-    pub(crate) toml_conf: ConfigV1,
+    pub(crate) toml_conf: ConfigV2,
     pub(crate) config_notes: Vec<String>,
     pub(crate) control_token: Option<String>,
     pub(crate) proxy_limits: proxy_stream::ProxyLimits,
@@ -35,15 +35,15 @@ pub(crate) struct HostScan {
 }
 
 /// Oracle metadata per profile, in the shape `control_api` consumes.
-pub(crate) fn profile_metas(cfg: &config::ConfigV1) -> HashMap<String, control_api::ProfileMeta> {
+pub(crate) fn profile_metas(cfg: &ConfigV2) -> HashMap<String, control_api::ProfileMeta> {
     cfg.profiles
         .iter()
         .map(|(id, p)| {
             (
                 id.clone(),
                 control_api::ProfileMeta {
-                    model: p.model.clone(),
-                    offload: p.offload,
+                    model: p.model.to_string_lossy().into_owned(),
+                    offload: cfg.legacy.offload_profiles.contains(id),
                     est_vram_gb: p.est_vram_gb,
                     est_ram_gb: p.est_ram_gb,
                 },
@@ -68,7 +68,7 @@ pub(crate) fn load_settings(cli: Cli) -> Settings {
     let mut config_notes = loaded.notes.clone();
     let toml_conf = loaded.config;
     let mut token_notes = Vec::new();
-    let control_token = match config::resolve_control_token(
+    let control_token = match config::resolve_control_token_v2(
         &toml_conf,
         &loaded.path,
         &|k| std::env::var(k).ok(),
@@ -84,25 +84,27 @@ pub(crate) fn load_settings(cli: Cli) -> Settings {
         eprintln!("lazyllama: {n}");
     }
     config_notes.extend(token_notes);
-    let proxy_limits =
-        proxy_stream::ProxyLimits::from_config(&toml_conf.timeouts, toml_conf.max_body_bytes);
+    let proxy_limits = proxy_stream::ProxyLimits::from_config(
+        &toml_conf.daemon.timeouts,
+        Some(toml_conf.daemon.max_body_bytes),
+    );
     if let Err(e) = proxy_stream::upstream_client(&proxy_limits) {
         eprintln!("lazyllama: {e}"); // before any listener or the terminal (REQ-ERR-005/AC1)
         std::process::exit(1);
     }
 
     // 1. Load Configuration
-    let port = cli.port.or(toml_conf.port).unwrap_or(8080);
+    let port = cli.port.unwrap_or(toml_conf.upstream.port);
     let host = cli
         .host
-        .or(toml_conf.host.clone())
+        .or(toml_conf.legacy.host.clone())
         .unwrap_or_else(|| "127.0.0.1".to_string());
     let service_name = cli
         .service_name
-        .or(toml_conf.service_name.clone())
+        .or(toml_conf.daemon.service_name.clone())
         .unwrap_or_else(|| "llama-router".to_string());
-    let ngl = toml_conf.default_ngl.unwrap_or(33);
-    let ctx = toml_conf.default_ctx.unwrap_or(8192);
+    let ngl = toml_conf.legacy.default_ngl.unwrap_or(33);
+    let ctx = toml_conf.legacy.default_ctx.unwrap_or(8192);
     Settings {
         toml_conf,
         config_notes,
@@ -179,24 +181,25 @@ pub(crate) fn control_api(
     let conf = &s.toml_conf;
     control_api::ControlApi::new(
         profile_metas(conf),
-        conf.router_base
+        conf.legacy
+            .router_base
             .clone()
             .unwrap_or_else(|| format!("http://{}:{}", s.host, s.port)),
-        conf.infer_bearer.clone(),
+        conf.legacy.infer_bearer.clone(),
         s.control_token.clone(),
-        conf.reserve_vram_gb.unwrap_or(0.8),
-        conf.reserve_ram_gb.unwrap_or(1.0),
+        conf.oracle.reserve_vram_gb.unwrap_or(0.8),
+        conf.oracle.reserve_ram_gb.unwrap_or(1.0),
         tx.clone(),
     )
     .and_then(|c| {
-        c.allow_query_token(conf.allow_query_token.unwrap_or(false))
+        c.allow_query_token(conf.daemon.allow_query_token)
             .limits(s.proxy_limits)
     })
 }
 
 /// The `allow_query_token` warning, when it applies.
 pub(crate) fn query_token_warning(s: &Settings) -> Option<&'static str> {
-    s.toml_conf.allow_query_token.unwrap_or(false).then_some(
+    s.toml_conf.daemon.allow_query_token.then_some(
         "lazyllama: security: allow_query_token=true — ?token= is accepted on GET /v1/ensure/stream only; the value is redacted in logs",
     )
 }

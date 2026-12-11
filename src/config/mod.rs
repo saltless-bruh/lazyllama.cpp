@@ -8,18 +8,36 @@
     reason = "ConfigError is a one-shot startup diagnostic; boxing it would only obscure the public fields"
 )]
 
+mod availability;
+mod from_v1;
 pub mod legacy;
 mod loader;
+mod profile_files;
 mod schema;
+mod schema_v2;
+mod schema_v2_defs;
 mod validation;
+mod validation_v2;
 
+/// The v2 schema types under their design name, `config::v2`.
+pub mod v2 {
+    pub use super::schema_v2::*;
+    pub use super::schema_v2_defs::*;
+}
+
+pub use availability::{Availability, Check, Unavailable, availability};
 pub use loader::{
-    Env, client_bearer, expand_path, load, parse, resolve_control_token, resolve_path,
-    validate_key_file,
+    Env, client_bearer, expand_path, load, parse, parse_v2, resolve_control_token,
+    resolve_control_token_v2, resolve_path, validate_key_file,
 };
 pub use schema::{
-    ConfigV1, DEFAULT_MAX_BODY_BYTES, HEALTH_PROBE_MS, Loaded, MODEL_LOAD_MS, ProcessCfg,
-    ProcessMode, ProfileV1, SCHEMA_VERSION, SHUTDOWN_GRACE_MS, STARTUP_MS, Source,
-    TUI_INPUT_LATENCY_MS, Timeouts,
+    ConfigV1, DEFAULT_CONTROL_PORT, DEFAULT_MAX_BODY_BYTES, DEFAULT_UPSTREAM_PORT, HEALTH_PROBE_MS,
+    Loaded, MODEL_LOAD_MS, ProcessCfg, ProcessMode, ProfileV1, SCHEMA_VERSION, SCHEMA_VERSION_V2,
+    SHUTDOWN_GRACE_MS, STARTUP_MS, SchemaVersion, Source, TUI_INPUT_LATENCY_MS, Timeouts,
+};
+pub use v2::{
+    Channel, ConfigV2, DaemonCfg, HelperDef, HelperRole, KeyDef, KeyScope, LegacyV1, OracleCfg,
+    Profile, RuntimeDef, SecurityCfg, StorageCfg, UpstreamCfg,
 };
 pub use validation::ConfigError;
+pub use validation_v2::validate_v2;

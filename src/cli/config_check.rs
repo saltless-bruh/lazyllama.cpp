@@ -1,7 +1,7 @@
 //! `lazyllama config check` (REQ-CFG-013): validate, print the effective config with secrets
 //! redacted, start nothing.
 use super::output::{Exit, outln};
-use crate::config::{self, ConfigV1};
+use crate::config::{self, ConfigV1, ConfigV2, SchemaVersion};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -15,17 +15,30 @@ pub fn run(flag: Option<&Path>, json_out: bool) -> Exit {
         Err(e) => return invalid(&e.to_string(), json_out),
     };
     let mut notes = Vec::new();
-    if let Err(e) = config::resolve_control_token(&loaded.config, &loaded.path, &env, &mut notes) {
+    if let Err(e) = config::resolve_control_token_v2(&loaded.config, &loaded.path, &env, &mut notes)
+    {
         return invalid(&e.to_string(), json_out);
     }
-    let effective = redacted(&loaded.config);
+    // A v1 file prints as written, plus the v2 config it converts to in memory (nothing is
+    // written; REQ-MIG-007/AC7). A v2 file prints as v2.
+    let in_memory_v2 = redacted(&loaded.config);
+    let (effective, migrated) = match loaded.version {
+        SchemaVersion::V2 => (in_memory_v2, None),
+        SchemaVersion::V1 => match v1_effective(&loaded.path, &env) {
+            Ok(v1) => (v1, Some(in_memory_v2)),
+            Err(e) => return invalid(&e, json_out),
+        },
+    };
     if json_out {
-        let out = json!({
+        let mut out = json!({
             "valid": true,
             "path": loaded.path.display().to_string(),
             "source": loaded.source.label(),
             "config": effective,
         });
+        if let Some(v2) = migrated {
+            out["v2"] = v2;
+        }
         outln(out);
         return Exit::Ok;
     }
@@ -41,7 +54,34 @@ pub fn run(flag: Option<&Path>, json_out: bool) -> Exit {
             return Exit::Error;
         }
     }
+    if let Some(v2) = migrated {
+        outln("\n# schema v1 is deprecated; this is the v2 config it converts to in memory");
+        match toml::to_string_pretty(&v2) {
+            Ok(text) => super::output::out(&text),
+            Err(e) => {
+                eprintln!("lazyllama: cannot render the v2 config: {e}");
+                return Exit::Error;
+            }
+        }
+    }
     Exit::Ok
+}
+
+/// The v1 file as written, redacted. The loader already accepted it, so this parse succeeds.
+fn v1_effective(path: &Path, env: config::Env) -> Result<Value, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let v1 = config::parse(&text, path, env).map_err(|e| e.to_string())?;
+    Ok(redacted_v1(&v1))
+}
+
+fn redacted_v1(cfg: &ConfigV1) -> Value {
+    let mut clean = cfg.clone();
+    for secret in [&mut clean.control_token, &mut clean.infer_bearer] {
+        if secret.is_some() {
+            *secret = Some(REDACTED.to_string());
+        }
+    }
+    drop_nulls(serde_json::to_value(&clean).unwrap_or(Value::Null))
 }
 
 fn invalid(diagnostic: &str, json_out: bool) -> Exit {
@@ -54,9 +94,12 @@ fn invalid(diagnostic: &str, json_out: bool) -> Exit {
 }
 
 /// The effective config as JSON: unset keys dropped, every secret value replaced by `***`.
-fn redacted(cfg: &ConfigV1) -> Value {
+fn redacted(cfg: &ConfigV2) -> Value {
     let mut clean = cfg.clone();
-    for secret in [&mut clean.control_token, &mut clean.infer_bearer] {
+    for secret in [
+        &mut clean.legacy.control_token,
+        &mut clean.legacy.infer_bearer,
+    ] {
         if secret.is_some() {
             *secret = Some(REDACTED.to_string());
         }
@@ -72,6 +115,7 @@ fn drop_nulls(v: Value) -> Value {
                 .map(|(k, v)| (k, drop_nulls(v)))
                 .collect::<Map<_, _>>(),
         ),
+        Value::Array(a) => Value::Array(a.into_iter().map(drop_nulls).collect()),
         other => other,
     }
 }
@@ -84,15 +128,23 @@ mod tests {
     /// Verifies: REQ-CFG-013/AC1
     #[test]
     fn secrets_are_redacted_and_unset_keys_dropped() {
-        let cfg = ConfigV1 {
+        let mut cfg = ConfigV2::default();
+        cfg.legacy.control_token = Some("tok".into());
+        cfg.legacy.infer_bearer = Some("key".into());
+        cfg.upstream.port = 8081;
+        let v = redacted(&cfg);
+        assert_eq!(v["legacy"]["control_token"], REDACTED);
+        assert_eq!(v["legacy"]["infer_bearer"], REDACTED);
+        assert_eq!(v["upstream"]["port"], 8081);
+        assert!(v["legacy"].get("host").is_none());
+        assert!(!v.to_string().contains("tok\""));
+        let v1 = ConfigV1 {
             control_token: Some("tok".into()),
-            infer_bearer: Some("key".into()),
             port: Some(8081),
             ..ConfigV1::default()
         };
-        let v = redacted(&cfg);
+        let v = redacted_v1(&v1);
         assert_eq!(v["control_token"], REDACTED);
-        assert_eq!(v["infer_bearer"], REDACTED);
         assert_eq!(v["port"], 8081);
         assert!(v.get("host").is_none());
     }

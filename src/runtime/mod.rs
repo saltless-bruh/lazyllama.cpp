@@ -6,7 +6,7 @@ pub mod logs;
 mod monitor;
 pub mod process;
 
-use crate::config::{ConfigV1, ProcessMode};
+use crate::config::{ConfigV2, ProcessMode};
 use crate::daemon::server::Shared;
 use crate::daemon::state::{DaemonState, Input};
 use logs::{LOG_RING_LINES, LogRing};
@@ -27,8 +27,11 @@ pub enum Mode {
 
 /// Managed only when `llama_server` is set and the mode is not forced to external; the second
 /// value is the start-up log line saying why (REQ-SVC-001/AC2).
-pub fn effective_mode(cfg: &ConfigV1, unit: &str) -> (Mode, String) {
-    match (&cfg.llama_server, cfg.runtime_process_mode) {
+pub fn effective_mode(cfg: &ConfigV2, unit: &str) -> (Mode, String) {
+    match (
+        cfg.default_runtime().map(|(_, r)| &r.server),
+        cfg.daemon.runtime_process_mode,
+    ) {
         (Some(_), Some(ProcessMode::External)) => (
             Mode::External { unit: unit.into() },
             format!(
@@ -37,9 +40,9 @@ pub fn effective_mode(cfg: &ConfigV1, unit: &str) -> (Mode, String) {
         ),
         (Some(bin), _) => (
             Mode::Managed {
-                binary: PathBuf::from(bin),
+                binary: bin.clone(),
             },
-            format!("runtime: managed mode; the daemon starts {bin}"),
+            format!("runtime: managed mode; the daemon starts {}", bin.display()),
         ),
         (None, _) => (
             Mode::External { unit: unit.into() },
@@ -334,17 +337,31 @@ mod tests {
     /// Verifies: REQ-SVC-001/AC1, REQ-SVC-001/AC2
     #[test]
     fn effective_mode_follows_llama_server() {
-        let mut c = ConfigV1::default();
+        let mut c = ConfigV2::default();
         assert!(matches!(effective_mode(&c, "u").0, Mode::External { .. }));
         assert!(effective_mode(&c, "u").1.contains("no llama_server"));
-        c.llama_server = Some("/opt/llama-server".into());
+        c.runtimes.insert(
+            "default".into(),
+            crate::config::RuntimeDef {
+                kind: "llama.cpp".into(),
+                server: PathBuf::from("/opt/llama-server"),
+                bench: None,
+                moe_trace: None,
+                root: None,
+                branch: None,
+                repository: None,
+                env: Default::default(),
+                capability_overrides: Default::default(),
+                channel: crate::config::Channel::Stable,
+            },
+        );
         assert_eq!(
             effective_mode(&c, "u").0,
             Mode::Managed {
                 binary: PathBuf::from("/opt/llama-server")
             }
         );
-        c.runtime_process_mode = Some(ProcessMode::External);
+        c.daemon.runtime_process_mode = Some(ProcessMode::External);
         assert!(matches!(effective_mode(&c, "u").0, Mode::External { .. }));
     }
 

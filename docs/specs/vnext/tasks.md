@@ -539,7 +539,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** black-box with two fake runtimes whose fixtures differ: exact capability sets; an unsupported setting → `RUNTIME_CAPABILITY_MISSING` with **no spawn**; switch runtime A→B→A via CLI with no source change; the runtime SHA shows in `runtime list --json`; promotion refused without a validation record; migration equivalence (REQ-CFG-010/AC2). Compositional: migrate the v1 config → start → stream through runtime A → switch to B → stream again. Helper scenario (CR-13): an embedding helper on the fake runtime keeps its PID through a main A→B→A switch, and `/v1/embeddings` is byte-exact.
   - **Done when:** red for the right reasons; operator-approved.
 
-- [ ] **T4.1 — Config schema v2** · *test-first*
+- [x] **T4.1 — Config schema v2** · *test-first*
   - **Reqs:** REQ-CFG-005, REQ-CFG-006, REQ-CFG-007, REQ-CFG-008, REQ-CFG-009, REQ-SEC-002, REQ-SEC-003, REQ-SEC-014, REQ-RT-002, REQ-PROF-001, REQ-PROF-008, REQ-REM-001, REQ-TST-001
   - **Files:** `src/config/schema_v2.rs`, `src/config/validation.rs`, `tests/config_v2.rs`, `examples/config/config.toml`
   - **Done when:** tests cover every validation rule (duplicate IDs across both sources, non-loopback with auth off, literal secrets, undefined env var in a path, environment-unavailable marking), and `lazyllama config check examples/config/config.toml` exits 0.

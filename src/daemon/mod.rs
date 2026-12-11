@@ -112,7 +112,7 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
             let _ = r.start().await;
         });
     }
-    if let Some(p) = settings.toml_conf.preload_profile.clone() {
+    if let Some(p) = settings.toml_conf.daemon.preload_profile.clone() {
         tokio::spawn(preload::preload(api, p, shared.clone()));
     }
     shutdown::wait_for_signal().await;
@@ -144,7 +144,7 @@ fn take_lock(paths: &paths::RuntimePaths) -> Result<lock::LockGuard, Exit> {
 }
 
 fn control_port(s: &Settings) -> u16 {
-    s.toml_conf.control_port.unwrap_or(8765)
+    s.toml_conf.daemon.port
 }
 
 fn mode_name(m: &runtime::Mode) -> RuntimeModeName {
@@ -178,17 +178,17 @@ fn make_runtime(
     token::write_private(&key_file, &api_key)
         .map_err(|e| format!("cannot write {}: {e}", key_file.display()))?;
     let c = &mut settings.toml_conf;
-    c.infer_bearer = Some(api_key.clone());
-    if c.router_base.is_none() {
-        c.router_base = Some(format!("http://127.0.0.1:{}", settings.port));
+    c.legacy.infer_bearer = Some(api_key.clone());
+    if c.legacy.router_base.is_none() {
+        c.legacy.router_base = Some(format!("http://127.0.0.1:{}", settings.port));
     }
     let cfg = runtime::ManagedCfg {
         binary,
-        router_ini: c.router_ini.clone(),
+        router_ini: c.legacy.router_ini.clone(),
         port: settings.port,
         api_key,
         key_file,
-        term_grace_ms: c.process.term_grace_ms,
+        term_grace_ms: c.daemon.process.term_grace_ms,
     };
     runtime::Runtime::managed(cfg, shared.clone())
         .map_err(|e| format!("cannot start the runtime-spawner thread: {e}"))
@@ -307,10 +307,10 @@ fn admin_ctx(
                 s.host.clone()
             },
             port: s.port,
-            infer_bearer: c.infer_bearer.clone(),
+            infer_bearer: c.legacy.infer_bearer.clone(),
             managed,
             service_name: s.service_name.clone(),
-            router_ini: c.router_ini.clone(),
+            router_ini: c.legacy.router_ini.clone(),
         },
         settings: admin::ClientSettings {
             host: s.host.clone(),
@@ -318,17 +318,17 @@ fn admin_ctx(
             service_name: s.service_name.clone(),
             default_ngl: s.ngl,
             default_ctx: s.ctx,
-            router_ini: c.router_ini.clone(),
-            term_grace_ms: c.process.term_grace_ms,
-            control_port: c.control_port.unwrap_or(8765),
+            router_ini: c.legacy.router_ini.clone(),
+            term_grace_ms: c.daemon.process.term_grace_ms,
+            control_port: c.daemon.port,
         },
         profiles: c
             .profiles
             .iter()
             .map(|(id, p)| admin::ProfileInfo {
                 id: id.clone(),
-                model: p.model.clone(),
-                offload: p.offload,
+                model: p.model.to_string_lossy().into_owned(),
+                offload: c.legacy.offload_profiles.contains(id),
                 est_vram_gb: p.est_vram_gb,
                 est_ram_gb: p.est_ram_gb,
             })
@@ -349,7 +349,7 @@ fn spawn_producers(
         crate::telemetry::hw_poller::spawn_hw_poller(t.clone(), nv)
     });
     let (t, host, port) = (tx.clone(), s.host.clone(), s.port);
-    let key = s.toml_conf.infer_bearer.clone();
+    let key = s.toml_conf.legacy.infer_bearer.clone();
     supervise(reg.clone(), "models_poller", true, tx.clone(), move || {
         crate::model::discovery::spawn_models_poller(t.clone(), host.clone(), port, key.clone())
     });

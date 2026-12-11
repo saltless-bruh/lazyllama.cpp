@@ -15,7 +15,7 @@ pub async fn connect(config: Option<&Path>, json: bool) -> Result<Client, Exit> 
         );
         Exit::Usage
     })?;
-    let port = loaded.config.control_port.unwrap_or(8765);
+    let port = loaded.config.daemon.port;
     let paths = crate::daemon::paths::RuntimePaths::from_env(&|k| std::env::var(k).ok()).ok();
     match client::connect(paths.as_ref(), port).await {
         Ok((c, _)) => Ok(c),

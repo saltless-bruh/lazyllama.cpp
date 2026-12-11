@@ -19,6 +19,21 @@ pub struct ConfigError {
     pub hint: Option<String>,
 }
 
+impl ConfigError {
+    /// A semantic error with no source span (the key is named instead).
+    pub(crate) fn at(file: &Path, key: &str, expected: &str, found: impl Into<String>) -> Self {
+        Self {
+            file: file.to_path_buf(),
+            line: None,
+            col: None,
+            key: key.into(),
+            expected: expected.into(),
+            found: found.into(),
+            hint: None,
+        }
+    }
+}
+
 fn line_col_suffix(line: &Option<usize>, col: &Option<usize>) -> String {
     match (line, col) {
         (Some(l), Some(c)) => format!(":{l}:{c}"),

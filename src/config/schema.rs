@@ -5,6 +5,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub const SCHEMA_VERSION: u32 = 1;
+/// The v2 schema version a v2 file declares (REQ-CFG-005/AC3).
+pub const SCHEMA_VERSION_V2: u32 = 2;
+/// §6 `daemon.port`: LazyLlama's own loopback listener (REQ-REM-001/AC1).
+pub const DEFAULT_CONTROL_PORT: u16 = 8765;
+/// §6 `upstream.port`: the runtime's loopback listener (REQ-REM-001/AC1).
+pub const DEFAULT_UPSTREAM_PORT: u16 = 8080;
 /// §6 default for `max_body_bytes` (32 MiB); consumed by the proxy body limit (REQ-PRX-017).
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 33_554_432;
 /// §6 `shutdown_grace_ms`: how long in-flight requests may finish after SIGTERM (REQ-PRX-012).
@@ -104,6 +110,13 @@ pub struct ProfileV1 {
     pub est_ram_gb: Option<f64>,
 }
 
+/// Which file schema a config was written in; both load into `ConfigV2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaVersion {
+    V1,
+    V2,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Flag,
@@ -128,7 +141,8 @@ impl Source {
     reason = "path/source are read by tests and by the daemon status work in later tasks; main logs `notes`"
 )]
 pub struct Loaded {
-    pub config: ConfigV1,
+    pub config: super::schema_v2::ConfigV2,
+    pub version: SchemaVersion,
     pub path: PathBuf,
     pub source: Source,
     /// Lines the caller logs at startup (resolved path, defaults notice, deprecations).

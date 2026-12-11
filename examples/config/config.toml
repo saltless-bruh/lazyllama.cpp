@@ -1,0 +1,45 @@
+# LazyLlama config, schema v2. Copy to ~/.config/lazyllama/config.toml and edit the paths.
+# Secrets never go in this file: name an environment variable (`*_env`) or a 0600 file (`*_file`).
+schema_version = 2
+
+[daemon]
+# port = 8765                 # LazyLlama, loopback
+default_runtime = "main"
+fallback_profile = "Fast"
+
+[security]
+require_auth = true           # the v2 default
+# control_token_env = "LAZYLLAMA_CONTROL_TOKEN"
+
+[[security.keys]]
+label = "opencode"
+scope = "inference"
+env = "LAZYLLAMA_OPENCODE_KEY"
+
+[storage]
+# data_dir = "~/.local/share/lazyllama"
+
+[upstream]
+# port = 8080                 # the runtime, loopback
+
+[runtimes.main]
+type = "llama.cpp"
+server = "~/ai-runtimes/main/build/bin/llama-server"
+channel = "stable"
+# env = { SOME_VARIABLE = "1" }
+# capability_overrides = { some_capability = true }
+
+# A profile can also live in profiles/<id>.toml next to this file.
+[profiles.Fast]
+runtime = "main"
+model = "~/ai-models/example.gguf"
+ctx_size = 4096
+serve = true
+description = "Example profile; the typed params are checked against the registry."
+tags = ["example"]
+
+# [helpers.embed]
+# role = "embedding"          # or "rerank"
+# runtime = "main"
+# model = "~/ai-models/embed.gguf"
+# port = 8091

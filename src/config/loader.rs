@@ -1,7 +1,11 @@
 //! Config loading: path resolution, TOML parsing entry points, path expansion, secrets.
 
-use super::schema::{ConfigV1, Loaded, Source};
+use super::from_v1::v1_to_v2_minimal;
+use super::profile_files::read_profile_files;
+use super::schema::{ConfigV1, Loaded, SCHEMA_VERSION_V2, SchemaVersion, Source};
+use super::schema_v2::ConfigV2;
 use super::validation::{ConfigError, toml_error, validate};
+use super::validation_v2::{IdEntry, check_ids, expand_paths, validate_v2};
 use std::path::{Path, PathBuf};
 
 /// Environment lookup, injected so tests never touch the process environment.
@@ -39,7 +43,8 @@ pub fn load(flag: Option<&Path>, env: Env) -> Result<Loaded, ConfigError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && source != Source::Flag => {
             notes.push("config: no file found; starting with documented defaults".to_string());
             return Ok(Loaded {
-                config: ConfigV1::default(),
+                config: ConfigV2::default(),
+                version: SchemaVersion::V2,
                 path,
                 source: Source::Defaults,
                 notes,
@@ -57,16 +62,93 @@ pub fn load(flag: Option<&Path>, env: Env) -> Result<Loaded, ConfigError> {
             });
         }
     };
-    let config = parse(&text, &path, env)?;
-    if config.schema_version.is_none() {
-        notes.push("config: schema_version absent; treated as v1".to_string());
-    }
+    let (config, version) = parse_any(&text, &path, env, &mut notes)?;
     Ok(Loaded {
         config,
+        version,
         path,
         source,
         notes,
     })
+}
+
+/// Pick the schema from `schema_version` (REQ-CFG-005): absent or 1 is v1, 2 is v2, anything
+/// else is `CONFIG_INVALID`. Both load into `ConfigV2`; a v1 file converts in memory only.
+fn parse_any(
+    text: &str,
+    file: &Path,
+    env: Env,
+    notes: &mut Vec<String>,
+) -> Result<(ConfigV2, SchemaVersion), ConfigError> {
+    let doc: toml::Table = toml::from_str(text).map_err(|e| toml_error(file, text, "", &e))?;
+    match doc.get("schema_version").and_then(toml::Value::as_integer) {
+        Some(v) if v == i64::from(SCHEMA_VERSION_V2) => {
+            Ok((load_v2(text, file, env)?, SchemaVersion::V2))
+        }
+        Some(v) if v != 1 => Err(ConfigError::at(
+            file,
+            "schema_version",
+            "1 or 2",
+            v.to_string(),
+        )),
+        _ => {
+            let v1 = parse(text, file, env)?;
+            if v1.schema_version.is_none() {
+                notes.push(
+                    "config: schema_version absent; treated as v1 (deprecated; run `lazyllama config migrate`)"
+                        .to_string(),
+                );
+            }
+            Ok((v1_to_v2_minimal(v1), SchemaVersion::V1))
+        }
+    }
+}
+
+fn parse_v2_raw(text: &str, file: &Path) -> Result<ConfigV2, ConfigError> {
+    let de = toml::de::Deserializer::parse(text).map_err(|e| toml_error(file, text, "", &e))?;
+    serde_path_to_error::deserialize(de).map_err(|e| {
+        let key = match e.path().to_string() {
+            p if p == "." => String::new(),
+            p => p,
+        };
+        toml_error(file, text, &key, e.inner())
+    })
+}
+
+/// Parse and validate v2 text. Inline profiles only; `load` also reads `profiles/*.toml`.
+pub fn parse_v2(text: &str, file: &Path, env: Env) -> Result<ConfigV2, ConfigError> {
+    let mut cfg = parse_v2_raw(text, file)?;
+    expand_paths(&mut cfg, file, env)?;
+    validate_v2(&cfg, file)?;
+    Ok(cfg)
+}
+
+fn load_v2(text: &str, file: &Path, env: Env) -> Result<ConfigV2, ConfigError> {
+    let mut cfg = parse_v2_raw(text, file)?;
+    let files = read_profile_files(file)?;
+    let name = file
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let entries: Vec<IdEntry> = cfg
+        .profiles
+        .keys()
+        .map(|id| IdEntry {
+            section: "profiles",
+            id: id.clone(),
+            location: format!("{name} [profiles.{id}]"),
+        })
+        .chain(files.iter().map(|f| IdEntry {
+            section: "profiles",
+            id: f.id.clone(),
+            location: f.location.clone(),
+        }))
+        .collect();
+    check_ids(file, &entries)?;
+    cfg.profiles
+        .extend(files.into_iter().map(|f| (f.id, f.profile)));
+    expand_paths(&mut cfg, file, env)?;
+    validate_v2(&cfg, file)?;
+    Ok(cfg)
 }
 
 pub fn parse(text: &str, file: &Path, env: Env) -> Result<ConfigV1, ConfigError> {
@@ -145,9 +227,45 @@ pub fn validate_key_file(
     Ok(())
 }
 
-/// Exactly one of `control_token` (deprecated literal), `control_token_env`, `control_token_file`.
+/// Where a control token may come from; exactly one source may be set.
+struct TokenSources<'a> {
+    literal: Option<&'a str>,
+    env_name: Option<&'a str>,
+    file: Option<&'a str>,
+}
+
+/// Exactly one of `control_token` (deprecated v1 literal), `control_token_env`, `control_token_file`.
 pub fn resolve_control_token(
     cfg: &ConfigV1,
+    config_file: &Path,
+    env: Env,
+    notes: &mut Vec<String>,
+) -> Result<Option<String>, ConfigError> {
+    let src = TokenSources {
+        literal: cfg.control_token.as_deref(),
+        env_name: cfg.control_token_env.as_deref(),
+        file: cfg.control_token_file.as_deref(),
+    };
+    resolve_token(&src, config_file, env, notes)
+}
+
+/// The same for a loaded config: the v1 literal survives only in `legacy` (REQ-SEC-003/AC4).
+pub fn resolve_control_token_v2(
+    cfg: &ConfigV2,
+    config_file: &Path,
+    env: Env,
+    notes: &mut Vec<String>,
+) -> Result<Option<String>, ConfigError> {
+    let src = TokenSources {
+        literal: cfg.legacy.control_token.as_deref(),
+        env_name: cfg.security.control_token_env.as_deref(),
+        file: cfg.security.control_token_file.as_deref(),
+    };
+    resolve_token(&src, config_file, env, notes)
+}
+
+fn resolve_token(
+    src: &TokenSources,
     config_file: &Path,
     env: Env,
     notes: &mut Vec<String>,
@@ -162,9 +280,9 @@ pub fn resolve_control_token(
         hint: None,
     };
     let set = [
-        cfg.control_token.is_some(),
-        cfg.control_token_env.is_some(),
-        cfg.control_token_file.is_some(),
+        src.literal.is_some(),
+        src.env_name.is_some(),
+        src.file.is_some(),
     ]
     .iter()
     .filter(|b| **b)
@@ -176,11 +294,11 @@ pub fn resolve_control_token(
             format!("{set} set"),
         ));
     }
-    if let Some(t) = &cfg.control_token {
+    if let Some(t) = src.literal {
         notes.push("control_token: a literal secret in config.toml is deprecated; use control_token_env or control_token_file (REQ-SEC-003)".to_string());
-        return Ok(Some(t.clone()));
+        return Ok(Some(t.to_string()));
     }
-    if let Some(name) = &cfg.control_token_env {
+    if let Some(name) = src.env_name {
         let v = super::legacy::env_value(name, env, notes).ok_or_else(|| {
             err(
                 "control_token_env",
@@ -190,7 +308,7 @@ pub fn resolve_control_token(
         })?;
         return Ok(Some(v));
     }
-    if let Some(path) = &cfg.control_token_file {
+    if let Some(path) = src.file {
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(path)
             .map_err(|e| err("control_token_file", "a readable file", e.to_string()))?;
@@ -292,7 +410,7 @@ mod tests {
         let home = dir.path().to_string_lossy().into_owned();
         let l = load(None, &env(&[("HOME", &home)])).unwrap();
         assert_eq!(l.source, Source::Defaults);
-        assert_eq!(l.config, ConfigV1::default());
+        assert_eq!(l.config, ConfigV2::default());
         assert!(
             l.notes[0].contains(&home),
             "resolved path is logged: {:?}",
@@ -320,7 +438,7 @@ mod tests {
         let before = std::fs::read(&old).unwrap();
         let l = load(None, &env(&[("HOME", &home)])).unwrap();
         assert_eq!(l.path, old);
-        assert_eq!(l.config.port, Some(8181));
+        assert_eq!(l.config.upstream.port, 8181);
         assert!(
             l.notes
                 .iter()
@@ -332,7 +450,7 @@ mod tests {
         std::fs::create_dir_all(new.parent().unwrap()).unwrap();
         std::fs::write(&new, "port = 8282\n").unwrap();
         let l = load(None, &env(&[("HOME", &home)])).unwrap();
-        assert_eq!((l.path, l.config.port), (new, Some(8282)));
+        assert_eq!((l.path, l.config.upstream.port), (new, 8282));
     }
 
     /// Verifies: REQ-SEC-013/AC1

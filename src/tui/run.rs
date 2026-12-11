@@ -52,7 +52,7 @@ pub async fn run_client(cli: crate::cli::Cli) -> crate::cli::Exit {
         }
     };
     let conf = loaded.config;
-    let control_port = conf.control_port.unwrap_or(8765);
+    let control_port = conf.daemon.port;
     let paths = crate::daemon::paths::RuntimePaths::from_env(&|k| std::env::var(k).ok()).ok();
     let mut app = App::new(
         String::new(),
@@ -70,7 +70,7 @@ pub async fn run_client(cli: crate::cli::Cli) -> crate::cli::Exit {
     app.control_port = control_port;
     let mut notes = Vec::new();
     app.client_bearer = crate::config::client_bearer(
-        conf.client_key_env.as_deref(),
+        conf.security.client_key_env.as_deref(),
         &|k| std::env::var(k).ok(),
         &mut notes,
     );

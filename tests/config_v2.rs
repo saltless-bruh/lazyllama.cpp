@@ -1,0 +1,433 @@
+//! Config schema v2 (T4.1): parsing, semantic validation, profile files, availability.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::result_large_err)] // tests may unwrap: a panic is the failure signal
+use lazyllama::config::{
+    self, Channel, ConfigError, ConfigV2, HelperRole, KeyScope, SchemaVersion, availability,
+    parse_v2, validate_v2,
+};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+fn env(k: &str) -> Option<String> {
+    (k == "HOME").then(|| "/h".to_string())
+}
+
+const BASE: &str = "schema_version = 2\n\n\
+    [runtimes.rt]\ntype = \"llama.cpp\"\nserver = \"/opt/rt/llama-server\"\n\n\
+    [profiles.A_STD]\nruntime = \"rt\"\nmodel = \"/m/a.gguf\"\n";
+
+fn parse(text: &str) -> Result<ConfigV2, ConfigError> {
+    parse_v2(text, Path::new("/cfg/config.toml"), &env)
+}
+
+fn with(extra: &str) -> String {
+    format!("{BASE}\n{extra}\n")
+}
+
+fn write(dir: &Path, rel: &str, text: &str) -> PathBuf {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, text).unwrap();
+    p
+}
+
+/// Verifies: REQ-CFG-005/AC3, REQ-CFG-008/AC1
+#[test]
+fn v2_example_parses_and_validates() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/config/config.toml");
+    let l = config::load(Some(&path), &env).unwrap();
+    assert_eq!(l.version, SchemaVersion::V2);
+    assert_eq!(l.config.schema_version, 2);
+    assert!(!l.config.runtimes.is_empty() && !l.config.profiles.is_empty());
+    assert!(l.notes.iter().all(|n| !n.contains("deprecated")));
+}
+
+/// Verifies: REQ-CFG-005/AC2
+#[test]
+fn unsupported_schema_version_is_invalid() {
+    let dir = tempfile::tempdir().unwrap();
+    for v in ["3", "0", "99"] {
+        let p = write(dir.path(), "c.toml", &format!("schema_version = {v}\n"));
+        let e = config::load(Some(&p), &env).unwrap_err();
+        assert_eq!(e.key, "schema_version", "version {v}: {e}");
+        assert_eq!(e.found, v);
+    }
+}
+
+/// Verifies: REQ-CFG-005/AC1
+#[test]
+fn v1_file_loads_with_deprecation_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = write(
+        dir.path(),
+        "c.toml",
+        "port = 8181\ncontrol_port = 8800\nllama_server = \"/opt/ls\"\nreserve_vram_gb = 1.5\n\
+         [profiles.m]\nmodel = \"a.gguf\"\nest_vram_gb = 2.0\n",
+    );
+    let l = config::load(Some(&p), &env).unwrap();
+    assert_eq!(l.version, SchemaVersion::V1);
+    assert!(
+        l.notes.iter().any(|n| n.contains("deprecated")),
+        "{:?}",
+        l.notes
+    );
+    let c = &l.config;
+    assert_eq!((c.upstream.port, c.daemon.port), (8181, 8800));
+    assert_eq!(c.daemon.default_runtime.as_deref(), Some("default"));
+    assert_eq!(c.runtimes["default"].server, PathBuf::from("/opt/ls"));
+    assert_eq!(c.runtimes["default"].kind, "llama.cpp");
+    assert_eq!(c.profiles["m"].runtime, "default");
+    assert_eq!(c.profiles["m"].est_vram_gb, Some(2.0));
+    assert_eq!(c.oracle.reserve_vram_gb, Some(1.5));
+    assert!(!c.security.require_auth, "a v1 file keeps v1 auth behavior");
+}
+
+/// Verifies: REQ-SEC-003/AC4
+#[test]
+fn v1_literal_control_token_still_resolves() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = write(dir.path(), "c.toml", "control_token = \"lit\"\n");
+    let l = config::load(Some(&p), &env).unwrap();
+    let mut notes = Vec::new();
+    let t = config::resolve_control_token_v2(&l.config, &p, &env, &mut notes).unwrap();
+    assert_eq!(t.as_deref(), Some("lit"));
+    assert!(notes.iter().any(|n| n.contains("deprecated")));
+}
+
+/// Verifies: REQ-CFG-009/AC1, REQ-CFG-009/AC2
+#[test]
+fn profile_ids_follow_pattern_and_case_insensitive_uniqueness() {
+    parse(&with(
+        "[profiles.B2]\nruntime = \"rt\"\nmodel = \"/m/b.gguf\"",
+    ))
+    .unwrap();
+    let e = parse(&with(
+        "[profiles.\"a b\"]\nruntime = \"rt\"\nmodel = \"/m/b.gguf\"",
+    ))
+    .unwrap_err();
+    assert!(e.key.contains("a b"), "{e}");
+    let long = "x".repeat(65);
+    let e = parse(&with(&format!(
+        "[profiles.{long}]\nruntime = \"rt\"\nmodel = \"/m\""
+    )))
+    .unwrap_err();
+    assert!(e.key.contains(&long), "{e}");
+    // case-insensitive duplicate, both inline
+    let e = parse(&with(
+        "[profiles.a_std]\nruntime = \"rt\"\nmodel = \"/m/b.gguf\"",
+    ))
+    .unwrap_err();
+    assert!(
+        e.found.contains("A_STD") && e.found.contains("a_std"),
+        "{e}"
+    );
+
+    // inline `B` + file profiles/b.toml: the error names both locations
+    let dir = tempfile::tempdir().unwrap();
+    let text = with("[profiles.B]\nruntime = \"rt\"\nmodel = \"/m/b.gguf\"");
+    let p = write(dir.path(), "config.toml", &text);
+    write(
+        dir.path(),
+        "profiles/b.toml",
+        "runtime = \"rt\"\nmodel = \"/m/c.gguf\"\n",
+    );
+    let e = config::load(Some(&p), &env).unwrap_err();
+    assert!(e.found.contains("[profiles.B]"), "{e}");
+    assert!(e.found.contains("profiles/b.toml"), "{e}");
+}
+
+/// Verifies: REQ-CFG-009/AC1
+#[test]
+fn profiles_load_from_files_next_to_the_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = write(dir.path(), "config.toml", BASE);
+    write(
+        dir.path(),
+        "profiles/Fast.toml",
+        "runtime = \"rt\"\nmodel = \"/m/f.gguf\"\nctx_size = 2048\n",
+    );
+    write(dir.path(), "profiles/notes.txt", "ignored\n");
+    let l = config::load(Some(&p), &env).unwrap();
+    let f = &l.config.profiles["Fast"];
+    assert_eq!(f.model, PathBuf::from("/m/f.gguf"));
+    assert_eq!(f.params["ctx_size"].as_integer(), Some(2048));
+    assert!(l.config.profiles.contains_key("A_STD"));
+
+    write(dir.path(), "profiles/Bad.toml", "runtime = \"rt\"\n");
+    let e = config::load(Some(&p), &env).unwrap_err();
+    assert!(e.file.ends_with("profiles/Bad.toml"), "{e}");
+}
+
+/// Verifies: REQ-CFG-006/AC1, REQ-SEC-002/AC2, REQ-RT-002/AC1
+#[test]
+fn semantic_errors_fail() {
+    let bad: &[(&str, &str)] = &[
+        (
+            "[profiles.X]\nruntime = \"nope\"\nmodel = \"/m\"",
+            "profiles.X.runtime",
+        ),
+        ("[daemon]\nport = 0", "daemon.port"),
+        ("[upstream]\nport = 0", "upstream.port"),
+        ("[daemon]\nport = 8080", "daemon.port"),
+        (
+            "[daemon]\ndefault_runtime = \"nope\"",
+            "daemon.default_runtime",
+        ),
+        (
+            "[daemon]\npreload_profile = \"nope\"",
+            "daemon.preload_profile",
+        ),
+        (
+            "[daemon]\nruntime_process_mode = \"sideways\"",
+            "runtime_process_mode",
+        ),
+        ("[scheduler]\nmode = \"x\"", "scheduler"),
+        ("[remote]\nmode = \"tailscale\"", "remote"),
+        ("[telemetry]\ngpu_provider = \"x\"", "telemetry"),
+        ("[oracle]\nreserve_ram_gb = -1.0", "oracle.reserve_ram_gb"),
+    ];
+    for (extra, key) in bad {
+        let e = parse(&with(extra)).unwrap_err();
+        assert!(e.key.contains(key), "{extra}: key {:?} in {e}", e.key);
+    }
+    let e = parse(&BASE.replace("\"llama.cpp\"", "\"vllm\"")).unwrap_err();
+    assert_eq!(e.key, "runtimes.rt.type");
+    // an unknown key keeps the file:line:col diagnostic
+    let e = parse(&with("[daemon]\nprot = 1")).unwrap_err();
+    assert!(e.line.is_some() && e.col.is_some(), "{e}");
+    // auth off with only loopback listeners is valid
+    let c = parse(&with("[security]\nrequire_auth = false")).unwrap();
+    assert!(!c.security.require_auth);
+    validate_v2(&c, Path::new("/cfg/config.toml")).unwrap();
+}
+
+/// Verifies: REQ-SEC-002/AC1
+#[test]
+fn require_auth_defaults_true_in_v2() {
+    assert!(parse(BASE).unwrap().security.require_auth);
+    assert!(ConfigV2::default().security.require_auth);
+}
+
+/// Verifies: REQ-SEC-003/AC3
+#[test]
+fn literal_secret_in_v2_is_invalid() {
+    for extra in [
+        "[security]\ncontrol_token = \"x\"",
+        "[security]\nclient_key = \"x\"",
+        "[upstream]\napi_key = \"x\"",
+        "[[security.keys]]\nlabel = \"a\"\nscope = \"admin\"\nkey = \"x\"",
+    ] {
+        let e = parse(&with(extra)).unwrap_err();
+        assert!(e.line.is_some(), "{extra}: {e}");
+        assert!(!e.to_string().contains("= \"x\""), "no value echoed: {e}");
+    }
+    let c = parse(&with("[security]\ncontrol_token_env = \"LL_TOK\"")).unwrap();
+    assert_eq!(c.security.control_token_env.as_deref(), Some("LL_TOK"));
+}
+
+/// Verifies: REQ-SEC-014/AC1
+#[test]
+fn labeled_keys_parse() {
+    let c = parse(&with(
+        "[[security.keys]]\nlabel = \"opencode\"\nscope = \"inference\"\nenv = \"K1\"\n\n\
+         [[security.keys]]\nlabel = \"ops\"\nscope = \"admin\"\nfile = \"~/k2\"",
+    ))
+    .unwrap();
+    let k = &c.security.keys;
+    assert_eq!(
+        (k[0].label.as_str(), k[0].scope),
+        ("opencode", KeyScope::Inference)
+    );
+    assert_eq!(k[0].env.as_deref(), Some("K1"));
+    assert_eq!(k[1].scope, KeyScope::Admin);
+    assert_eq!(k[1].file.as_deref(), Some("/h/k2"), "key file paths expand");
+    // a bad scope, a missing source, a duplicate label
+    assert!(
+        parse(&with(
+            "[[security.keys]]\nlabel = \"a\"\nscope = \"root\"\nenv = \"K\""
+        ))
+        .is_err()
+    );
+    assert!(parse(&with("[[security.keys]]\nlabel = \"a\"\nscope = \"admin\"")).is_err());
+    let dup = "[[security.keys]]\nlabel = \"a\"\nscope = \"admin\"\nenv = \"K\"\n";
+    assert!(parse(&with(&format!("{dup}{dup}"))).is_err());
+}
+
+/// Verifies: REQ-CFG-006/AC2, REQ-PROF-010/AC1
+#[test]
+fn missing_binary_or_model_marks_unavailable_not_invalid() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let exe = write(d, "ls", "#!/bin/sh\n");
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let plain = write(d, "plain", "x");
+    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let good = write(d, "good.gguf", "GGUF\x03\0\0\0rest");
+    let bad = write(d, "bad.gguf", "NOPE1234");
+    let short = write(d, "short.gguf", "GG");
+    let q = |p: &Path| format!("\"{}\"", p.display());
+    let text = format!(
+        "schema_version = 2\n[runtimes.ok]\ntype=\"llama.cpp\"\nserver={}\n\
+         [runtimes.noexec]\ntype=\"llama.cpp\"\nserver={}\n\
+         [runtimes.gone]\ntype=\"llama.cpp\"\nserver=\"{}/missing\"\n\
+         [profiles.good]\nruntime=\"ok\"\nmodel={}\n\
+         [profiles.badmagic]\nruntime=\"ok\"\nmodel={}\n\
+         [profiles.short]\nruntime=\"ok\"\nmodel={}\n\
+         [profiles.gone]\nruntime=\"ok\"\nmodel=\"{}/missing.gguf\"\n",
+        q(&exe),
+        q(&plain),
+        d.display(),
+        q(&good),
+        q(&bad),
+        q(&short),
+        d.display()
+    );
+    let c = parse(&text).unwrap(); // not a config error
+    let a = availability(&c);
+    assert!(a.runtimes["ok"].is_ok());
+    for id in ["noexec", "gone"] {
+        assert_eq!(
+            a.runtimes[id].as_ref().unwrap_err().code,
+            "RUNTIME_NOT_FOUND",
+            "{id}"
+        );
+    }
+    assert!(a.profiles["good"].is_ok());
+    for id in ["badmagic", "short", "gone"] {
+        let u = a.profiles[id].as_ref().unwrap_err();
+        assert_eq!(u.code, "MODEL_NOT_FOUND", "{id}");
+        assert!(!u.reason.is_empty());
+    }
+}
+
+/// Verifies: REQ-CFG-014/AC1, REQ-CFG-014/AC2
+#[test]
+fn helper_rules() {
+    let h = |id: &str, role: &str, port: u16| {
+        format!(
+            "[helpers.{id}]\nrole = \"{role}\"\nruntime = \"rt\"\nmodel = \"/m/e.gguf\"\nport = {port}\n"
+        )
+    };
+    let c = parse(&with(&format!(
+        "{}\n{}",
+        h("embed", "embedding", 8091),
+        "[helpers.rr]\nrole = \"rerank\"\nruntime = \"rt\"\nmodel = \"/m/r.gguf\"\nport = 8092\n\
+         threads = 4\nctx_size = 512\nprocess_env = { X = \"1\" }"
+    )))
+    .unwrap();
+    assert_eq!(c.helpers["embed"].role, HelperRole::Embedding);
+    let rr = &c.helpers["rr"];
+    assert_eq!(
+        (rr.role, rr.port, rr.threads, rr.ctx_size),
+        (HelperRole::Rerank, 8092, Some(4), Some(512))
+    );
+    assert_eq!(rr.process_env["X"], "1");
+    let bad = [
+        h("a_std", "embedding", 8091), // equals a profile id, ignoring case
+        format!("{}{}", h("e1", "embedding", 8091), h("E1", "rerank", 8092)), // equal helper ids
+        format!("{}{}", h("e1", "embedding", 8091), h("e2", "rerank", 8091)), // same port
+        h("e1", "embedding", 8080),    // upstream port
+        h("e1", "embedding", 8765),    // control port
+        h("e1", "embedding", 0),
+        h("e1", "chat", 8091), // unknown role
+        h("bad id", "embedding", 8091),
+        h("e1", "embedding", 8091).replace("runtime = \"rt\"", "runtime = \"zz\""),
+    ];
+    for b in bad {
+        assert!(parse(&with(&b)).is_err(), "should be invalid:\n{b}");
+    }
+    // a missing model file is unavailable, not invalid
+    let a = availability(&c);
+    assert_eq!(
+        a.helpers["embed"].as_ref().unwrap_err().code,
+        "MODEL_NOT_FOUND"
+    );
+}
+
+/// Verifies: REQ-PROF-008/AC1
+#[test]
+fn fallback_profile_accepted() {
+    let c = parse(&with("[daemon]\nfallback_profile = \"A_STD\"")).unwrap();
+    assert_eq!(c.daemon.fallback_profile.as_deref(), Some("A_STD"));
+    assert!(parse(&with("[daemon]\nfallback_profile = \"nope\"")).is_err());
+}
+
+/// Verifies: REQ-REM-001/AC1
+#[test]
+fn default_binds() {
+    let c = parse("schema_version = 2\n").unwrap();
+    assert_eq!((c.daemon.port, c.upstream.port), (8765, 8080));
+    assert_eq!(ConfigV2::default().daemon.port, 8765);
+    let c = parse(&with("[daemon]\nport = 9000\n[upstream]\nport = 9001")).unwrap();
+    assert_eq!((c.daemon.port, c.upstream.port), (9000, 9001));
+}
+
+/// Verifies: REQ-PROF-001/AC1, REQ-RT-002/AC1
+#[test]
+fn profile_schema_fields() {
+    let c = parse(&with(
+        "[profiles.Full]\nruntime = \"rt\"\nmodel = \"~/m/full.gguf\"\nctx_size = 4096\nn_cpu_moe = 3\n\
+         flash_attn = true\nextra_args = [\"--x\", \"1\"]\nprocess_env = { A = \"b\" }\n\
+         serve = false\ndescription = \"d\"\ntags = [\"t1\", \"t2\"]\nest_vram_gb = 9.5\nest_ram_gb = 3.0\n\n\
+         [runtimes.full]\ntype = \"llama.cpp\"\nserver = \"/r/ls\"\nbench = \"/r/bench\"\n\
+         moe_trace = \"/r/trace\"\nroot = \"/r\"\nbranch = \"perf\"\nrepository = \"https://x/y\"\n\
+         channel = \"testing\"\nenv = { E = \"1\" }\ncapability_overrides = { moe_trace = true }",
+    ))
+    .unwrap();
+    let p = &c.profiles["Full"];
+    assert_eq!(p.model, PathBuf::from("/h/m/full.gguf"));
+    assert_eq!(p.params["ctx_size"].as_integer(), Some(4096));
+    assert_eq!(p.params["flash_attn"].as_bool(), Some(true));
+    assert_eq!(p.params.len(), 3);
+    assert_eq!(p.extra_args, ["--x", "1"]);
+    assert_eq!(p.process_env["A"], "b");
+    assert!(!p.serve);
+    assert_eq!(p.description.as_deref(), Some("d"));
+    assert_eq!(p.tags, ["t1", "t2"]);
+    assert_eq!((p.est_vram_gb, p.est_ram_gb), (Some(9.5), Some(3.0)));
+    assert!(c.profiles["A_STD"].serve, "serve defaults to true");
+    let r = &c.runtimes["full"];
+    assert_eq!(r.channel, Channel::Testing);
+    assert_eq!(c.runtimes["rt"].channel, Channel::Stable);
+    assert_eq!(r.bench, Some(PathBuf::from("/r/bench")));
+    assert_eq!(r.moe_trace, Some(PathBuf::from("/r/trace")));
+    assert_eq!(r.root, Some(PathBuf::from("/r")));
+    assert_eq!(r.branch.as_deref(), Some("perf"));
+    assert_eq!(r.repository.as_deref(), Some("https://x/y"));
+    assert_eq!(r.env["E"], "1");
+    assert!(r.capability_overrides["moe_trace"]);
+    // a missing required key is invalid
+    assert!(parse(&with("[profiles.Z]\nruntime = \"rt\"")).is_err());
+}
+
+/// Verifies: REQ-CFG-007/AC2
+#[test]
+fn undefined_variable_in_a_v2_path_is_invalid() {
+    let e = parse(&with("[storage]\ndata_dir = \"$NOPE/d\"")).unwrap_err();
+    assert_eq!(e.key, "storage.data_dir");
+    assert_eq!(e.found, "undefined variable NOPE");
+}
+
+/// Verifies: REQ-CFG-013/AC1, REQ-CFG-005/AC3
+#[test]
+fn config_check_accepts_the_v2_example_and_prints_it() {
+    let home = tempfile::tempdir().unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/config/config.toml");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lazyllama"))
+        .args(["config", "check", "--config"])
+        .arg(&path)
+        .env("HOME", home.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("schema_version = 2") && text.contains("[runtimes.main]"),
+        "{text}"
+    );
+}
