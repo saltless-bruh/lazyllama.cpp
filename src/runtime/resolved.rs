@@ -22,6 +22,8 @@ pub enum ResolveError {
         "profile param {param:?} needs the {capability:?} capability to pick its flag; the runtime is not probed yet"
     )]
     UnresolvedVariant { param: String, capability: String },
+    #[error("the resolved snapshot of the profile cannot be serialized: {0}")]
+    Snapshot(#[from] serde_json::Error),
     #[error("profile param {param:?} has a value that cannot be written as an argument: {found}")]
     BadValue { param: String, found: String },
 }
@@ -192,7 +194,7 @@ pub fn resolve_profile(
         model_path: &p.model,
         model_sha256: &model_sha256,
     };
-    let bytes = serde_json::to_vec(&snap).unwrap_or_default();
+    let bytes = serde_json::to_vec(&snap)?;
     let resolved_hash = env::hex(&Sha256::digest(bytes));
     Ok((
         ResolvedProfile {

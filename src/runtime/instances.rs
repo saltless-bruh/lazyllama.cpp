@@ -12,7 +12,7 @@ use crate::daemon::state::{DaemonState, Input};
 use crate::proxy::UpstreamState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::SystemTime;
 use tokio::sync::{Mutex, watch};
@@ -85,8 +85,8 @@ impl Instances {
         daemon_env: Vec<(String, String)>,
         main_cfg: MainCfg,
         shared: Arc<Shared>,
-    ) -> Arc<Instances> {
-        Arc::new(Instances {
+    ) -> Result<Arc<Instances>, reqwest::Error> {
+        Ok(Arc::new(Instances {
             cfg,
             backends,
             daemon_env,
@@ -98,12 +98,8 @@ impl Instances {
             ring: LogRing::with_capacity(LOG_RING_LINES),
             warned: StdMutex::new(BTreeSet::new()),
             last_unit: StdMutex::new(None),
-            // loopback only; a proxy from the environment must not see the requests
-            http: reqwest::Client::builder()
-                .no_proxy()
-                .build()
-                .unwrap_or_default(),
-        })
+            http: super::health::loopback_client()?,
+        }))
     }
 
     /// The proxy waits on this: `Up` while the runtime answers `/health`.
@@ -211,22 +207,19 @@ impl Instances {
         let mut slot = self.main.lock().await;
         if let Some(m) = slot.as_ref()
             && m.running.exited().is_none()
+            && !m.stopping.load(Ordering::SeqCst)
             && m.unit == unit
         {
             return Ok(m.running.pid());
         }
-        self.end_locked(&mut slot)
-            .await
-            .map_err(|e| StartError::Unit(e.to_string()))?;
+        self.end_locked(&mut slot).await?;
         self.spawn_locked(&mut slot, unit).await
     }
 
     /// End the main instance, then start `unit`: a new process even for the same unit.
     pub async fn restart_main(self: &Arc<Self>, unit: ResidentUnit) -> Result<u32, StartError> {
         let mut slot = self.main.lock().await;
-        self.end_locked(&mut slot)
-            .await
-            .map_err(|e| StartError::Unit(e.to_string()))?;
+        self.end_locked(&mut slot).await?;
         self.spawn_locked(&mut slot, unit).await
     }
 
@@ -302,21 +295,33 @@ impl Instances {
         Ok(pid)
     }
 
-    /// Ends the tree in `slot` (if any) through its backend and clears the slot.
+    /// Ends the tree in `slot` (if any) through its backend. The slot is cleared only once the
+    /// tree is confirmed gone: when the stop times out the handle stays, so the daemon keeps
+    /// tracking the exact PID and no second tree can start beside it (REQ-RT-020/AC1, INV-09).
     async fn end_locked(&self, slot: &mut Option<MainInstance>) -> Result<(), StopError> {
-        let Some(m) = slot.take() else {
+        let Some(m) = slot.as_ref() else {
             return Ok(());
         };
-        m.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        m.stopping.store(true, Ordering::SeqCst);
         let result = match self.backends.get(&m.unit.runtime) {
             Some(b) => b.stop(&m.running).await,
             None => Ok(()),
         };
+        let note = match &result {
+            Ok(()) => {
+                *slot = None;
+                "stopped".to_string()
+            }
+            Err(e) => format!("stop failed: {e}"),
+        };
+        if result.is_err() {
+            self.shared.log(format!("runtime: {note}"));
+        }
         *self
             .shared
             .runtime_health
             .write()
-            .unwrap_or_else(|p| p.into_inner()) = Some("stopped".into());
+            .unwrap_or_else(|p| p.into_inner()) = Some(note);
         // A stopped runtime serves nothing: not READY (Appendix E: runtime unhealthy → DEGRADED).
         if self.shared.state() == DaemonState::Ready {
             self.shared.apply(Input::Degrade);

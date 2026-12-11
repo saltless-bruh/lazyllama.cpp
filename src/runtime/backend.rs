@@ -21,6 +21,11 @@ pub enum StartError {
     Spawn(#[from] std::io::Error),
     #[error("RUNTIME_START_FAILED: {0}")]
     Unit(String),
+    /// The previous main tree did not stop, so no second one is started beside it.
+    #[error(
+        "RUNTIME_START_FAILED: the previous runtime did not stop ({0}); not starting a second one"
+    )]
+    PreviousTreeAlive(#[from] StopError),
 }
 
 #[derive(Debug, thiserror::Error)]

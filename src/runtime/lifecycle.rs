@@ -59,14 +59,17 @@ impl Runtime {
         for (id, def) in &cfg.config.runtimes {
             backends.insert(
                 id.clone(),
-                Arc::new(LlamaCpp::new(
-                    id,
-                    def.server.clone(),
-                    // /proc/self/exe still runs this program after `cargo install` replaced the file.
-                    PathBuf::from("/proc/self/exe"),
-                    spawner.clone(),
-                    cfg.term_grace_ms,
-                )),
+                Arc::new(
+                    LlamaCpp::new(
+                        id,
+                        def.server.clone(),
+                        // /proc/self/exe still runs this program after `cargo install` replaced the file.
+                        PathBuf::from("/proc/self/exe"),
+                        spawner.clone(),
+                        cfg.term_grace_ms,
+                    )
+                    .map_err(std::io::Error::other)?,
+                ),
             );
         }
         let instances = Instances::new(
@@ -80,7 +83,8 @@ impl Runtime {
                 api_key: cfg.api_key,
             },
             shared.clone(),
-        );
+        )
+        .map_err(std::io::Error::other)?;
         Ok(Arc::new(Runtime {
             mode: Mode::Managed { binary },
             scope: crate::service::systemd::Scope::User,

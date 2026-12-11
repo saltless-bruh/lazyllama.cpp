@@ -206,7 +206,7 @@ fn make_runtime(
         term_grace_ms: c.daemon.process.term_grace_ms,
     };
     runtime::Runtime::managed(cfg, shared.clone())
-        .map_err(|e| format!("cannot start the runtime-spawner thread: {e}"))
+        .map_err(|e| format!("cannot set up the managed runtime: {e}"))
 }
 
 /// Bind loopback TCP (`/healthz`, `/v1/*`, `/admin/*`) and the admin socket, then serve both.

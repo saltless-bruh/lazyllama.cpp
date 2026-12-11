@@ -3,6 +3,13 @@
 use crate::config::HEALTH_PROBE_MS;
 use std::time::Duration;
 
+/// The client for every request to a runtime. Loopback only: a proxy from the environment
+/// (`HTTP_PROXY`, `ALL_PROXY`) must never see runtime traffic (INV-06). There is no fallback to
+/// a default client, which would honor those variables.
+pub fn loopback_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder().no_proxy().build()
+}
+
 /// One probe of `http://127.0.0.1:<port>/health`.
 pub async fn probe(http: &reqwest::Client, port: u16) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{port}/health");

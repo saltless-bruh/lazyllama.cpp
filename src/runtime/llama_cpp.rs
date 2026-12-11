@@ -28,19 +28,15 @@ impl LlamaCpp {
         guard_exe: PathBuf,
         spawner: Spawner,
         term_grace_ms: u64,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, reqwest::Error> {
+        Ok(Self {
             id: id.to_string(),
             executable,
             guard_exe,
             spawner,
             term_grace_ms,
-            // loopback only; a proxy from the environment must not see the probe
-            http: reqwest::Client::builder()
-                .no_proxy()
-                .build()
-                .unwrap_or_default(),
-        }
+            http: health::loopback_client()?,
+        })
     }
 
     fn guard_command(&self, spec: &LaunchSpec) -> std::process::Command {

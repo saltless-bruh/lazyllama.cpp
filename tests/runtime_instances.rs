@@ -93,6 +93,21 @@ fn parse(text: &str) -> ConfigV2 {
 }
 
 fn rig_with(daemon_env: &[(&str, &str)], runtime_env: &str, scenario: &str, script: bool) -> Rig {
+    rig_full(daemon_env, runtime_env, scenario, script, None)
+}
+
+/// Every backend wraps the real one; `stuck` makes its `stop` time out.
+fn rig_wrapping(stuck: Arc<std::sync::atomic::AtomicBool>) -> Rig {
+    rig_full(&[("PATH", "/usr/bin:/bin")], "", "", false, Some(stuck))
+}
+
+fn rig_full(
+    daemon_env: &[(&str, &str)],
+    runtime_env: &str,
+    scenario: &str,
+    script: bool,
+    stuck: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> Rig {
     let dir = ShortDir::new("ri");
     let server = if script {
         env_recording_server(&dir.0)
@@ -109,16 +124,22 @@ fn rig_with(daemon_env: &[(&str, &str)], runtime_env: &str, scenario: &str, scri
     let spawner = Spawner::start().unwrap();
     let mut backends: BTreeMap<String, Arc<dyn Backend>> = BTreeMap::new();
     for (id, def) in &cfg.runtimes {
-        backends.insert(
-            id.clone(),
-            Arc::new(LlamaCpp::new(
-                id,
-                def.server.clone(),
-                PathBuf::from(env!("CARGO_BIN_EXE_lazyllama")),
-                spawner.clone(),
-                200,
-            )),
-        );
+        let real = LlamaCpp::new(
+            id,
+            def.server.clone(),
+            PathBuf::from(env!("CARGO_BIN_EXE_lazyllama")),
+            spawner.clone(),
+            200,
+        )
+        .unwrap();
+        let backend: Arc<dyn Backend> = match &stuck {
+            Some(flag) => Arc::new(StuckStop {
+                inner: real,
+                stuck: flag.clone(),
+            }),
+            None => Arc::new(real),
+        };
+        backends.insert(id.clone(), backend);
     }
     let inst = Instances::new(
         cfg.clone(),
@@ -134,7 +155,8 @@ fn rig_with(daemon_env: &[(&str, &str)], runtime_env: &str, scenario: &str, scri
             api_key: KEY.into(),
         },
         shared.clone(),
-    );
+    )
+    .unwrap();
     let marker = ini.display().to_string();
     Rig {
         dir,
@@ -267,7 +289,8 @@ async fn an_exited_process_is_unhealthy_even_if_something_answers_health() {
         PathBuf::from(env!("CARGO_BIN_EXE_lazyllama")),
         spawner,
         200,
-    );
+    )
+    .unwrap();
     let port = free_port();
     let scen = dir.0.join("scenario.toml");
     std::fs::write(&scen, "").unwrap();
@@ -364,6 +387,112 @@ async fn unit_identity_change_restarts_with_new_pid() {
     assert_eq!(r.inst.current_unit().await, Some(b));
     r.inst.stop_main().await.unwrap();
     assert_eq!(r.inst.current_unit().await, None);
+}
+
+/// A real `LlamaCpp` whose `stop` can be made to time out without signalling: a guard that
+/// does not exit when asked, which the real guard only does if it is stuck.
+struct StuckStop {
+    inner: LlamaCpp,
+    stuck: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Backend for StuckStop {
+    fn id(&self) -> &str {
+        self.inner.id()
+    }
+    fn executable(&self) -> &Path {
+        self.inner.executable()
+    }
+    fn start<'a>(
+        &'a self,
+        spec: &'a lazyllama::runtime::launch::LaunchSpec,
+    ) -> lazyllama::runtime::backend::BoxFuture<
+        'a,
+        Result<lazyllama::runtime::backend::Running, lazyllama::runtime::backend::StartError>,
+    > {
+        self.inner.start(spec)
+    }
+    fn stop<'a>(
+        &'a self,
+        r: &'a lazyllama::runtime::backend::Running,
+    ) -> lazyllama::runtime::backend::BoxFuture<
+        'a,
+        Result<(), lazyllama::runtime::backend::StopError>,
+    > {
+        if self.stuck.load(std::sync::atomic::Ordering::SeqCst) {
+            let pid = r.pid();
+            return Box::pin(async move {
+                Err(lazyllama::runtime::backend::StopError::Timeout {
+                    pid,
+                    budget: Duration::from_millis(1),
+                })
+            });
+        }
+        self.inner.stop(r)
+    }
+    fn health<'a>(
+        &'a self,
+        r: &'a lazyllama::runtime::backend::Running,
+    ) -> lazyllama::runtime::backend::BoxFuture<'a, Health> {
+        self.inner.health(r)
+    }
+}
+
+fn servers_alive(r: &Rig) -> usize {
+    live_with_marker(&r.marker)
+        .into_iter()
+        .filter(|p| !common::runtime_rig::cmdline(p.pid).contains("runtime-guard"))
+        .count()
+}
+
+/// Verifies: REQ-RT-020/AC1
+#[tokio::test]
+async fn a_stop_that_times_out_keeps_the_old_tree_tracked_and_blocks_a_second_one() {
+    let stuck = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let r = rig_wrapping(stuck.clone());
+    let a = r.inst.unit_for(R1, Some("A")).unwrap();
+    let b = r.inst.unit_for(R2, Some("B")).unwrap();
+    let p1 = r.inst.start_main(a.clone()).await.unwrap();
+    up(&r).await;
+    stuck.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(r.inst.stop_main().await.is_err(), "the stop timed out");
+    // the daemon still tracks the old tree
+    assert_eq!(r.inst.main_pid().await, Some(p1));
+    assert_eq!(r.inst.current_unit().await, Some(a.clone()));
+    // a start of another unit, and of the same unit, must not make a second tree
+    assert!(r.inst.start_main(b.clone()).await.is_err());
+    assert!(r.inst.start_main(a.clone()).await.is_err());
+    assert!(r.inst.restart_main(b.clone()).await.is_err());
+    assert_eq!(servers_alive(&r), 1, "still exactly one tree");
+    assert!(alive(p1));
+    // the old tree can be stopped now: the start goes ahead, with one tree
+    stuck.store(false, std::sync::atomic::Ordering::SeqCst);
+    let p2 = r.inst.start_main(b.clone()).await.unwrap();
+    up(&r).await;
+    assert_ne!(p1, p2);
+    assert!(!alive(p1));
+    assert_eq!(servers_alive(&r), 1);
+    r.inst.stop_main().await.unwrap();
+}
+
+/// Verifies: REQ-PROF-009/AC1
+#[test]
+fn a_snapshot_that_cannot_be_serialized_is_an_error_not_a_constant_hash() {
+    use std::os::unix::ffi::OsStringExt;
+    let mut cfg = parse(&config_text(
+        Path::new("/tmp"),
+        Path::new("/opt/llama-server"),
+        "",
+        "",
+    ));
+    // a model path that is not UTF-8 cannot be written into the snapshot
+    cfg.profiles.get_mut("A").unwrap().model =
+        PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', 0xff, 0xfe]));
+    let daemon: Vec<(String, String)> = vec![("PATH".into(), "/bin".into())];
+    assert!(matches!(
+        resolve_profile(&cfg, &daemon, "A"),
+        Err(lazyllama::runtime::resolved::ResolveError::Snapshot(_))
+    ));
 }
 
 /// Verifies: REQ-RT-020/AC1
