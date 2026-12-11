@@ -42,6 +42,31 @@ pub(crate) fn ini_error(
     }
 }
 
+/// Does a key name carry a credential? Its value, and a line holding it, are never echoed.
+pub(crate) fn secret_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    ["key", "token", "secret", "password", "bearer"]
+        .iter()
+        .any(|w| k.contains(w))
+}
+
+/// A line for a diagnostic: the first word, which names the key, and never the rest when that
+/// word is secret-bearing. A line that names no secret is echoed whole, minus any value that
+/// follows `=` (the key and the line number find it).
+fn describe_line(line: &str) -> String {
+    let first = line
+        .split(|c: char| c.is_whitespace() || c == '=')
+        .next()
+        .unwrap_or_default();
+    if secret_key(first) || secret_key(line) {
+        return format!("{first} <value not shown>");
+    }
+    match line.split_once('=') {
+        Some((k, _)) => format!("{} = <value not shown>", k.trim()),
+        None => format!("{line:?}"),
+    }
+}
+
 /// A value ends at ` ;` or a tab and `;`: the trailing-comment form the operator's file uses.
 fn strip_comment(v: &str) -> &str {
     let cut = [" ;", "\t;"].iter().filter_map(|m| v.find(m)).min();
@@ -65,9 +90,9 @@ fn header(
         return Err(ini_error(
             file,
             line_no,
-            line,
+            &describe_line(line),
             "a section header like [name]",
-            format!("{line:?}"),
+            describe_line(line),
         ));
     };
     if name == "*" {
@@ -126,9 +151,9 @@ pub(crate) fn parse(text: &str, file: &Path) -> Result<Ini, ConfigError> {
             return Err(ini_error(
                 file,
                 line_no,
-                line,
+                &describe_line(line),
                 "`key = value`",
-                format!("{line:?}"),
+                describe_line(line),
             ));
         };
         let key = k.trim();
@@ -136,9 +161,9 @@ pub(crate) fn parse(text: &str, file: &Path) -> Result<Ini, ConfigError> {
             return Err(ini_error(
                 file,
                 line_no,
-                key,
+                &describe_line(key),
                 "a key without spaces and without a leading dash",
-                format!("{key:?}"),
+                describe_line(key),
             ));
         }
         let entry = IniKey {
@@ -153,7 +178,7 @@ pub(crate) fn parse(text: &str, file: &Path) -> Result<Ini, ConfigError> {
                     line_no,
                     key,
                     "a [section] header before the first key",
-                    format!("{line:?}"),
+                    describe_line(line),
                 ));
             }
             Some(None) => &mut ini.globals,

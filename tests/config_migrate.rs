@@ -1091,3 +1091,131 @@ fn in_memory_router_profiles_carry_the_est_values_of_the_v1_entry() {
         "no v1 entry, no invented estimate"
     );
 }
+
+// ------------------------------------------------------------------ review fixes (round 2)
+
+const TOKEN: &str = "sk-SECRET123";
+
+/// INI text whose problems all carry a token in the line or the value.
+fn secret_ini_cases() -> Vec<(&'static str, String)> {
+    vec![
+        // A line with a secret-bearing key and no `=`: the parse error must not echo the value.
+        (
+            "bare line",
+            format!("[A]\nmodel = /m/a.gguf\napi-key {TOKEN}\n"),
+        ),
+        // A header that never closes.
+        (
+            "open header",
+            format!("[api-key {TOKEN}\nmodel = /m/a.gguf\n"),
+        ),
+        // A `no-*` registry negation that cannot be written back: the value is a token.
+        (
+            "no- key",
+            format!("[A]\nmodel = /m/a.gguf\nno-jinja = {TOKEN}\n"),
+        ),
+        // A registry key with a bad value.
+        (
+            "bad value",
+            format!("[A]\nmodel = /m/a.gguf\nctx-size = {TOKEN}\n"),
+        ),
+        // A duplicate of a secret-bearing key.
+        (
+            "duplicate",
+            format!("[A]\nmodel = /m/a.gguf\napi-key = {TOKEN}\napi-key = {TOKEN}\n"),
+        ),
+    ]
+}
+
+/// Verifies: REQ-SEC-003/AC4, REQ-CFG-010/AC1
+#[test]
+fn ini_diagnostics_never_echo_a_value() {
+    for (name, ini) in secret_ini_cases() {
+        // Strict (config migrate): the error names the key or line, not the token.
+        let e = to_v2("control_port = 8765\n", Some(&ini)).unwrap_err();
+        assert!(!format!("{e} {e:?}").contains(TOKEN), "{name}: {e}");
+        // Lenient (load): the warning does not either.
+        let v1c = v1("control_port = 8765\n");
+        let (_, notes) = migrate::to_v2_lenient(
+            &v1c,
+            Path::new("/cfg/config.toml"),
+            Some(RouterIni {
+                text: &ini,
+                path: Path::new("/cfg/router.ini"),
+            }),
+        )
+        .unwrap();
+        assert!(
+            notes.iter().any(|n| n.contains("router.ini")),
+            "{name}: {notes:?}"
+        );
+        assert!(
+            notes.iter().all(|n| !n.contains(TOKEN)),
+            "{name}: {notes:?}"
+        );
+        // config migrate on real files.
+        let site = Site::new(
+            |i| {
+                format!(
+                    "control_port = 8765\nllama_server = \"/x/ls\"\nrouter_ini = \"{}\"\n",
+                    i.display()
+                )
+            },
+            &ini,
+        );
+        let e = site.migrate().unwrap_err();
+        assert!(!format!("{e} {e:?}").contains(TOKEN), "{name}: {e}");
+    }
+    // The key name is still there to find the line.
+    let e = to_v2("control_port = 8765\n", Some(&secret_ini_cases()[0].1)).unwrap_err();
+    assert!(
+        e.to_string().contains("api-key") && e.line == Some(3),
+        "{e}"
+    );
+    let e = to_v2("control_port = 8765\n", Some(&secret_ini_cases()[2].1)).unwrap_err();
+    assert!(e.to_string().contains("no-jinja"), "{e}");
+}
+
+/// Verifies: REQ-SEC-003/AC4
+#[tokio::test]
+async fn the_daemon_log_never_holds_an_ini_value() {
+    let models = tempfile::tempdir().unwrap();
+    let gguf = models.path().join("a.gguf");
+    std::fs::write(&gguf, b"GGUF").unwrap();
+    let ini_dir = tempfile::tempdir().unwrap();
+    let ini = ini_dir.path().join("router.ini");
+    let text = format!(
+        "[S1]\nmodel = /m/a.gguf\nno-jinja = {TOKEN}\n\n[S2]\nmodel = /m/a.gguf\nctx-size = {TOKEN}\n"
+    );
+    std::fs::write(&ini, text).unwrap();
+    let d = common::DaemonProc::start_setsid(&format!(
+        "router_ini = \"{}\"\n\n[profiles.A]\nmodel = \"{}\"\n",
+        ini.display(),
+        gguf.display()
+    ));
+    assert_eq!(
+        d.wait_healthz(std::time::Duration::from_secs(10)).await,
+        200,
+        "{}",
+        d.log()
+    );
+    let log = d.log();
+    assert!(
+        log.contains("[S1]") && log.contains("no-jinja") && log.contains("[S2]"),
+        "{log}"
+    );
+    assert!(!log.contains(TOKEN), "{log}");
+}
+
+/// Verifies: REQ-CFG-009/AC2
+#[test]
+fn case_only_duplicate_sections_fail_the_load_naming_both() {
+    let site = Site::new(
+        |ini| format!("control_port = 8765\nrouter_ini = \"{}\"\n", ini.display()),
+        "[Qwen]\nmodel = /m/a.gguf\n\n[qwen]\nmodel = /m/b.gguf\n",
+    );
+    let e = config::load(Some(&site.config), ENV)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("`Qwen`") && e.contains("`qwen`"), "{e}");
+}

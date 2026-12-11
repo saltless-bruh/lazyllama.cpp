@@ -145,16 +145,16 @@ fn map_key(
         return Err(err(
             "a value the registry param can write back exactly",
             format!(
-                "`{} = {}` maps to the registry param `{param}` (flag {flag}), but a preset \
-                 generated from `{param}` would not read back as this line",
-                k.key, k.value
+                "`{}` maps to the registry param `{param}` (flag {flag}), but a preset \
+                 generated from `{param}` would not read back as this line (value not shown)",
+                k.key
             ),
         ));
     }
     if !reads_back(&trial(BTreeMap::new(), args.clone()), &[(&k.key, &k.value)]) {
         return Err(err(
             "a key and value a router preset line can carry",
-            format!("`{} = {}`", k.key, k.value),
+            format!("`{}` (value not shown)", k.key),
         ));
     }
     Ok(Mapped::Extra(args))

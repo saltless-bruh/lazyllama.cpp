@@ -182,8 +182,7 @@ fn v1_notes(v1: &ConfigV1) -> Vec<String> {
     n
 }
 
-/// A router section becomes the profile of the same name; the ID rule and case-insensitive
-/// uniqueness (CR-14) are checked against the sections and the v1 profiles.
+/// A section name must be usable as a profile ID.
 fn check_section_id(ini_file: &Path, s: &ini::IniSection) -> Result<(), ConfigError> {
     if id_ok(&s.name) {
         return Ok(());
@@ -197,6 +196,8 @@ fn check_section_id(ini_file: &Path, s: &ini::IniSection) -> Result<(), ConfigEr
     ))
 }
 
+/// A router section becomes the profile of the same name; IDs are unique ignoring ASCII case
+/// (CR-14) across the sections and the v1 profiles.
 fn check_section_ids(ini_file: &Path, ini: &ini::Ini, v1: &ConfigV1) -> Result<(), ConfigError> {
     let mut seen: BTreeMap<String, (&str, usize)> = BTreeMap::new();
     for s in &ini.sections {
