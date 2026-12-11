@@ -1,6 +1,6 @@
 # Saltnitor vNext — Requirements Specification
 
-> **Spec:** `saltnitor-vnext` · **File:** `requirements.md` · **Revision:** r2.7 · **Date:** 2026-12-03
+> **Spec:** `saltnitor-vnext` · **File:** `requirements.md` · **Revision:** r2.8 · **Date:** 2026-12-11
 > **Baseline code:** `saltless-bruh/saltnitor` @ `c89f278` (`master`) · **Work branch:** `vnext`
 > **Sources:** **[BP]** `SALTNITOR_VNEXT_BLUEPRINT.md` · **[TP]** *Technical Proposal — Saltnitor Qwen MoE Runtime, Tuning Laboratory, and Remote Agent Server*
 > **Companion:** `tasks.md` — the work queue. This file is the contract every task is checked against.
@@ -100,7 +100,7 @@ IDs are never reused. Retired IDs are listed in Appendix I.
 | NG-08 | Post-processing or repairing model output (text, tool calls, reasoning) | BP §14 |
 | NG-09 | Accessing the laptop's repository or executing agent tools on the server | TP §26–27 |
 | NG-10 | Fetching, pulling, or building runtime source trees from inside Saltnitor (operator scripts only) | BP §9 |
-| NG-11 | `/v1/responses`, `/v1/embeddings`, `/v1/completions` in this spec cycle (see REQ-PRX-020) | BP §14 "Future" |
+| NG-11 | `/v1/responses` and `/v1/completions` in this spec cycle; `/v1/embeddings` only through helper instances (DEC-18, REQ-PRX-021) (see REQ-PRX-020) *(r2.8, CR-13)* | BP §14 "Future" |
 
 ### 2.2 Assumptions
 
@@ -150,7 +150,7 @@ These are BP §30 design rules plus TP principles, restated so they can be check
 |---|---|---|
 | DEC-01 | BP §27 migration order and §34 priority order are authoritative. TP §39 phases map onto them (Appendix G). | BP is the implementation spec; TP starts with runtime work, which BP puts after hardening. |
 | DEC-02 | The residency scheduler (BP §13; roadmap v0.6) is built in **P6, before the benchmark lab**. | Lab runs need exclusive leases; "a swap never terminates an active request" is a correctness property. |
-| DEC-03 | **One active runtime process tree per host.** With `native_router`, Saltnitor runs `llama-server` in router mode (`--models-preset <generated>`, `--models-max 1`, and `--no-models-autoload` when supported). The preset holds every servable profile of that runtime that shares the same effective process env. Without a router, it uses single-model mode (`-m … --alias <profile-id>`). The **resident unit** is (runtime id, effective-env hash, profile id). | Unifies BP §8.1 `start(profile)` with the existing router design (TP §8). Upstream `--models-max` is not race-safe under concurrent requests (llama.cpp #20137), so Saltnitor serializes all loads. |
+| DEC-03 | **One active main runtime process tree per host.** Helper instances (DEC-18) are separate process trees outside the router and outside the resident unit *(r2.8, CR-13)*. With `native_router`, Saltnitor runs `llama-server` in router mode (`--models-preset <generated>`, `--models-max 1`, and `--no-models-autoload` when supported). The preset holds every servable profile of that runtime that shares the same effective process env. Without a router, it uses single-model mode (`-m … --alias <profile-id>`). The **resident unit** is (runtime id, effective-env hash, profile id). | Unifies BP §8.1 `start(profile)` with the existing router design (TP §8). Upstream `--models-max` is not race-safe under concurrent requests (llama.cpp #20137), so Saltnitor serializes all loads. |
 | DEC-04 | **TOML profiles are the single source of truth.** The router preset INI is generated into the state dir. A hand-written `router.ini` is imported once by `config migrate`. | Removes the hardcoded path (BD-06) and dual truth. |
 | DEC-05 | `runtime_process_mode = "managed"` is the default. `"external"` (systemd-managed llama-server) stays supported, and features it cannot offer are reported as unavailable. A v1 config without a runtime executable falls back to `external` (REQ-SVC-001/AC2). | BP §22 |
 | DEC-06 | Config schema v2 follows BP §10 sections. TP §29 `[control] bind = "tailscale"` becomes `[remote] mode = "tailscale"`. The TP §7 layout (`profiles/*.toml`, `workloads/*.json`) is supported. | One schema |
@@ -165,6 +165,7 @@ These are BP §30 design rules plus TP principles, restated so they can be check
 | DEC-15 | One binary, `saltnitor`, with subcommands (`daemon`, `tui`, CLI verbs). A `saltnitord` alias MAY be added. | BP §6.1 |
 | DEC-16 | Phases are numbered P0–P11; P0 equals BP Phase 0. | Alignment |
 | DEC-17 | The MoE cache "capacity" knob is abstract: the runtime exposes it as slots per layer (Codacus `--moe-cache-slots`) or as a size (e.g., upstream RFC `--moe-cache <MiB>`). Tuners search whichever integer the capability record names. | Dialects differ across forks (research, Sep 2026). |
+| DEC-18 | **Helper instances.** Besides the main runtime tree, the daemon runs zero or more helper instances: each its own `llama-server` process tree in single-model mode, CPU only, on loopback, loaded at daemon start and never swapped. Roles: `embedding`, `rerank` *(r2.8, CR-13)*. | Operator request: RAG helpers next to the chat model without VRAM use or eviction; one process per helper follows the upstream guidance for `--embedding`/`--rerank` (CR-13). |
 
 ### 4.2 Open questions
 
@@ -456,6 +457,11 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 > MUST · Verify: T · Phase: P3 · Tasks: T3.1
 - **AC1** WHEN the operator runs `saltnitor config check [--config <path>]`, the CLI SHALL validate without starting services, print the effective config with secrets redacted, and exit 0 (valid) or 2 (invalid). (T)
 
+
+#### REQ-CFG-014 — Helper configuration
+> MUST · Verify: T · Phase: P4 · Tasks: T4.18 · DEC-18 · *(r2.8, CR-13)*
+- **AC1** `[helpers.<id>]` SHALL take `role` (`embedding` | `rerank`), `runtime`, `model` (path), `port`, and optional `threads`, `ctx_size`, and `process_env`. (T)
+- **AC2** Validation SHALL reject a helper ID that equals any profile ID, a port equal to another helper's, the main upstream port, or the control port, an unknown role, and a non-loopback bind; a missing model file SHALL mark the helper unavailable (REQ-CFG-006/AC2), not fail the daemon. (T)
 ### 7.5 Security (SEC)
 
 #### REQ-SEC-001 — Centralized authentication
@@ -656,6 +662,12 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 > MUST · Verify: T · Phase: P1 · Tasks: T1.8 · Src: BP §14 · NG-11
 - **AC1** IF a request targets an unimplemented `/v1/*` path, THEN the daemon SHALL return 404 `ENDPOINT_NOT_SUPPORTED`. (T)
 
+
+#### REQ-PRX-021 — Helper routes
+> MUST · Verify: T · Phase: P4 · Tasks: T4.19 · DEC-18 · *(r2.8, CR-13)*
+- **AC1** The daemon SHALL serve `POST /v1/embeddings` and `POST /v1/rerank` with inference auth, select the helper whose ID equals the body's `model` and whose role matches the route, and forward the request and response byte-exact (INV-01). (T)
+- **AC2** IF `model` names no helper of that route's role, THEN the proxy SHALL return 404 `MODEL_NOT_FOUND`; IF no helper of that role is configured, THEN it SHALL return 404 `ENDPOINT_NOT_SUPPORTED` (REQ-PRX-020). (T)
+- **AC3** A helper request SHALL NOT wait on, take, or block a main-runtime load or swap. (T)
 ### 7.8 Process control (PROC)
 
 #### REQ-PROC-001 — Process model
@@ -977,6 +989,14 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 - **AC2** The runtime manager SHALL parse model status from the fixture-verified router format (e.g., `status.value ∈ {unloaded, loading, loaded, sleeping, downloading, failed}`) and map it to unit states (Appendix E). (T)
 - **AC3** IF the router reports a model loaded that the scheduler did not load, THEN the daemon SHALL log an anomaly, set `DEGRADED`, and reconcile by unloading it. (T)
 
+
+#### REQ-RT-023 — Helper instances
+> MUST · Verify: T · Phase: P4 · Tasks: T4.18 · DEC-18 · *(r2.8, CR-13)*
+- **AC1** WHEN the daemon starts with helpers configured, the runtime manager SHALL start each helper as its own process tree (guard, own process group, hermetic env per REQ-RT-021, `127.0.0.1:<helper port>`), in single-model mode with `--alias <helper-id>` and the role's flag from the runtime's capability set, and SHALL report each in `/v1/status.helpers` with state and health. (T)
+- **AC2** A helper SHALL use no GPU: its argv SHALL offload no layers (`--n-gpu-layers 0`, or the capability set's device-none option) and its env SHALL hide every GPU (`CUDA_VISIBLE_DEVICES=""`), both recorded in its env record. (T)
+- **AC3** IF a helper's role flag is absent from the runtime's capability set, THEN the daemon SHALL NOT spawn that helper, SHALL report `RUNTIME_CAPABILITY_MISSING` for it, and SHALL keep the main runtime running. (T)
+- **AC4** A main-runtime start, stop, switch, crash, or model swap SHALL NOT stop or restart a helper (same PID), and a helper crash SHALL NOT affect the main runtime; a crashed helper SHALL be restarted with back-off and reported (REQ-ERR-004/AC2). (T)
+- **AC5** WHEN the daemon exits, gracefully or by SIGKILL, every helper tree SHALL terminate within 2 s, as REQ-SVC-002/AC1. (T)
 ### 7.14 Profiles (PROF)
 
 #### REQ-PROF-001 — Profile schema
@@ -1139,6 +1159,11 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 > MUST · Verify: T · Phase: P5 · Tasks: T5.9
 - **AC1** IF the prediction tier is `UNKNOWN`, THEN the oracle SHALL reject unless forced. (T)
 
+
+#### REQ-ORC-016 — Helpers in RAM admission
+> MUST · Verify: T · Phase: P5 · Tasks: T5.10 · DEC-18 · *(r2.8, CR-13)*
+- **AC1** The oracle's RAM term SHALL subtract every running helper's measured resident memory (RSS), or its estimate with `confidence = low` when unmeasured (INV-18). (T)
+- **AC2** IF a helper is measured using VRAM, THEN the daemon SHALL log an anomaly and count it in the VRAM term. (T)
 ### 7.17 Residency scheduler (SCH)
 
 #### REQ-SCH-001 — Leases
@@ -1199,6 +1224,11 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 > MUST · Verify: T · Phase: P6 · Tasks: T6.1
 - **AC1** The scheduler's decisions SHALL come from a pure, I/O-free state machine (events in, actions out), exercised by property tests for REQ-SCH-002/AC1 and REQ-SCH-004/AC1, AC4. (T)
 
+
+#### REQ-SCH-013 — Helpers are never evicted
+> MUST · Verify: T · Phase: P6 · Tasks: T6.1 · DEC-18 · *(r2.8, CR-13)*
+- **AC1** The scheduler SHALL NOT unload, restart, or swap a helper to admit a main-runtime load. (T)
+- **AC2** Helper requests SHALL NOT take main-runtime leases or queue behind them. (T)
 ### 7.18 Benchmark lab (BEN)
 
 #### REQ-BEN-001 — Benchmark classes
@@ -1771,3 +1801,4 @@ Server-level flags (`--host`, `--port`, `--api-key`, `--models-max`, `--no-model
 | r2.5 | 2026-10-09 | CR-7: REQ-ARCH-002/AC1 wording; T1.0 Done-when; T1.8 Files; T2.1 Do. CR-8: G1 row 6 pass condition. No IDs added or retired. |
 | r2.6 | 2026-12-03 | CR-11: T2.7 Files — the TUI is split one folder per mode (`src/tui/modes/<mode>/`) with a shared action list and one dispatcher, instead of `screens/` + `widgets/` by layer. REQ-ARCH-003/AC1 already allows the tree to differ. No requirement, AC or ID changed. |
 | r2.7 | 2026-12-03 | CR-12: T2.5 also replaces the preflight `sh -c "command -v …"` (`src/main.rs:104` at `d52ce1c`) with a Rust `PATH` lookup in `src/service/preflight.rs`; T2.5 now cites REQ-ARCH-006/AC2. Found by the T2.0 red run (G2 row 4a). No requirement, AC or ID changed. |
+| r2.8 | 2026-12-11 | CR-13 (operator-approved): helper instances. DEC-03 limits only the main runtime tree; new DEC-18 (CPU-only embedding/rerank helpers, one `llama-server` per helper, never swapped); NG-11 narrowed (`/v1/embeddings` through helpers only). New REQ-RT-023, REQ-CFG-014, REQ-PRX-021 (P4), REQ-ORC-016 (P5), REQ-SCH-013 (P6). `tasks.md`: new T4.18, T4.19; T4.0 helper scenario; T5.10 and T6.1 cite the new requirements; G4 row 2 and claims. No IDs retired or reused. |

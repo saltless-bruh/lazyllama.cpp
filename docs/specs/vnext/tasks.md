@@ -530,7 +530,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 - [ ] **T4.0 — G4 acceptance tests (red)** · *independent author* `[HUMAN]` approval
   - **Reqs:** REQ-TST-012, REQ-TST-014
   - **Files:** `tests/acceptance/g4_*.rs`, `scripts/gate.sh` (G4 rows)
-  - **Do:** black-box with two fake runtimes whose fixtures differ: exact capability sets; an unsupported setting → `RUNTIME_CAPABILITY_MISSING` with **no spawn**; switch runtime A→B→A via CLI with no source change; the runtime SHA shows in `runtime list --json`; promotion refused without a validation record; migration equivalence (REQ-CFG-010/AC2). Compositional: migrate the v1 config → start → stream through runtime A → switch to B → stream again.
+  - **Do:** black-box with two fake runtimes whose fixtures differ: exact capability sets; an unsupported setting → `RUNTIME_CAPABILITY_MISSING` with **no spawn**; switch runtime A→B→A via CLI with no source change; the runtime SHA shows in `runtime list --json`; promotion refused without a validation record; migration equivalence (REQ-CFG-010/AC2). Compositional: migrate the v1 config → start → stream through runtime A → switch to B → stream again. Helper scenario (CR-13): an embedding helper on the fake runtime keeps its PID through a main A→B→A switch, and `/v1/embeddings` is byte-exact.
   - **Done when:** red for the right reasons; operator-approved.
 
 - [ ] **T4.1 — Config schema v2** · *test-first*
@@ -635,12 +635,26 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Files:** `docs/configuration.md`, `docs/runtimes.md`, `docs/upgrade.md`, `examples/profiles/{qwen36-safe,qwen36-agent,qwen36-long}.toml`
   - **Done when:** every v2 key is documented; the examples validate; `git grep -in qwen36 src/` finds nothing.
 
+- [ ] **T4.18 — Helper instances and config** · *test-first* *(r2.8, CR-13)*
+  - **Reqs:** REQ-RT-023, REQ-CFG-014
+  - **Depends:** T4.4, T4.7
+  - **Files:** `src/runtime/helpers.rs`, `src/config/schema_v2.rs`, `tests/runtime_helpers.rs`, `tools/fake-llama-server` (`--embedding`/`--rerank`, `/v1/embeddings`, `/v1/rerank`)
+  - **Do:** each helper is its own guarded process tree in single-model mode, CPU only (no layers offloaded, GPUs hidden in its env), started at daemon start, restarted with back-off on crash, never touched by main-runtime start/stop/switch/swap; `/v1/status.helpers` reports each.
+  - **Not in scope:** RAM admission (T5.10), scheduler rules (T6.1).
+  - **Done when:** fake-runtime tests show each helper's argv and env (no GPU), a missing role flag → `RUNTIME_CAPABILITY_MISSING` with no spawn and main still running, a helper PID unchanged across a main switch and a main crash, a helper crash restarted without touching main, and no helper process 2 s after a daemon SIGKILL; config validation tests cover every REQ-CFG-014/AC2 rule.
+
+- [ ] **T4.19 — Helper routes** *(r2.8, CR-13)*
+  - **Reqs:** REQ-PRX-021
+  - **Depends:** T4.18
+  - **Files:** `src/proxy/helpers.rs`, `tests/proxy_helpers.rs`
+  - **Done when:** `/v1/embeddings` and `/v1/rerank` forward byte-exact to the matching helper with inference auth; a wrong-role or unknown `model` → 404 `MODEL_NOT_FOUND`; no helper of that role → 404 `ENDPOINT_NOT_SUPPORTED`; a helper request completes while a main load is in progress.
+
 ### Gate G4 — Runtime (v0.4) · BP §29 "Runtime gate"; TP §39 Phase 1
 
 | # | Check | Command / procedure | Pass condition | Reqs |
 |---|---|---|---|---|
 | 1 | CI green | CI | pass | REQ-CI-001 |
-| 2 | Acceptance suite | `cargo test --test acceptance g4_` (unmodified) | pass: capabilities detected correctly; unsupported settings rejected before start; runtime SHA visible; switch without source edits (fakes); promotion guarded; migration lossless | REQ-RT-003, REQ-RT-005, REQ-RT-006, REQ-RT-008, REQ-RT-010, REQ-RT-013, REQ-CFG-010 |
+| 2 | Acceptance suite | `cargo test --test acceptance g4_` (unmodified) | pass: capabilities detected correctly; unsupported settings rejected before start; runtime SHA visible; switch without source edits (fakes); promotion guarded; migration lossless; helpers survive a main switch and serve byte-exact | REQ-RT-003, REQ-RT-005, REQ-RT-006, REQ-RT-008, REQ-RT-010, REQ-RT-013, REQ-CFG-010, REQ-RT-023, REQ-PRX-021 |
 | 3 | Hermetic env and router hardening | T4.4/T4.5 tests | pass | REQ-RT-021, REQ-RT-022 |
 | 4 | No coupling | `scripts/check-invariants.sh` | pass | REQ-CI-008 |
 | 5 | Traceability | `spec_lint.py --tests --phase P4` | pass | REQ-TST-016 |
@@ -648,7 +662,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 | D2 | Tuner applies for real `[HW]` | change `ctx_size` in F4 and apply; check `/props` or logs | the value is in effect | REQ-TUI-004 |
 | V | Independent verification and falsification | Standard gate procedure steps 2–3 | verifier ≠ implementer; rubric clean; every listed claim `NOT_FALSIFIED` | REQ-TST-013, REQ-TST-015 |
 
-**Claims to falsify:** "runtimes switch without editing source"; "unsupported settings never reach the runtime"; "the tuner's controls really apply". **Evidence:** `evidence/G4.md`. **Tag:** `v0.4.0`.
+**Claims to falsify:** "runtimes switch without editing source"; "unsupported settings never reach the runtime"; "the tuner's controls really apply"; "a chat model swap never stops a helper". **Evidence:** `evidence/G4.md`. **Tag:** `v0.4.0`.
 <!-- /phase:P4 -->
 
 ---
@@ -718,7 +732,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Done when:** tests cover each tier, the refusal to extrapolate (REQ-ORC-001/AC2), and UNKNOWN → reject.
 
 - [ ] **T5.10 — Admission, risk, details, force** · *test-first*
-  - **Reqs:** REQ-ORC-005, REQ-ORC-006, REQ-ORC-010, REQ-ORC-011, REQ-ORC-012, REQ-TST-001
+  - **Reqs:** REQ-ORC-005, REQ-ORC-006, REQ-ORC-010, REQ-ORC-011, REQ-ORC-012, REQ-ORC-016, REQ-TST-001
   - **Depends:** T5.2, T5.9
   - **Done when:** REQ-ORC-005/AC3–AC5 pass (AC5 as a property); the risk bands are tested; the rejection JSON has every field; force without admin → 403.
 
@@ -769,7 +783,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Done when:** red for the right reasons; operator-approved.
 
 - [ ] **T6.1 — Pure scheduler core** · *test-first*
-  - **Reqs:** REQ-SCH-012, REQ-SCH-001, REQ-SCH-002, REQ-SCH-004, REQ-SCH-005, REQ-TST-008, REQ-TST-001
+  - **Reqs:** REQ-SCH-012, REQ-SCH-001, REQ-SCH-002, REQ-SCH-004, REQ-SCH-005, REQ-SCH-013, REQ-TST-008, REQ-TST-001
   - **Files:** `src/scheduler/{mod,core,lease,queue}.rs`
   - **Done when:** property tests prove REQ-SCH-002/AC1 and REQ-SCH-004/AC1, AC4, plus batching (REQ-SCH-005).
 
@@ -1314,20 +1328,20 @@ The `AGENTS.md` skeleton was retired on 2026-09-28. The root `CLAUDE.md` is the 
 | MIG | 7 (7) | 0 (0) | 0 | 5 |
 | REPO | 6 (6) | 2 (2) | 0 | 3 |
 | CI | 7 (7) | 1 (1) | 0 | 5 |
-| CFG | 12 (12) | 1 (1) | 0 | 2 |
+| CFG | 13 (13) | 1 (1) | 0 | 2 |
 | SEC | 12 (12) | 3 (3) | 0 | 4 |
 | ERR | 5 (5) | 0 (0) | 0 | 0 |
-| PRX | 20 (20) | 0 (0) | 0 | 3 |
+| PRX | 21 (21) | 0 (0) | 0 | 4 |
 | PROC | 8 (8) | 0 (0) | 0 | 1 |
 | ARCH | 7 (7) | 1 (1) | 0 | 4 |
 | DMN | 11 (11) | 1 (1) | 0 | 3 |
 | CLI | 6 (6) | 0 (0) | 0 | 2 |
 | TUI | 13 (13) | 0 (0) | 0 | 1 |
-| RT | 22 (22) | 0 (0) | 0 | 8 |
+| RT | 23 (23) | 0 (0) | 0 | 9 |
 | PROF | 11 (11) | 0 (0) | 0 | 1 |
 | TEL | 7 (7) | 1 (1) | 0 | 0 |
-| ORC | 15 (15) | 0 (0) | 0 | 5 |
-| SCH | 11 (11) | 0 (0) | 1 | 6 |
+| ORC | 16 (16) | 0 (0) | 0 | 5 |
+| SCH | 12 (12) | 0 (0) | 1 | 6 |
 | BEN | 14 (14) | 1 (1) | 0 | 4 |
 | MOE | 11 (11) | 0 (0) | 0 | 6 |
 | REM | 8 (8) | 0 (0) | 0 | 5 |
@@ -1337,6 +1351,6 @@ The `AGENTS.md` skeleton was retired on 2026-09-28. The root `CLAUDE.md` is the 
 | NFR | 2 (2) | 3 (3) | 0 | 2 |
 | VAL | 9 (9) | 0 (0) | 0 | 9 |
 | REL | 6 (6) | 0 (0) | 0 | 6 |
-| **Total** | **258 (258)** | **15 (15)** | **1** | **100** |
+| **Total** | **263 (263)** | **15 (15)** | **1** | **102** |
 
-Tasks: 150 · Gates: 12 · Per-requirement task links (with AC scopes): see the `Tasks:` field of each requirement.
+Tasks: 152 · Gates: 12 · Per-requirement task links (with AC scopes): see the `Tasks:` field of each requirement.
