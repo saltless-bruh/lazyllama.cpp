@@ -48,12 +48,12 @@ async fn main() {
         std::process::exit(record::cli(&args[2..]).await);
     }
     if args.iter().skip(1).any(|a| a == "--help" || a == "-h") {
-        return print_fixture("FAKE_HELP_FIXTURE", DEFAULT_HELP);
+        return print_fixture("FAKE_HELP_FIXTURE", "help.txt", DEFAULT_HELP);
     }
     if args.iter().skip(1).any(|a| a == "--version") {
-        return print_fixture("FAKE_VERSION_FIXTURE", DEFAULT_VERSION);
+        return print_fixture("FAKE_VERSION_FIXTURE", "version.txt", DEFAULT_VERSION);
     }
-    let mut scenario = match std::env::var_os("FAKE_SCENARIO") {
+    let mut scenario = match env_or_sidecar("FAKE_SCENARIO", "scenario.toml") {
         Some(p) => Scenario::from_file(Path::new(&p))
             .unwrap_or_else(|e| fail(2, &format!("bad scenario: {e}"))),
         None => Scenario::default(),
@@ -67,17 +67,17 @@ async fn main() {
             Err(e) => fail(2, &format!("cannot read --api-key-file {file}: {e}")),
         }
     }
-    let recorder = match std::env::var_os("FAKE_RECORD") {
+    let recorder = match env_or_sidecar("FAKE_RECORD", "record.jsonl") {
         Some(p) => Recorder::to_file(Path::new(&p))
             .unwrap_or_else(|e| fail(2, &format!("cannot open record file: {e}"))),
         None => Recorder::default(),
     };
-    recorder.record("argv", json!({ "argv": args }));
+    recorder.record("argv", json!({ "argv": args, "pid": std::process::id() }));
     let env: Map<String, Value> = std::env::vars()
         .filter(|(k, _)| ENV_PREFIXES.iter().any(|p| k.starts_with(p)))
         .map(|(k, v)| (k, json!(v)))
         .collect();
-    recorder.record("env", json!({ "env": env }));
+    recorder.record("env", json!({ "env": env, "pid": std::process::id() }));
 
     if let Some(rule) = &scenario.oom
         && let Some(v) = arg_value(&args, &rule.arg).and_then(|v| v.parse::<u64>().ok())
@@ -142,8 +142,24 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
     })
 }
 
-fn print_fixture(var: &str, default: &str) {
-    match std::env::var_os(var).map(std::fs::read_to_string) {
+/// The value of `var`, or else the sidecar file `<this executable>.<suffix>` when it exists.
+/// A runtime that starts with a hermetic environment (REQ-RT-021) loses `FAKE_*`; a test that
+/// cannot put them in the runtime's `env` table drops the files next to the copied binary.
+/// Without the variable and without the file, nothing changes.
+fn env_or_sidecar(var: &str, suffix: &str) -> Option<std::ffi::OsString> {
+    if let Some(v) = std::env::var_os(var) {
+        return Some(v);
+    }
+    let exe = std::env::current_exe().ok()?;
+    let mut name = exe.file_name()?.to_os_string();
+    name.push(".");
+    name.push(suffix);
+    let side = exe.with_file_name(name);
+    side.exists().then(|| side.into_os_string())
+}
+
+fn print_fixture(var: &str, suffix: &str, default: &str) {
+    match env_or_sidecar(var, suffix).map(std::fs::read_to_string) {
         Some(Ok(text)) => print!("{text}"),
         Some(Err(e)) => fail(2, &format!("{var}: {e}")),
         None => print!("{default}"),

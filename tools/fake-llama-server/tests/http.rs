@@ -447,3 +447,55 @@ async fn raw_chunks_stream_verbatim_with_timestamps_and_track_in_flight() {
         "completed streams leave the counter where it was"
     );
 }
+
+/// Verifies: REQ-TST-011/AC1
+#[tokio::test]
+async fn embeddings_and_rerank_have_default_bodies_and_are_recorded() {
+    let f = spawn(ab()).await;
+    let (code, v) = post(
+        format!("{}/v1/embeddings", f.base_url()),
+        json!({"model": "embed", "input": "hi"}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(v["model"], "embed");
+    assert!(v["data"][0]["embedding"].is_array());
+    let (code, v) = post(
+        format!("{}/v1/rerank", f.base_url()),
+        json!({"model": "rank", "query": "q", "documents": ["d"]}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(v["model"], "rank");
+    assert!(v["results"][0]["relevance_score"].is_number());
+    let paths: Vec<String> = f
+        .recorder
+        .of_kind("request")
+        .iter()
+        .map(|e| e["path"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(paths, ["/v1/embeddings", "/v1/rerank"]);
+    let first = &f.recorder.of_kind("request")[0];
+    assert!(first["body"].as_str().unwrap().contains("\"input\""));
+}
+
+/// Verifies: REQ-TST-011/AC1
+#[tokio::test]
+async fn a_scenario_route_replaces_the_default_embeddings_body_byte_for_byte() {
+    let body = "{\"object\":\"list\",  \"data\":[ ],\"marker\":\"exact\"}";
+    let f = spawn(ab().with_fault(
+        "POST /v1/embeddings",
+        fake_llama_server::Fault::Status {
+            code: 200,
+            body: body.into(),
+        },
+    ))
+    .await;
+    let resp = reqwest::Client::new()
+        .post(format!("{}/v1/embeddings", f.base_url()))
+        .json(&json!({"model": "embed", "input": "x"}))
+        .send()
+        .await
+        .expect("request");
+    assert_eq!(resp.bytes().await.expect("body"), body.as_bytes());
+}

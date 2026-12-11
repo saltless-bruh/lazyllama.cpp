@@ -116,6 +116,8 @@ async fn handle(State(st): State<Arc<Shared>>, req: Request) -> Response {
         ("GET", "/metrics") => text_resp(200, "text/plain; version=0.0.4", metrics_body(&st)),
         ("GET", "/slots") => json_resp(200, json!([{"id": 0, "is_processing": false}])),
         ("POST", "/v1/chat/completions") => chat(&st, &json),
+        ("POST", "/v1/embeddings") => json_resp(200, embeddings_body(&json)),
+        ("POST", "/v1/rerank") => json_resp(200, rerank_body(&json)),
         _ => not_found(),
     }
 }
@@ -232,6 +234,27 @@ fn chat(st: &Arc<Shared>, body: &Value) -> Response {
     } else {
         json_resp(200, completion(model, &items.concat()))
     }
+}
+
+/// Default `POST /v1/embeddings` reply (a scenario route replaces it). The request is already
+/// recorded by `handle`.
+fn embeddings_body(req: &Value) -> Value {
+    let model = req["model"].as_str().unwrap_or("fake");
+    json!({
+        "object": "list", "model": model,
+        "data": [{"object": "embedding", "index": 0, "embedding": [0.25, -0.5, 0.125, 0.0]}],
+        "usage": {"prompt_tokens": 1, "total_tokens": 1}
+    })
+}
+
+/// Default `POST /v1/rerank` reply (a scenario route replaces it).
+fn rerank_body(req: &Value) -> Value {
+    let model = req["model"].as_str().unwrap_or("fake");
+    json!({
+        "object": "list", "model": model,
+        "results": [{"index": 0, "relevance_score": 0.5}],
+        "usage": {"prompt_tokens": 1, "total_tokens": 1}
+    })
 }
 
 fn chat_items(st: &Shared) -> Vec<String> {

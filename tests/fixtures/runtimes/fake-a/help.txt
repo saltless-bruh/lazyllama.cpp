@@ -1,0 +1,27 @@
+usage: llama-server [options]
+
+----- common params -----
+
+-h,    --help, --usage                  print usage and exit
+       --version                        show version and build info
+-t,    --threads N                      number of CPU threads to use during generation (default: -1)
+-c,    --ctx-size N                     size of the prompt context (default: 0, 0 = loaded from model)
+-b,    --batch-size N                   logical maximum batch size (default: 2048)
+-ngl,  --n-gpu-layers N                 max. number of layers to store in VRAM (default: -1)
+-ot,   --override-tensor <tensor name pattern>=<buffer type>,...
+                                        override tensor buffer type
+       --n-cpu-moe N                    keep the Mixture of Experts (MoE) weights of the first N layers in the CPU
+       --jinja                          use jinja template for chat (default: disabled)
+       --alias STRING                   set alias for model name (to be used by REST API)
+       --embedding                      restrict to only support embedding use case
+       --pooling {none,mean,cls,last,rank}
+                                        pooling type for embeddings
+       --rerank                         enable reranking endpoint on server (default: disabled)
+       --host HOST                      ip address to listen on (default: 127.0.0.1)
+       --port PORT                      port to listen on (default: 8080)
+
+----- example-specific params -----
+
+       --models-preset PATH             path to INI file containing model presets for the router server
+       --models-max N                   for router server, maximum number of models to load simultaneously
+       --no-models-autoload             disables automatic loading of models

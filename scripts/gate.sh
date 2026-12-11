@@ -257,13 +257,26 @@ gate_g3() {
   PROTECTED_SINCE=v0.2.0
 }
 
+gate_g4() {
+  add_row 1 "CI green" MANUAL "CI run on vnext HEAD: all jobs pass"
+  run_row 2 "Acceptance suite (G4 tests from T4.0, unmodified)" cargo test --test acceptance --locked g4_
+  add_row 3 "Hermetic env and router hardening" MANUAL "T4.4 and T4.5 tests pass (REQ-RT-021, REQ-RT-022): cargo test --locked runtime::"
+  run_row 4 "No coupling" scripts/check-invariants.sh
+  run_row 5 "Traceability" python3 "$TOOLS/spec_lint.py" --tests --phase P4
+  add_row D1 "Upstream <-> Codacus without source changes [HW]" MANUAL "reference host: lazyllama runtime use upstream -> request -> lazyllama runtime use codacus-stable -> request; both serve; status shows the right SHA"
+  add_row D2 "Tuner applies for real [HW]" MANUAL "change ctx_size in F4 and apply; check /props or logs: the value is in effect"
+  add_row V "Independent verification and falsification" MANUAL "verifier != implementer; rubric clean; claims NOT_FALSIFIED: runtimes switch without editing source; unsupported settings never reach the runtime; the tuner's controls really apply; a chat model swap never stops a helper"
+  PROTECTED_SINCE=v0.3.0
+}
+
 case "${1:-}" in
   counts) suite_counts; exit $? ;;
   G0) gate_g0 ;;
   G1) gate_g1 ;;
   G2) gate_g2 ;;
   G3) gate_g3 ;;
-  *) echo "usage: scripts/gate.sh G0 | G1 | G2 | G3 | counts   (no rows defined for '${1:-}')" >&2; exit 2 ;;
+  G4) gate_g4 ;;
+  *) echo "usage: scripts/gate.sh G0 | G1 | G2 | G3 | G4 | counts   (no rows defined for '${1:-}')" >&2; exit 2 ;;
 esac
 
 echo "## Gate $1 — automated rows at $(git rev-parse --short HEAD)"
