@@ -17,7 +17,7 @@ The daemon must run before the TUI or the CLI can do anything. A TUI without a d
 
 | `config.toml` | Mode | Who starts `llama-server` |
 |---|---|---|
-| `llama_server = "/path/to/llama-server"` | managed | the daemon, with `--models-preset <router_ini> --models-max 1 --host 127.0.0.1 --port <port> --api-key-file <0600 file with a random per-start key>` |
+| `llama_server = "/path/to/llama-server"` | managed | the daemon, with `--models-preset <preset> --models-max 1 [--no-models-autoload] --host 127.0.0.1 --port <port> --api-key-file <0600 file with a random per-start key>` |
 | no `llama_server` (v0.2 configs) | external | your systemd unit (for example `llama-router.service`); the daemon uses `systemctl` and follows its journal |
 | `runtime_process_mode = "external"` | external | as above, even when `llama_server` is set |
 
@@ -25,6 +25,15 @@ In managed mode the runtime lives under `lazyllama runtime-guard`. If the daemon
 reason (including `kill -9`), the guard kills the router **and its per-model workers** within
 2 s, so no process keeps holding VRAM. `lazyllama service stop --yes` and Ctrl+K stop it on
 purpose; the emergency stop reports VRAM before and after.
+
+`<preset>` is your `router_ini` when the config sets one (read only: the daemon never writes it).
+Otherwise the daemon generates it from the profiles into
+`$XDG_STATE_HOME/lazyllama/presets/<runtime>-<env hash>.ini` (sorted keys, atomic write, one `.bak`).
+Before each start the daemon reads the runtime's `--help`. `--no-models-autoload` is passed only when
+the help lists it, so a request never loads a model; the ensure path loads through `POST /models/load`.
+A runtime whose help lists no `--models-preset` runs one model with `--alias <profile id>` instead.
+A model that the router holds but the daemon did not load is logged as an anomaly, sets `DEGRADED`
+and is unloaded with `POST /models/unload` for that model id.
 
 The runtime starts with a hermetic environment (REQ-RT-021): only `PATH`, `HOME`, `LANG`, `LC_*` and
 `TZ` from the daemon, then the runtime's `env` table, then the profile's `process_env` (later wins).

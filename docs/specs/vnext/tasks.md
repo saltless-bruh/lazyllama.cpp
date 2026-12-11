@@ -561,7 +561,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Files:** `src/runtime/{mod,backend,manager,llama_cpp,env}.rs`
   - **Done when:** fake-runtime tests cover start → health → load → unload → stop; a unit-identity change restarts (new PID); the recorded env equals the allowlist + runtime env + `process_env`, and an ambient `LLAMA_ARG_CTX_SIZE` does **not** reach the runtime.
 
-- [ ] **T4.5 — Preset generation, router hardening, single-model mode** · *test-first*
+- [x] **T4.5 — Preset generation, router hardening, single-model mode** · *test-first*
   - **Reqs:** REQ-RT-018, REQ-RT-022, REQ-RT-009
   - **Depends:** T4.4
   - **Files:** `src/runtime/preset.rs`, `tests/golden/presets/*.ini`

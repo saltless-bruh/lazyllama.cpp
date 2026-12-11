@@ -8,13 +8,17 @@ use tokio::sync::mpsc;
 use super::ControlApi;
 use crate::events::{Event, LoadOutcome};
 use crate::model::oracle::{OomInfo, basename, round1};
+use crate::runtime::router::UnitState;
 use crate::telemetry::nvidia_smi::{vram_total_gb, vram_used_gb};
 use crate::telemetry::system::free_ram_gb;
 
+/// How often the router is asked whether a model it was told to load is READY.
+const LOAD_POLL_MS: u64 = 250;
+
 impl ControlApi {
-    /// Which preset names the router currently reports as LOADED.
-    /// Tolerant parse: looks for a truthy loaded/state/status per entry.
-    /// (Verify the exact field name against your llama.cpp /v1/models output.)
+    /// Which preset names the router currently reports as loaded: `status.value == "loaded"`
+    /// in every entry (the captured router format; the legacy `"status": "loaded"` string is
+    /// read too). Appendix E maps the other values in `runtime::router` (BD-32).
     async fn router_loaded(&self) -> Vec<String> {
         let url = format!("{}/v1/models", self.router_base);
         let mut req = self.http.get(&url).timeout(Duration::from_millis(1500));
@@ -27,19 +31,7 @@ impl ControlApi {
         let Ok(v) = r.json::<serde_json::Value>().await else {
             return vec![];
         };
-        let mut out = vec![];
-        if let Some(arr) = v["data"].as_array() {
-            for m in arr {
-                let id = m["id"].as_str().unwrap_or("").to_string();
-                let loaded = m["loaded"].as_bool().unwrap_or(false)
-                    || m["state"].as_str() == Some("loaded")
-                    || m["status"].as_str() == Some("loaded");
-                if loaded && !id.is_empty() {
-                    out.push(id);
-                }
-            }
-        }
-        out
+        crate::runtime::router::ready_ids(&v)
     }
 
     /// Trigger the router to autoload+warm a preset by issuing a 1-token request.
@@ -62,8 +54,60 @@ impl ControlApi {
         }
         match req.body(body).send().await {
             Ok(r) if r.status().is_success() => Ok(()),
+            // A router started with `--no-models-autoload` refuses a request for a model that
+            // is not loaded (REQ-RT-022/AC1): load it through the router's load endpoint.
+            Ok(r) if r.status().is_client_error() => self
+                .native_load(preset)
+                .await
+                .map_err(|e| format!("router returned {} and {e}", r.status())),
             Ok(r) => Err(format!("router returned {}", r.status())),
             Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// `POST /models/load {"model": id}`, then wait until the router lists the model as READY.
+    async fn native_load(&self, preset: &str) -> Result<(), String> {
+        let auth = |r: reqwest::RequestBuilder| match &self.infer_bearer {
+            Some(tok) => r.bearer_auth(tok),
+            None => r,
+        };
+        let r = auth(self.http.post(format!("{}/models/load", self.router_base)))
+            .json(&serde_json::json!({ "model": preset }))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| format!("POST /models/load failed: {e}"))?;
+        if !r.status().is_success() {
+            return Err(format!("POST /models/load returned {}", r.status()));
+        }
+        let deadline = Instant::now() + Duration::from_millis(crate::config::MODEL_LOAD_MS);
+        loop {
+            let body = auth(self.http.get(format!("{}/models", self.router_base)))
+                .timeout(Duration::from_millis(1500))
+                .send()
+                .await
+                .ok();
+            let body = match body {
+                Some(b) => b.json::<serde_json::Value>().await.ok(),
+                None => None,
+            };
+            if let Some(m) = body
+                .as_ref()
+                .map(crate::runtime::router::parse_models)
+                .and_then(|ms| ms.into_iter().find(|m| m.id == preset))
+            {
+                match m.state {
+                    Ok(UnitState::Ready) => return Ok(()),
+                    Ok(UnitState::Failed) => {
+                        return Err("the router reports the load failed".into());
+                    }
+                    Ok(_) | Err(_) => {}
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("{preset} was not loaded in time"));
+            }
+            tokio::time::sleep(Duration::from_millis(LOAD_POLL_MS)).await;
         }
     }
 

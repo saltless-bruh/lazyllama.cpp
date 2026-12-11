@@ -3,7 +3,7 @@
 //! start with another unit ends the old tree first. The main instance keeps feeding the
 //! proxy's `UpstreamState`, the `Shared` daemon state and the log ring, as P3's `Managed` did.
 use super::backend::{Backend, Health, Running, StartError, StopError};
-use super::launch::{LaunchSpec, router_args};
+use super::launch::LaunchSpec;
 use super::logs::{LOG_RING_LINES, LogRing};
 use super::resolved::effective_env;
 use crate::config::ConfigV2;
@@ -29,7 +29,11 @@ pub struct ResidentUnit {
 /// Where the main instance listens and how it is guarded.
 pub struct MainCfg {
     pub port: u16,
+    /// The operator's own preset file (legacy config); passed on, never written. `None`: the
+    /// preset is generated from the profiles into `state_dir` (DEC-04).
     pub router_ini: Option<String>,
+    /// `$XDG_STATE_HOME/lazyllama`: where generated presets go (REQ-RT-018/AC2).
+    pub state_dir: PathBuf,
     /// 0600 file holding `api_key`, passed to the runtime.
     pub key_file: PathBuf,
     pub api_key: String,
@@ -67,7 +71,7 @@ pub(super) struct MainInstance {
 pub struct Instances {
     pub(super) cfg: ConfigV2,
     pub(super) backends: BTreeMap<String, Arc<dyn Backend>>,
-    daemon_env: Vec<(String, String)>,
+    pub(super) daemon_env: Vec<(String, String)>,
     pub(super) main_cfg: MainCfg,
     pub(super) shared: Arc<Shared>,
     pub(super) main: Mutex<Option<MainInstance>>,
@@ -75,6 +79,8 @@ pub struct Instances {
     pub(super) ring: LogRing,
     warned: StdMutex<BTreeSet<String>>,
     last_unit: StdMutex<Option<ResidentUnit>>,
+    /// The models the daemon itself loaded (REQ-RT-022/AC3); any other loaded model is foreign.
+    pub(super) loaded_by_us: StdMutex<BTreeSet<String>>,
     pub(super) http: reqwest::Client,
 }
 
@@ -98,6 +104,7 @@ impl Instances {
             ring: LogRing::with_capacity(LOG_RING_LINES),
             warned: StdMutex::new(BTreeSet::new()),
             last_unit: StdMutex::new(None),
+            loaded_by_us: StdMutex::new(BTreeSet::new()),
             http: super::health::loopback_client()?,
         }))
     }
@@ -258,14 +265,13 @@ impl Instances {
             return Err(err);
         }
         let spec = LaunchSpec {
-            argv: router_args(
-                self.main_cfg.router_ini.as_deref(),
-                port,
-                &self.main_cfg.key_file.to_string_lossy(),
-            )
-            .into_iter()
-            .map(Into::into)
-            .collect(),
+            argv: match self.plan_argv(&unit, &env).await {
+                Ok(a) => a,
+                Err(e) => {
+                    self.start_failed(&e.to_string());
+                    return Err(e);
+                }
+            },
             env,
             port,
             log_tag: "runtime".into(),
@@ -303,6 +309,10 @@ impl Instances {
             return Ok(());
         };
         m.stopping.store(true, Ordering::SeqCst);
+        self.loaded_by_us
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         let result = match self.backends.get(&m.unit.runtime) {
             Some(b) => b.stop(&m.running).await,
             None => Ok(()),

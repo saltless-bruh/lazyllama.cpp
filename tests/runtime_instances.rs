@@ -151,6 +151,7 @@ fn rig_full(
         MainCfg {
             port,
             router_ini: Some(ini.display().to_string()),
+            state_dir: dir.0.join("state"),
             key_file,
             api_key: KEY.into(),
         },

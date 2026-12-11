@@ -6,7 +6,7 @@ impl Instances {
     /// `NativeApi`: `POST /models/load {"model": id}`. `WarmRequest`: a 1-token chat request,
     /// which makes the runtime load the model.
     pub async fn load_model(&self, id: &str, via: LoadPath) -> Result<(), LoadError> {
-        match via {
+        let result = match via {
             LoadPath::NativeApi => {
                 self.post("/models/load", serde_json::json!({ "model": id }))
                     .await
@@ -20,7 +20,14 @@ impl Instances {
                 });
                 self.post("/v1/chat/completions", body).await
             }
+        };
+        if result.is_ok() {
+            // The router runs with `--models-max 1`: this model replaced any other.
+            let mut ours = self.loaded_by_us.lock().unwrap_or_else(|p| p.into_inner());
+            ours.clear();
+            ours.insert(id.to_string());
         }
+        result
     }
 
     /// `NativeApi`: `POST /models/unload {"model": id}`. `WarmRequest` has no unload call: the
@@ -29,7 +36,12 @@ impl Instances {
         match via {
             LoadPath::NativeApi => {
                 self.post("/models/unload", serde_json::json!({ "model": id }))
-                    .await
+                    .await?;
+                self.loaded_by_us
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(id);
+                Ok(())
             }
             LoadPath::WarmRequest => {
                 let current = self.current_unit().await.ok_or(LoadError::NotRunning)?;
@@ -40,7 +52,7 @@ impl Instances {
         }
     }
 
-    async fn post(&self, path: &str, body: serde_json::Value) -> Result<(), LoadError> {
+    pub(super) async fn post(&self, path: &str, body: serde_json::Value) -> Result<(), LoadError> {
         let port = self
             .main_pid()
             .await

@@ -100,6 +100,28 @@ async fn handle(State(st): State<Arc<Shared>>, req: Request) -> Response {
     st.recorder.request(&method, &path, &query, &headers, &body);
     let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
 
+    if st.scenario.no_autoload
+        && method == "POST"
+        && path == "/v1/chat/completions"
+        && let Some(model) = json["model"].as_str()
+        && !st
+            .loaded
+            .lock()
+            .expect("loaded lock")
+            .iter()
+            .any(|m| m == model)
+    {
+        st.recorder
+            .record("autoload_refused", json!({ "model": model }));
+        return json_resp(
+            400,
+            error_body(
+                400,
+                &format!("model '{model}' is not loaded and autoload is disabled"),
+                "invalid_request_error",
+            ),
+        );
+    }
     if let Some(fault) = st.scenario.routes.get(&format!("{method} {path}")).cloned() {
         return apply_fault(&st, fault, &method, &path, &json).await;
     }

@@ -23,6 +23,10 @@ unset, the binary uses `<its own path>.<suffix>` if that file exists: `.scenario
 `FAKE_START_DELAY_MS`). If the file beside the binary is missing, the same name without the binary's prefix
 (`scenario.toml`, `help.txt`, ...) in the working directory is used: the daemon's runtime inherits its
 directory. A variable always wins.
+`--no-models-autoload` on the command line (or `no_autoload = true` in the scenario) makes a chat request for a
+model that is not loaded fail with 400 and record `autoload_refused {model}`; `/models/load` still loads. The
+default `--help` lists `--models-preset` and `--models-max` (a router), not `--no-models-autoload`: the help
+fixtures under `tests/fixtures/runtimes/` list all three.
 `argv` and `env` records carry the fake's `pid`, so a record file shared by several processes can be
 told apart. `POST /v1/embeddings` and `POST /v1/rerank` answer a small fixed JSON body by default, or the
 body of a `status` route in the scenario; every request is recorded.

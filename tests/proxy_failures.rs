@@ -91,7 +91,8 @@ async fn chat_against_bare_runtime(chat_reply: Option<&'static [u8]>) -> reqwest
                 let mut buf = vec![0u8; 8192];
                 let n = sock.read(&mut buf).await.unwrap_or(0);
                 if buf[..n].starts_with(b"GET /v1/models") {
-                    let body = r#"{"object":"list","data":[{"id":"A","loaded":true}]}"#;
+                    let body =
+                        r#"{"object":"list","data":[{"id":"A","status":{"value":"loaded"}}]}"#;
                     let head = format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                         body.len()

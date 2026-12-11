@@ -11,6 +11,15 @@ All notable changes to this project are documented here. The format follows
   and `/v1/models` `owned_by` use the new name. See `docs/upgrade.md`.
 
 ### Added
+- Preset generation and router hardening (T4.5, REQ-RT-018, -022, -009; fixes BD-32). With no
+  `router_ini` in the config the daemon writes the router preset from the TOML profiles to
+  `$XDG_STATE_HOME/lazyllama/presets/<runtime>-<env hash>.ini` (sorted, atomic, one `.bak`); a
+  `router_ini` you set is passed on as before and never written. The router starts with
+  `--models-max 1` and, when the runtime's `--help` lists it, `--no-models-autoload`, so a request
+  never loads a model (the ensure path then loads through `POST /models/load`). A runtime with no
+  router runs one model with `--alias <profile id>`. A model the daemon did not load is logged
+  as an anomaly, sets DEGRADED and is unloaded through the router. The resident check now reads
+  `status.value` (BD-32).
 - Runtime backend and main instance (T4.4, REQ-RT-001, -020, -021): the runtime is driven through a
   `Backend` trait; the main instance is a resident unit (runtime, env hash, profile) and a start
   with another unit replaces the tree. The runtime now starts with a hermetic environment: only

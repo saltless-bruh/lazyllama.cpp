@@ -18,6 +18,8 @@ pub struct ManagedCfg {
     /// The runtime the daemon starts: `daemon.default_runtime`, else the only one.
     pub runtime_id: String,
     pub router_ini: Option<String>,
+    /// Where generated presets go.
+    pub state_dir: PathBuf,
     pub port: u16,
     pub api_key: String,
     /// 0600 file holding `api_key`, passed to the runtime.
@@ -79,6 +81,7 @@ impl Runtime {
             MainCfg {
                 port: cfg.port,
                 router_ini: cfg.router_ini,
+                state_dir: cfg.state_dir,
                 key_file: cfg.key_file,
                 api_key: cfg.api_key,
             },

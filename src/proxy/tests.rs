@@ -602,10 +602,12 @@ async fn first_byte_arrives_before_completion_bd02_fixed() {
     );
 }
 
-/// BD-32 evidence probe — shows what status reports for the current upstream shape.
+/// BD-32: a router that reports `"status": {"value": "loaded"}` (the captured format) has its
+/// resident model recognized, so the already-resident fast path can fire.
+///
+/// Verifies: REQ-RT-022/AC2
 #[tokio::test]
-#[ignore = "BD-32 evidence probe: cargo test bd32_status_object_not_recognised -- --ignored --nocapture"]
-async fn bd32_status_object_not_recognised() {
+async fn status_object_router_reports_resident_models() {
     let sc = Scenario::default().with_model("A", true); // default = status objects
     let r = rig(sc, &[("A", fits())], None).await;
     let v: Value = r
@@ -617,10 +619,29 @@ async fn bd32_status_object_not_recognised() {
         .json()
         .await
         .unwrap();
-    println!(
-        "BD-32: fake reports A loaded (status object); lazyllama resident_models = {}",
-        v["resident_models"]
-    );
+    assert_eq!(v["resident_models"], json!(["A"]));
+    // and the fast path: ensuring the resident model loads nothing
+    let (s, v) = r.post_json("/v1/ensure", json!({"profile": "A"})).await;
+    assert_eq!(s, 200);
+    assert_eq!(v["status"], "already_resident");
+    assert!(r.upstream_chats().is_empty(), "no warm request was sent");
+}
+
+/// A router started with `--no-models-autoload` refuses the warm request for a model that is
+/// not loaded; ensure then loads it through `POST /models/load` and waits until it is READY.
+///
+/// Verifies: REQ-RT-022/AC1
+#[tokio::test]
+async fn ensure_loads_through_the_router_when_autoload_is_off() {
+    let mut sc = Scenario::default()
+        .with_model("A", true)
+        .with_model("B", false);
+    sc.no_autoload = true;
+    let r = rig(sc, &[("A", fits()), ("B", fits())], None).await;
+    let (s, v) = r.post_json("/v1/ensure", json!({"profile": "B"})).await;
+    assert_eq!((s, v["status"].as_str()), (200, Some("loaded")), "{v}");
+    assert!(r.fake.loaded().contains(&"B".to_string()));
+    assert_eq!(r.fake.recorder.of_kind("autoload_refused").len(), 1);
 }
 
 /// Verifies: REQ-ERR-001/AC1, REQ-MIG-002/AC1, REQ-TST-002/AC1

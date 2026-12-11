@@ -13,8 +13,12 @@ pub mod llama_cpp;
 mod load;
 pub mod logs;
 mod monitor;
+mod plan;
+pub mod preset;
 pub mod process;
+mod reconcile;
 pub mod resolved;
+pub mod router;
 
 pub use launch::router_args;
 pub use lifecycle::{ManagedCfg, Runtime};

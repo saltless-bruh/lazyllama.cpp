@@ -33,6 +33,11 @@ pub struct Scenario {
     /// sets it from its argv; scenario files may set it too.
     #[serde(default)]
     pub api_key: Option<String>,
+    /// Like llama-server `--no-models-autoload`: a chat request for a model that is not loaded
+    /// is refused (and recorded as `autoload_refused`) instead of loading it. The binary sets
+    /// it from its argv; scenario files may set it too.
+    #[serde(default)]
+    pub no_autoload: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

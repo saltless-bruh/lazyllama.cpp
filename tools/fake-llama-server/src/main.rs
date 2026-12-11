@@ -58,6 +58,9 @@ async fn main() {
             .unwrap_or_else(|e| fail(2, &format!("bad scenario: {e}"))),
         None => Scenario::default(),
     };
+    if args.iter().skip(1).any(|a| a == "--no-models-autoload") {
+        scenario.no_autoload = true;
+    }
     if let Some(key) = arg_value(&args, "--api-key") {
         scenario.api_key = Some(key);
     }

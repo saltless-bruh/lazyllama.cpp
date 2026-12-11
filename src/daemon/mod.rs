@@ -200,6 +200,7 @@ fn make_runtime(
         config: c.clone(),
         runtime_id,
         router_ini: c.legacy.router_ini.clone(),
+        state_dir: crate::storage::presets::state_dir(&|k| std::env::var(k).ok()),
         port: settings.port,
         api_key,
         key_file,

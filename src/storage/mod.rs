@@ -2,4 +2,5 @@
 //! crash-dump files. HTTP, process, and TUI modules call in here instead of touching the disk.
 pub mod crash_dump;
 pub mod history;
+pub mod presets;
 pub mod router_ini;

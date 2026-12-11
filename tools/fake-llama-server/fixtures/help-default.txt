@@ -9,5 +9,7 @@ A scenario-driven stand-in for llama-server (tests only).
   --embedding          serve embeddings only (single-model mode)
   --pooling TYPE       pooling type for embeddings: none, mean, cls, last, rank
   --rerank             serve the rerank endpoint (single-model mode)
+  --models-preset PATH router mode: INI file of model presets
+  --models-max N       router mode: most models loaded at once
 
 Environment: FAKE_SCENARIO, FAKE_RECORD, FAKE_HELP_FIXTURE, FAKE_VERSION_FIXTURE
