@@ -269,6 +269,17 @@ The operator's two `[HW]` captures (T4.7 upstream fixtures, T4.13 Codacus build 
 1. **Profile-ID case: option c** (operator, 2026-12-11; CR-14). IDs keep their case and must be unique ignoring case; pattern `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. The earlier "lowercase" answer was withdrawn because it conflicts with REQ-MIG-007/AC1, REQ-CFG-010/AC2 and T4.12.
 2. **Tuner read-only on v1 configs (§11): yes** (operator, 2026-12-11).
 
-## 15. Left to the builder
+## 15. Interface fixed for the G4 tests (T4.0 brief)
+
+The T4.0 author tests against this surface; the builder must provide it exactly (`docs/superpowers/briefs/g4-runtime-brief.md`):
+
+- `[daemon] default_runtime = "<id>"` selects the runtime started at daemon start; `runtime use` switches the live daemon and does not rewrite the config.
+- Probes (`--help`, `--version`) run with the runtime's hermetic env, the same env the server gets.
+- Presets live in `$XDG_STATE_HOME/saltnitor/presets/` (fallback `~/.local/state/saltnitor/presets/`).
+- `runtime list --json` → `{"runtimes":[{"id","active","available","fingerprint":{"commit","binary_sha256"},"capabilities":{"<name>":{"present","provenance","evidence"}}}]}`; capability names are Appendix C plus `embedding`, `rerank`.
+- `profile apply` / `runtime use` / `runtime promote` refusals exit 5 with `{"error":<code>,"message"}`; `config migrate --config FILE [--router-ini PATH]` rewrites FILE in place with a backup.
+- `/v1/status` carries `helpers: {"<id>": {"role","state","pid","port"}}`.
+
+## 16. Left to the builder
 
 Exact serde field names inside the documented sections, error message wording, back-off numbers (from §6 defaults), the async strategy inside the `Backend` trait (REQ-RT-001 leaves it free), and the internal split of `manager.rs` to stay under 400 lines.
