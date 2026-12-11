@@ -322,3 +322,63 @@ Harness decisions:
 (`cargo test --test acceptance --locked g3_` runs 8 tests and reports 8 failed.)
 CI runs the suite with `-- --skip g3_` as the blocking step and the `g3_` tests in a separate
 `continue-on-error` step until G3 is green.
+
+## G4 (T4.0): runtimes are data
+
+| File | Proves |
+|---|---|
+| `g4_site.rs` | support only, no tests: two copies of `fake-llama-server` (`rt-<id>/llama-server`, the second padded so the SHA-256 differs), v2 config writer, isolated daemon and CLI launcher, record-file readers, an INI parser |
+| `g4_runtime.rs` | exact capability sets per help text (REQ-RT-003/AC1, RT-004/AC1, RT-005/AC2); no inference from id or path (RT-003/AC2); unsupported param refused, nothing started (RT-008/AC2); switch A to B to A by CLI (RT-010/AC1); runtime SHA-256 visible (RT-006/AC1); promotion guarded (RT-013/AC1) |
+| `g4_migrate.rs` | `config migrate` backup and v2 file; generated preset equals `known-good.ini`; an unmigrated v1 file still serves and is not rewritten (REQ-CFG-010/AC1-3, REQ-MIG-007/AC1, AC7) |
+| `g4_helpers.rs` | CPU-only embedding helper: argv and env, same PID across `runtime use b` and `a`, byte-exact `/v1/embeddings`, 404 `MODEL_NOT_FOUND` (REQ-RT-023/AC1, AC2, AC4; REQ-PRX-021/AC1, AC2) |
+| `g4_compositional.rs` | migrate, start, stream through A, `runtime use b`, stream through B, embeddings through the helper whose PID never changed (REQ-TST-014/AC1) |
+| `tests/fixtures/runtimes/fake-a`, `fake-b` | `help.txt` and `version.txt`; `fake-b` is `fake-a` without `--n-cpu-moe` and `--override-tensor` |
+
+Harness decisions (interpretations of `docs/superpowers/briefs/g4-runtime-brief.md`):
+- **Isolation.** Every daemon and CLI call gets an empty environment plus `PATH`, and a throw-away `HOME`,
+  `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`. Config goes through
+  `--config`. Ports are free ports. Cleanup signals exact PIDs: the daemon and every process whose command line
+  lies under the test's directory.
+- **v2 tests poison the daemon's own env** with `FAKE_SCENARIO=/nonexistent/...`. A hermetic runtime env
+  (REQ-RT-021) never sees it. A runtime that inherits it exits at start, so the test fails.
+- **v1 tests have no `env` table to put `FAKE_*` in**, and a converted v1 runtime may be hermetic. The fake
+  therefore reads sidecar files next to its binary when a variable is unset: `llama-server.scenario.toml`,
+  `.help.txt`, `.version.txt`, `.record.jsonl` (see `tools/fake-llama-server/README.md`). The v2 tests use the
+  `env` table as the brief says. The v2 steps of the compositional test (runtime `b`, helper) use sidecars too,
+  because the migrated runtime's `env` is the implementation's choice.
+- **Main runtime and helper PIDs** come from the `pid` field the fake now writes in its `argv` and `env`
+  records (a record file is shared by a runtime's main process and its helper). A start is a helper when its argv
+  has `--embedding` or `--rerank`. `/v1/status.helpers.<id>.pid` is checked against `/proc` liveness.
+- **Fake models shape** is the fake's default (`status: {"value": ...}`) everywhere in G4.
+- **Capabilities.** Names whose flag is in neither help text are `false`; the record may omit them but must not
+  say `true`. `cpu_moe` and `override_tensor` must be stated explicitly on both runtimes.
+- **Error JSON** (`RUNTIME_CAPABILITY_MISSING`, `VALIDATION_REQUIRED`) is read from stdout, else stderr, as one
+  JSON object with a top-level `error` string; the tests pass `--json`. `binary_sha256` may carry a `sha256:` prefix.
+- **Migration** keeps the three router sections `A_STD`, `A_FOCUS`, `B` (and `[*]`) with `${MODELS_DIR}` and
+  `${HOME}` filled in and the model files created (`GGUF` header). Preset equality is on parsed INI: section
+  names, keys and values as written, comment lines and inline `;` comments dropped. The preset must lie under
+  `$XDG_STATE_HOME` and is found through `--models-preset` in the runtime's recorded argv.
+- **Compositional test** edits the migrated file as the operator would: it adds `[runtimes.b]`, `[profiles.B_RT]`
+  and `[helpers.embed]` (on whichever runtime id `config migrate` chose).
+
+## G4 red run (against `0b2c63c`, vnext at T4.0)
+`cargo test --test acceptance --locked g4_`: 9 tests, 9 fail. Two reasons only.
+
+| Test | Reason |
+|---|---|
+| `g4_capabilities_are_exactly_what_each_help_text_supports` | `lazyllama daemon` exits 2: `CONFIG_INVALID`, the v1 loader rejects the v2 `[daemon]` table |
+| `g4_capabilities_do_not_depend_on_the_runtime_id_or_path` | same: daemon exits 2 `CONFIG_INVALID` |
+| `g4_unsupported_param_is_refused_and_nothing_is_started` | same: daemon exits 2 `CONFIG_INVALID` |
+| `g4_switch_a_to_b_to_a_by_cli_without_editing_anything` | same: daemon exits 2 `CONFIG_INVALID` |
+| `g4_runtime_list_shows_the_sha256_of_each_server_binary` | same: daemon exits 2 `CONFIG_INVALID` |
+| `g4_promotion_is_refused_without_a_validation_record` | same: daemon exits 2 `CONFIG_INVALID` |
+| `g4_embedding_helper_is_cpu_only_survives_switches_and_serves_byte_exact` | same: daemon exits 2 `CONFIG_INVALID` |
+| `g4_migrated_config_generates_a_preset_equal_to_the_original_ini` | `lazyllama config migrate` exits 1: ``not available in this version`` |
+| `g4_migrate_start_stream_switch_stream_and_the_helper_never_restarts` | same: `config migrate` exits 1 |
+
+`runtime list`, `runtime use`, `runtime promote` and `profile apply` are never reached in the red run, because
+the daemon does not start on a v2 file. The unmigrated v1 step of the migration test (step 3) is the one part
+that passes today: a throw-away copy of it, run alone against this head, passed. It runs last in the test, so
+the test is red for the `config migrate` reason first.
+`-- --skip g4_` passes (the 26 earlier acceptance tests). CI runs it as the blocking step and the `g4_` tests in
+a separate `continue-on-error` step until G4 is green.

@@ -385,6 +385,42 @@ pub fn run_with_runtime_dir(
     (status, stdout, stderr)
 }
 
+/// Run the binary with exactly `envs` as its environment (nothing inherited), stdin closed,
+/// and wait for it to exit (or kill it at the timeout). G4 uses this so no ambient `FAKE_*`,
+/// `LLAMA_ARG_*`, or `XDG_*` variable of the test runner reaches the binary.
+pub fn run_with_env(
+    args: &[&str],
+    envs: &[(String, String)],
+    cwd: &Path,
+    timeout: Duration,
+) -> (ExitStatus, String, String) {
+    let mut command = Command::new(binary());
+    command.args(args).env_clear().envs(envs.iter().cloned());
+    let mut child = command
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn lazyllama");
+    let stdout = drain(child.stdout.take().expect("stdout pipe"));
+    let stderr = drain(child.stderr.take().expect("stderr pipe"));
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait().expect("try_wait") {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                break child.wait().expect("wait after kill");
+            }
+            None => std::thread::sleep(POLL),
+        }
+    };
+    let stdout = stdout.join().expect("stdout thread");
+    let stderr = stderr.join().expect("stderr thread");
+    (status, stdout, stderr)
+}
+
 fn drain(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
         let mut text = String::new();

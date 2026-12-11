@@ -6,5 +6,8 @@ A scenario-driven stand-in for llama-server (tests only).
   --version            print version and exit
   --host HOST          bind address (default: 127.0.0.1)
   --port PORT          bind port (default: 8080; 0 = any free port)
+  --embedding          serve embeddings only (single-model mode)
+  --pooling TYPE       pooling type for embeddings: none, mean, cls, last, rank
+  --rerank             serve the rerank endpoint (single-model mode)
 
 Environment: FAKE_SCENARIO, FAKE_RECORD, FAKE_HELP_FIXTURE, FAKE_VERSION_FIXTURE
