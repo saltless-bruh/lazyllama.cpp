@@ -83,22 +83,59 @@ fn value_for(spec: &ParamSpec, n: i64) -> toml::Value {
 
 fn arb_profile() -> impl Strategy<Value = Profile> {
     let picks = proptest::collection::vec((any::<bool>(), 0i64..9), PARAMS.len());
-    let flag_pool: Vec<String> = PARAMS
-        .iter()
-        .filter_map(|p| match p.flag {
-            FlagSpec::Flag(f) => Some(f.to_string()),
-            _ => None,
-        })
-        .chain(
-            [
-                "--moe-cache-slots",
-                "--moe-cache=8",
-                "--spec-type=draft-mtp",
-                "-ngl",
-            ]
-            .map(String::from),
-        )
-        .collect();
+    // Upstream spellings written out here, independent of the registry table.
+    let flag_pool: Vec<String> = [
+        "--ctx-size",
+        "-c",
+        "-ngl",
+        "--gpu-layers",
+        "--n-gpu-layers",
+        "-ncmoe",
+        "--n-cpu-moe",
+        "-ot",
+        "--override-tensor",
+        "-b",
+        "-ub",
+        "-t",
+        "-tb",
+        "-np",
+        "--parallel",
+        "-fa",
+        "--flash-attn",
+        "-ctk",
+        "--cache-type-k",
+        "-ctv",
+        "--cache-type-v",
+        "--mlock",
+        "--no-mmap",
+        "--mmap",
+        "--jinja",
+        "--no-jinja",
+        "-cb",
+        "-nocb",
+        "--cont-batching",
+        "--no-cont-batching",
+        "--context-shift",
+        "--no-context-shift",
+        "--rope-freq-base",
+        "--rope-freq-scale",
+        "--spec-draft-model",
+        "-md",
+        "--model-draft",
+        "--draft",
+        "--draft-n",
+        "--draft-max",
+        "--spec-draft-n-max",
+        "--draft-min",
+        "--draft-n-min",
+        "--spec-draft-n-min",
+        "--spec-type=draft-mtp",
+        "--moe-cache-slots",
+        "--moe-cache=8",
+        "--moe-cache-profile",
+    ]
+    .map(String::from)
+    .to_vec();
     let args = proptest::collection::vec(
         prop_oneof![
             "[a-z-]{1,6}".prop_map(String::from),

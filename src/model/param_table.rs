@@ -1,4 +1,6 @@
 //! Appendix D as data. One row per param; the types and builders are in `params.rs`.
+//! Aliases are the spellings `common/arg.cpp` of upstream llama.cpp (8cef8201a) lists for each
+//! option; T4.7 re-checks them against the captured `--help` fixture.
 //! Bounds are sign limits only: Appendix D states no ranges (to be confirmed against fixtures).
 //! A `-1` minimum is the runtime's "auto" value.
 
@@ -23,8 +25,9 @@ const AUTO: Kind = Int {
 const DEFAULT_ON: &str = "default-on";
 
 pub static PARAMS: &[ParamSpec] = &[
-    ParamSpec::new("ctx_size", Flag("--ctx-size"), COUNT, Model, true),
-    ParamSpec::new("ngl", Flag("--n-gpu-layers"), AUTO, Model, true).also(&["-ngl"]),
+    ParamSpec::new("ctx_size", Flag("--ctx-size"), COUNT, Model, true).also(&["-c"]),
+    ParamSpec::new("ngl", Flag("--n-gpu-layers"), AUTO, Model, true)
+        .also(&["-ngl", "--gpu-layers"]),
     ParamSpec::new("n_cpu_moe", Flag("--n-cpu-moe"), COUNT, Model, true)
         .needs("cpu_moe")
         .also(&["-ncmoe"]),
@@ -35,20 +38,32 @@ pub static PARAMS: &[ParamSpec] = &[
         Model,
         true,
     )
-    .needs("override_tensor"),
-    ParamSpec::new("batch", Flag("--batch-size"), COUNT, Model, true),
-    ParamSpec::new("ubatch", Flag("--ubatch-size"), COUNT, Model, true),
-    ParamSpec::new("threads", Flag("--threads"), AUTO, Model, false),
-    ParamSpec::new("threads_batch", Flag("--threads-batch"), AUTO, Model, false),
-    ParamSpec::new("parallel", Flag("--parallel"), AUTO, Model, true),
-    ParamSpec::new("flash_attention", Flag("--flash-attn"), Enum, Model, true),
-    ParamSpec::new("cache_type_k", Flag("--cache-type-k"), Enum, Model, true).off(Value("f16")),
-    ParamSpec::new("cache_type_v", Flag("--cache-type-v"), Enum, Model, true).off(Value("f16")),
+    .needs("override_tensor")
+    .also(&["-ot"]),
+    ParamSpec::new("batch", Flag("--batch-size"), COUNT, Model, true).also(&["-b"]),
+    ParamSpec::new("ubatch", Flag("--ubatch-size"), COUNT, Model, true).also(&["-ub"]),
+    ParamSpec::new("threads", Flag("--threads"), AUTO, Model, false).also(&["-t"]),
+    ParamSpec::new("threads_batch", Flag("--threads-batch"), AUTO, Model, false).also(&["-tb"]),
+    ParamSpec::new("parallel", Flag("--parallel"), AUTO, Model, true).also(&["-np"]),
+    ParamSpec::new("flash_attention", Flag("--flash-attn"), Enum, Model, true).also(&["-fa"]),
+    ParamSpec::new("cache_type_k", Flag("--cache-type-k"), Enum, Model, true)
+        .off(Value("f16"))
+        .also(&["-ctk"]),
+    ParamSpec::new("cache_type_v", Flag("--cache-type-v"), Enum, Model, true)
+        .off(Value("f16"))
+        .also(&["-ctv"]),
     ParamSpec::new("mlock", Flag("--mlock"), Bool, Model, true),
-    ParamSpec::new("no_mmap", Flag("--no-mmap"), Bool, Model, true),
-    ParamSpec::new("jinja", Flag("--jinja"), Bool, Model, false).needs("jinja"),
-    ParamSpec::new("cont_batching", Flag("--cont-batching"), Bool, Model, false),
-    ParamSpec::new("ctx_shift", Flag("--context-shift"), Bool, Model, false),
+    ParamSpec::new("no_mmap", Flag("--no-mmap"), Bool, Model, true).also(&["--mmap"]),
+    ParamSpec::new("jinja", Flag("--jinja"), Bool, Model, false)
+        .needs("jinja")
+        .also(&["--no-jinja"]),
+    ParamSpec::new("cont_batching", Flag("--cont-batching"), Bool, Model, false).also(&[
+        "-cb",
+        "-nocb",
+        "--no-cont-batching",
+    ]),
+    ParamSpec::new("ctx_shift", Flag("--context-shift"), Bool, Model, false)
+        .also(&["--no-context-shift"]),
     ParamSpec::new(
         "rope_freq_base",
         Flag("--rope-freq-base"),
@@ -65,13 +80,16 @@ pub static PARAMS: &[ParamSpec] = &[
     ),
     ParamSpec::new("draft_model", Flag("--model-draft"), Path, Model, true)
         .needs("draft_model")
-        .off(Unset),
+        .off(Unset)
+        .also(&["-md", "--spec-draft-model"]),
     ParamSpec::new("draft_max", Flag("--draft-max"), COUNT, Model, true)
         .needs("draft_model")
-        .off(Unset),
+        .off(Unset)
+        .also(&["--draft", "--draft-n", "--spec-draft-n-max"]),
     ParamSpec::new("draft_min", Flag("--draft-min"), COUNT, Model, true)
         .needs("draft_model")
-        .off(Unset),
+        .off(Unset)
+        .also(&["--draft-n-min", "--spec-draft-n-min"]),
     ParamSpec::new("spec_type", Flag("--spec-type"), Enum, Model, true)
         .needs("mtp")
         .off(Unset),
@@ -83,8 +101,8 @@ pub static PARAMS: &[ParamSpec] = &[
         true,
     )
     .needs("moe_cache")
-    .also(&["--moe-cache-slots", "--moe-cache"])
-    .off(Unset),
+    .off(Unset)
+    .also(&["--moe-cache-slots", "--moe-cache"]),
     ParamSpec::new(
         "moe_cache_profile",
         Flag("--moe-cache-profile"),

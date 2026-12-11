@@ -514,3 +514,38 @@ fn non_registry_extra_args_still_valid() {
     // The off switch of a default-on feature is what the baseline writes, so it stays valid.
     assert!(parse(&format!("{BASE}extra_args = [\"--no-sched-async-cpu\"]\n")).is_ok());
 }
+
+/// Verifies: REQ-PROF-001/AC1
+#[test]
+fn upstream_spellings_of_registry_flags_are_invalid() {
+    // Spellings from the upstream argument table, written here and not read from the registry.
+    for (arg, param) in [
+        ("-ctk", "cache_type_k"),
+        ("-ctv", "cache_type_v"),
+        ("-md", "draft_model"),
+        ("--spec-draft-model", "draft_model"),
+        ("--draft-n", "draft_max"),
+        ("--draft", "draft_max"),
+        ("--spec-draft-n-max", "draft_max"),
+        ("--draft-n-min", "draft_min"),
+        ("--spec-draft-n-min", "draft_min"),
+        ("-c", "ctx_size"),
+        ("--gpu-layers", "ngl"),
+        ("-b", "batch"),
+        ("-ub", "ubatch"),
+        ("-t", "threads"),
+        ("-tb", "threads_batch"),
+        ("-np", "parallel"),
+        ("-fa", "flash_attention"),
+        ("-ot", "override_tensor"),
+        ("-cb", "cont_batching"),
+        ("--no-cont-batching", "cont_batching"),
+        ("--no-context-shift", "ctx_shift"),
+        ("--no-jinja", "jinja"),
+        ("--mmap", "no_mmap"),
+    ] {
+        let e = parse(&format!("{BASE}extra_args = [\"{arg}\", \"1\"]\n")).unwrap_err();
+        assert_eq!(e.found, arg, "{e}");
+        assert!(e.expected.contains(param), "{arg}: {e}");
+    }
+}
