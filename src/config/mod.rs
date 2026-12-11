@@ -10,9 +10,11 @@
 
 mod availability;
 mod from_v1;
+mod keys;
 pub mod legacy;
 mod loader;
 mod profile_files;
+pub mod reload;
 mod schema;
 mod schema_v2;
 mod schema_v2_defs;
@@ -26,6 +28,7 @@ pub mod v2 {
 }
 
 pub use availability::{Availability, Check, Unavailable, availability};
+pub use keys::{ResolvedKey, resolve_keys};
 pub use loader::{
     Env, client_bearer, expand_path, load, parse, parse_v2, resolve_control_token,
     resolve_control_token_v2, resolve_path, validate_key_file,

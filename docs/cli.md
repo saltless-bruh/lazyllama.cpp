@@ -33,7 +33,8 @@ command stops quietly with exit 0. Any other write error (for example a full dis
 | `lazyllama daemon [--allow-root]` | — | runs the daemon (see `docs/operations.md`) |
 | `lazyllama tui` | socket/loopback + `/admin/events` | — |
 | `lazyllama config check` | none (starts nothing) | `{"valid", "path", "source", "config"}`; secrets are `"***"` |
-| `lazyllama status` | `GET /v1/status` | the status object: `daemon_state`, `version`, `api_version`, `runtime{id, mode, commit, binary_hash_prefix, unknown_reason, health}`, `resident{profile, unit_state, since}`, `telemetry{vram_used_mb, vram_total_mb, ram_used_gb, ram_total_gb, gpu_util_pct}`, `startup_residency`, `tasks[{name, state, restarts, last_error}]`, plus the v0.2 fields |
+| `lazyllama config reload` | `POST /admin/config/reload` | `{"ok", "revision", "pending_restart"}`; an invalid new config exits 2 (`{"error":"CONFIG_INVALID","message"}`) and the daemon keeps the running config |
+| `lazyllama status` | `GET /v1/status` | the status object: `daemon_state`, `version`, `api_version`, `runtime{id, mode, commit, binary_hash_prefix, unknown_reason, health}`, `resident{profile, unit_state, since}`, `telemetry{vram_used_mb, vram_total_mb, ram_used_gb, ram_total_gb, gpu_util_pct}`, `startup_residency`, `tasks[{name, state, restarts, last_error}]`, plus `config{revision, pending_restart, last_error}` and the v0.2 fields |
 | `lazyllama model list` | `GET /v1/models` | `{"object":"list","data":[{"id",…}]}` |
 | `lazyllama profile list` | `GET /admin/profiles` | `[{"id","model","offload","est_vram_gb","est_ram_gb"}]` |
 | `lazyllama service start\|restart` | `POST /admin/runtime/{verb}` | `{"ok", "verb", "mode"}` |

@@ -7,6 +7,7 @@ pub mod lock;
 pub mod logging;
 pub mod paths;
 mod preload;
+pub mod reload;
 pub mod server;
 pub mod shutdown;
 pub mod state;
@@ -16,6 +17,7 @@ pub mod wire;
 
 use crate::cli::{Cli, Exit};
 use crate::events::Event;
+use crate::proxy::keys::KeyStore;
 use crate::runtime;
 use crate::startup::{self, HostScan, Settings};
 use server::{HostFacts, RuntimeModeName, Shared, hub};
@@ -91,7 +93,17 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
     };
     let (tx, rx) = mpsc::channel::<Event>(PRODUCER_QUEUE);
     tokio::spawn(hub(shared.clone(), rx));
-    let (served, api) = match serve(&paths, &settings, &tx, &shared, &rt).await {
+    let reload = reload::ReloadCtx::new(
+        settings.config_flag.clone(),
+        settings.toml_conf.clone(),
+        KeyStore::new(settings.keys.clone()),
+        shared.clone(),
+    );
+    if let Err(e) = reload::watch_sighup(reload.clone()) {
+        eprintln!("lazyllama: cannot watch SIGHUP: {e}");
+        return Exit::Error;
+    }
+    let (served, api) = match serve(&paths, &settings, &tx, &shared, &rt, &reload).await {
         Ok(v) => v,
         Err(e) => {
             eprintln!("lazyllama: {e}");
@@ -201,12 +213,13 @@ async fn serve(
     tx: &mpsc::Sender<Event>,
     shared: &Arc<Shared>,
     rt: &Arc<runtime::Runtime>,
+    reload: &Arc<reload::ReloadCtx>,
 ) -> Result<(shutdown::Served, Arc<crate::proxy::ControlApi>), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], control_port(settings)));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| format!("cannot bind {addr}: {e} (LISTENER_BIND_FAILED)"))?;
-    let (app, uds, api) = admin_side(paths, settings, tx, shared, rt)?;
+    let (app, uds, api) = admin_side(paths, settings, tx, shared, rt, reload)?;
     tracing::debug!(%addr, socket = %paths.socket.display(), "listeners bound");
     let (stop, stop_rx) = tokio::sync::watch::channel(false);
     let (done_tx, done) = mpsc::channel(2);
@@ -260,6 +273,7 @@ fn admin_side(
     tx: &mpsc::Sender<Event>,
     shared: &Arc<Shared>,
     rt: &Arc<runtime::Runtime>,
+    reload: &Arc<reload::ReloadCtx>,
 ) -> Result<
     (
         axum::Router,
@@ -274,14 +288,18 @@ fn admin_side(
     let uds = admin::bind_socket(&paths.socket)
         .map_err(|e| fail(&format!("cannot bind {}", paths.socket.display()), e))?;
     let uid = rustix::process::getuid().as_raw();
-    let mut api = startup::control_api(settings, tx)?.status_source(shared.clone());
+    let mut api = startup::control_api(settings, tx)?
+        .status_source(shared.clone())
+        .key_store(reload.keys());
     if let Some(rx) = rt.ready_rx() {
         api = api.upstream_ready(rx);
     }
     if let Some(w) = startup::query_token_warning(settings) {
         shared.log(w.to_string());
     }
-    let ctx = Arc::new(admin_ctx(settings, shared, rt, tx));
+    let mut ctx = admin_ctx(settings, shared, rt, tx);
+    ctx.reload = Some(reload.clone());
+    let ctx = Arc::new(ctx);
     let api = Arc::new(api);
     let app =
         crate::proxy::app_with_admin(api.clone(), admin::routes(ctx), token.secret().to_string())?;
@@ -297,6 +315,7 @@ fn admin_ctx(
     let c = &s.toml_conf;
     let managed = matches!(rt.mode, runtime::Mode::Managed { .. });
     admin::AdminCtx {
+        reload: None,
         shared: shared.clone(),
         runtime: Some(rt.clone()),
         events_tx: tx.clone(),

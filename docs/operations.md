@@ -81,6 +81,17 @@ which needs the admin token in that directory too). The daemon refuses to run as
 
 Retire `llama-router.service` only after G3 passes.
 
+## Reloading the config
+
+`lazyllama config reload`, SIGHUP (`kill -HUP <daemon pid>`) and
+`POST /admin/config/reload` all run the same reload. The daemon loads the file again with the
+startup loader and checks it in full (profiles, key secrets). An invalid file changes nothing:
+the running config stays, `lazyllama status` shows `config.last_error`, and the CLI exits 2.
+A valid file applies at once and bumps `config.revision`. Changes to `daemon.port`,
+`upstream.port`, the active runtime's `server` or `env`, and a helper's `port` or `model` need
+a restart; they are listed in `config.pending_restart` and are not applied. `[[security.keys]]`
+changes apply on the next request, and each request's log line carries `client=<label>`.
+
 ## Recovery
 
 | Symptom | Do |

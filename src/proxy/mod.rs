@@ -19,7 +19,9 @@ pub mod auth;
 mod ensure;
 mod envelope;
 mod health;
+pub mod keys;
 mod openai;
+mod redact;
 mod routes;
 pub mod streaming;
 #[cfg(test)]
@@ -45,10 +47,11 @@ pub struct ProfileMeta {
 
 pub struct ControlApi {
     profiles: HashMap<String, ProfileMeta>,
-    router_base: String,             // e.g. http://127.0.0.1:8080
-    infer_bearer: Option<String>,    // bearer the router expects, if any
-    control_token: Option<String>,   // bearer required on THIS API (None = open on localhost)
-    allow_query_token: bool,         // `?token=` compat on GET /v1/ensure/stream (REQ-SEC-005/AC3)
+    router_base: String,                  // e.g. http://127.0.0.1:8080
+    infer_bearer: Option<String>,         // bearer the router expects, if any
+    keys: std::sync::Arc<keys::KeyStore>, // labeled keys, replaced by a config reload
+    control_token: Option<String>,        // bearer required on THIS API (None = open on localhost)
+    allow_query_token: bool, // `?token=` compat on GET /v1/ensure/stream (REQ-SEC-005/AC3)
     pub(crate) reserve_vram_gb: f64, // GPU headroom kept free (compute buffers)
     pub(crate) reserve_ram_gb: f64,
     tx: mpsc::Sender<Event>,
@@ -97,6 +100,7 @@ impl ControlApi {
             router_base,
             infer_bearer,
             control_token,
+            keys: std::sync::Arc::default(),
             allow_query_token: false,
             reserve_vram_gb,
             reserve_ram_gb,
@@ -119,6 +123,12 @@ impl ControlApi {
     /// Opt in to `?token=` on `GET /v1/ensure/stream` only (default off).
     pub fn allow_query_token(mut self, allow: bool) -> Self {
         self.allow_query_token = allow;
+        self
+    }
+
+    /// The labeled keys this API accepts (REQ-SEC-014); the daemon swaps them on a reload.
+    pub fn key_store(mut self, keys: std::sync::Arc<keys::KeyStore>) -> Self {
+        self.keys = keys;
         self
     }
 

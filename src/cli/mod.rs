@@ -22,7 +22,9 @@ pub async fn run(mut cli: Cli) -> Exit {
         Command::Tui => crate::tui::run::run_client(cli).await,
         Command::Config(ConfigCmd::Check) => config_check::run(cli.config.as_deref(), cli.json),
         Command::Config(ConfigCmd::Migrate(_)) => output::not_available("config migrate", cli.json),
-        Command::Config(ConfigCmd::Reload(_)) => output::not_available("config reload", cli.json),
+        Command::Config(ConfigCmd::Reload) => {
+            control::config_reload(cli.config.as_deref(), cli.json).await
+        }
         Command::Status => status::run(cli.config.as_deref(), cli.json).await,
         Command::Model(c) => catalog::model(c, cli.config.as_deref(), cli.json).await,
         Command::Profile(c) => catalog::profile(c, cli.config.as_deref(), cli.json).await,

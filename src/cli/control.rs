@@ -1,8 +1,9 @@
-//! `lazyllama service …` and `lazyllama process …` (REQ-CLI-001, REQ-SVC-005).
+//! `lazyllama service …`, `process …` and `config reload` (REQ-CLI-001, REQ-SVC-005, REQ-CFG-011).
 use super::args::{ProcessCmd, ServiceCmd};
 use super::catalog::lines;
-use super::output::Exit;
+use super::output::{Exit, report};
 use super::session;
+use crate::client::ClientError;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -74,6 +75,34 @@ pub async fn process(cmd: ProcessCmd, config: Option<&Path>, json: bool) -> Exit
         Ok(v) => session::emit(&v, json, |v| {
             format!("{}\n", v["result"].as_str().unwrap_or("sent"))
         }),
+        Err(e) => session::fail(&e, json),
+    }
+}
+
+/// `lazyllama config reload`: ask the daemon to reload. An invalid new config is refused by
+/// the daemon (HTTP 422) and exits 2, the code for an invalid config (REQ-CLI-003/AC1).
+pub async fn config_reload(config: Option<&Path>, json: bool) -> Exit {
+    let c = match session::connect(config, json).await {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
+    match c.post("/admin/config/reload", &Value::Null).await {
+        Ok(v) => session::emit(&v, json, |v| {
+            let pending: Vec<&str> = v["pending_restart"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let tail = if pending.is_empty() {
+                String::new()
+            } else {
+                format!("\npending restart: {}", pending.join(", "))
+            };
+            format!("config reloaded (revision {}){tail}\n", v["revision"])
+        }),
+        Err(ClientError::Rejected(m)) => {
+            report(json, "CONFIG_INVALID", &m);
+            Exit::Usage
+        }
         Err(e) => session::fail(&e, json),
     }
 }

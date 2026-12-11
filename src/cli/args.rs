@@ -81,7 +81,7 @@ pub enum ConfigCmd {
     /// Convert a v1 config to v2.
     Migrate(Later),
     /// Ask the daemon to reload its config.
-    Reload(Later),
+    Reload,
 }
 
 #[derive(Subcommand, Debug)]

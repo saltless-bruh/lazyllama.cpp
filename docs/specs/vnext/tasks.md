@@ -544,7 +544,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Files:** `src/config/schema_v2.rs`, `src/config/validation.rs`, `tests/config_v2.rs`, `examples/config/config.toml`
   - **Done when:** tests cover every validation rule (duplicate IDs across both sources, non-loopback with auth off, literal secrets, undefined env var in a path, environment-unavailable marking), and `lazyllama config check examples/config/config.toml` exits 0.
 
-- [ ] **T4.2 — Live reload**
+- [x] **T4.2 — Live reload**
   - **Reqs:** REQ-CFG-011, REQ-CLI-001
   - **Depends:** T4.1
   - **Done when:** tests show SIGHUP with an invalid config keeps the old config and reports an error, and a valid config applies with pending-restart items listed; `lazyllama config reload` takes the same path as SIGHUP.

@@ -1,0 +1,181 @@
+//! Live config reload (REQ-CFG-011): SIGHUP and `POST /admin/config/reload` both end in
+//! `reload_config`, which re-runs the loader the daemon used at startup, then swaps the config
+//! and the labeled keys in one step. An invalid file changes nothing.
+use super::server::Shared;
+use crate::config::reload::{ReloadOutcome, apply};
+use crate::config::{self, ConfigError, ConfigV2, ResolvedKey};
+use crate::proxy::keys::KeyStore;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio::sync::RwLock;
+
+/// What `/v1/status.config` reports (REQ-CFG-011/AC2, AC3).
+#[derive(Default)]
+pub struct ConfigStatus {
+    inner: Mutex<StatusInner>,
+}
+
+#[derive(Default)]
+struct StatusInner {
+    revision: u64,
+    pending_restart: Vec<String>,
+    last_error: Option<String>,
+}
+
+impl ConfigStatus {
+    fn lock(&self) -> std::sync::MutexGuard<'_, StatusInner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The revision counter, bumped on every applied reload (0 = the startup config).
+    fn applied(&self, pending: Vec<String>) -> u64 {
+        let mut s = self.lock();
+        s.revision += 1;
+        s.pending_restart = pending;
+        s.last_error = None;
+        s.revision
+    }
+
+    fn rejected(&self, error: String) {
+        self.lock().last_error = Some(error);
+    }
+
+    pub fn snapshot(&self) -> serde_json::Value {
+        let s = self.lock();
+        serde_json::json!({
+            "revision": s.revision,
+            "pending_restart": s.pending_restart,
+            "last_error": s.last_error,
+        })
+    }
+}
+
+/// An applied reload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reloaded {
+    pub revision: u64,
+    pub pending_restart: Vec<String>,
+}
+
+/// Everything a reload needs: where the config came from, what runs now, and what to swap.
+pub struct ReloadCtx {
+    flag: Option<PathBuf>,
+    current: RwLock<Arc<ConfigV2>>,
+    keys: Arc<KeyStore>,
+    shared: Arc<Shared>,
+    /// One reload at a time, so two triggers cannot interleave their compare and swap.
+    gate: tokio::sync::Mutex<()>,
+}
+
+impl ReloadCtx {
+    pub fn new(
+        flag: Option<PathBuf>,
+        current: ConfigV2,
+        keys: Arc<KeyStore>,
+        shared: Arc<Shared>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            flag,
+            current: RwLock::new(Arc::new(current)),
+            keys,
+            shared,
+            gate: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    /// The key table the proxy checks.
+    pub fn keys(&self) -> Arc<KeyStore> {
+        self.keys.clone()
+    }
+
+    /// The running config.
+    pub async fn config(&self) -> Arc<ConfigV2> {
+        self.current.read().await.clone()
+    }
+}
+
+/// The file loaded in full: the config, its token, its keys. The error is boxed because
+/// `ConfigError` is large.
+fn load_all(
+    flag: Option<PathBuf>,
+) -> Result<(ConfigV2, Vec<ResolvedKey>, Vec<String>), Box<ConfigError>> {
+    let env = |k: &str| std::env::var(k).ok();
+    let loaded = config::load(flag.as_deref(), &env).map_err(Box::new)?;
+    let mut notes = loaded.notes.clone();
+    config::resolve_control_token_v2(&loaded.config, &loaded.path, &env, &mut notes)
+        .map_err(Box::new)?;
+    let keys = config::resolve_keys(&loaded.config, &loaded.path, &env).map_err(Box::new)?;
+    Ok((loaded.config, keys, notes))
+}
+
+/// Reload the config. `Ok` carries the new revision and the settings that need a restart;
+/// `Err` carries the validation error text and leaves the running config untouched.
+pub async fn reload_config(ctx: &ReloadCtx) -> Result<Reloaded, String> {
+    let _one_at_a_time = ctx.gate.lock().await;
+    let flag = ctx.flag.clone();
+    let loaded = match tokio::task::spawn_blocking(move || load_all(flag)).await {
+        Ok(l) => l,
+        Err(e) => return Err(reject(ctx, format!("the reload task failed: {e}"))),
+    };
+    let current = ctx.config().await;
+    let (next, keys, notes) = match loaded {
+        Ok((mut cfg, keys, notes)) => {
+            // Fixed at startup: the upstream key the daemon minted and the router base the
+            // proxy was built with are not read from the file, so a reload keeps them.
+            cfg.legacy.infer_bearer = current.legacy.infer_bearer.clone();
+            cfg.legacy.router_base = current.legacy.router_base.clone();
+            (Ok(cfg), Some(keys), notes)
+        }
+        Err(e) => (Err(*e), None, Vec::new()),
+    };
+    let new_cfg = next.as_ref().ok().cloned();
+    match (apply(&current, next), new_cfg, keys) {
+        (ReloadOutcome::Applied { pending_restart }, Some(cfg), Some(keys)) => {
+            for n in notes {
+                ctx.shared.log(format!(">>> CONFIG: {n}"));
+            }
+            ctx.keys.replace(keys);
+            *ctx.current.write().await = Arc::new(cfg);
+            let revision = ctx.shared.config.applied(pending_restart.clone());
+            let pending = if pending_restart.is_empty() {
+                "none".to_string()
+            } else {
+                pending_restart.join(", ")
+            };
+            ctx.shared.log(format!(
+                "config reloaded: revision {revision}, pending restart: {pending}"
+            ));
+            Ok(Reloaded {
+                revision,
+                pending_restart,
+            })
+        }
+        (ReloadOutcome::Rejected { error }, _, _) => Err(reject(ctx, error)),
+        (ReloadOutcome::Applied { .. }, _, _) => Err(reject(
+            ctx,
+            "internal: a valid config came without its keys".to_string(),
+        )),
+    }
+}
+
+fn reject(ctx: &ReloadCtx, error: String) -> String {
+    ctx.shared.log(format!(
+        "config reload rejected (running config kept): {error}"
+    ));
+    ctx.shared.config.rejected(error.clone());
+    error
+}
+
+/// Reload on every SIGHUP. The handler is installed before this returns, so a signal sent as
+/// soon as the daemon is ready is never lost to the default action.
+pub fn watch_sighup(ctx: Arc<ReloadCtx>) -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut hup = signal(SignalKind::hangup())?;
+    tokio::spawn(async move {
+        while hup.recv().await.is_some() {
+            // ignored: reload_config already logged the outcome and recorded it in the status
+            let _ = reload_config(&ctx).await;
+        }
+    });
+    Ok(())
+}

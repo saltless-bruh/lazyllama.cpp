@@ -88,10 +88,6 @@ impl DaemonProc {
 
     /// As `start_with`, running `bin` (for example a copy that a test later deletes).
     pub fn start_bin(bin: PathBuf, control_port: u16, extra: &str, env: &[(&str, &str)]) -> Self {
-        let home = ShortDir::new("h");
-        let run = ShortDir::new("r");
-        let cfg_dir = home.0.join(".config/lazyllama");
-        std::fs::create_dir_all(&cfg_dir).unwrap();
         let port_line = if extra.lines().any(|l| l.starts_with("port ")) {
             String::new()
         } else {
@@ -100,6 +96,29 @@ impl DaemonProc {
         let config = format!(
             "control_port = {control_port}\n{port_line}service_name = \"lazyllama-test-none\"\n{extra}\n"
         );
+        Self::start_text(bin, control_port, &config, env)
+    }
+
+    /// Start with `config` as the whole `config.toml` (for example a v2 file).
+    pub fn start_config(control_port: u16, config: &str, env: &[(&str, &str)]) -> Self {
+        Self::start_text(
+            PathBuf::from(env!("CARGO_BIN_EXE_lazyllama")),
+            control_port,
+            config,
+            env,
+        )
+    }
+
+    /// The config file this daemon (and the CLI of a test) reads.
+    pub fn config_path(&self) -> PathBuf {
+        self.home.0.join(".config/lazyllama/config.toml")
+    }
+
+    fn start_text(bin: PathBuf, control_port: u16, config: &str, env: &[(&str, &str)]) -> Self {
+        let home = ShortDir::new("h");
+        let run = ShortDir::new("r");
+        let cfg_dir = home.0.join(".config/lazyllama");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
         std::fs::write(cfg_dir.join("config.toml"), config).unwrap();
         let log = home.0.join("daemon.log");
         let env: Vec<(String, String)> = env

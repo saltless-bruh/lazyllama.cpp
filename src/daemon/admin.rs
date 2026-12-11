@@ -132,6 +132,8 @@ pub struct AdminCtx {
     pub upstream: super::actions::Upstream,
     pub settings: ClientSettings,
     pub profiles: Vec<ProfileInfo>,
+    /// `None` only in tests that serve the admin routes without a config.
+    pub reload: Option<Arc<super::reload::ReloadCtx>>,
 }
 
 /// The `/admin/*` routes, with their state applied (merged into the proxy router).
@@ -141,6 +143,7 @@ pub fn routes(ctx: Arc<AdminCtx>) -> Router {
         .route("/admin/profiles", get(profiles))
         .route("/admin/events", get(events))
         .route("/admin/runtime/{verb}", axum::routing::post(runtime_verb))
+        .route("/admin/config/reload", axum::routing::post(config_reload))
         .merge(super::actions::routes())
         .with_state(ctx)
 }
@@ -193,6 +196,29 @@ async fn runtime_verb(
             .into_response(),
         Err(e) => crate::error::ApiError::new(crate::error::ErrorCode::RuntimeStartFailed, e)
             .into_response(),
+    }
+}
+
+/// `POST /admin/config/reload` (REQ-CFG-011): the same path as SIGHUP.
+async fn config_reload(State(ctx): State<Arc<AdminCtx>>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let Some(reload) = &ctx.reload else {
+        return crate::error::ApiError::new(
+            crate::error::ErrorCode::EndpointNotSupported,
+            "this admin API has no config to reload",
+        )
+        .into_response();
+    };
+    match super::reload::reload_config(reload).await {
+        Ok(r) => Json(serde_json::json!({
+            "ok": true,
+            "revision": r.revision,
+            "pending_restart": r.pending_restart,
+        }))
+        .into_response(),
+        Err(e) => {
+            crate::error::ApiError::new(crate::error::ErrorCode::ConfigInvalid, e).into_response()
+        }
     }
 }
 

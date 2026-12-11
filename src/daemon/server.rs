@@ -64,6 +64,8 @@ pub struct Shared {
     startup_residency_reason: RwLock<Option<String>>,
     /// Set when shutdown begins: listener ends are expected then, not failures.
     pub stopping: std::sync::atomic::AtomicBool,
+    /// Config revision, pending restarts and the last reload error (REQ-CFG-011).
+    pub config: super::reload::ConfigStatus,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -86,6 +88,7 @@ impl Shared {
             startup_residency: RwLock::new("on_first_request"),
             startup_residency_reason: RwLock::new(None),
             stopping: std::sync::atomic::AtomicBool::new(false),
+            config: super::reload::ConfigStatus::default(),
         })
     }
 
@@ -270,6 +273,7 @@ impl StatusSource for Shared {
             "startup_residency": *self.startup_residency.read().unwrap_or_else(|p| p.into_inner()),
             "startup_residency_reason": self.startup_residency_reason.read().unwrap_or_else(|p| p.into_inner()).clone(),
             "tasks": tasks,
+            "config": self.config.snapshot(),
         });
         match v {
             Value::Object(m) => m,

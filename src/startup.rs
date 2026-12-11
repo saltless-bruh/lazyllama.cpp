@@ -17,6 +17,10 @@ pub(crate) struct Settings {
     pub(crate) toml_conf: ConfigV2,
     pub(crate) config_notes: Vec<String>,
     pub(crate) control_token: Option<String>,
+    /// `[[security.keys]]` with their secrets read (REQ-SEC-014).
+    pub(crate) keys: Vec<config::ResolvedKey>,
+    /// The `--config` flag, so a reload reads the same file.
+    pub(crate) config_flag: Option<std::path::PathBuf>,
     pub(crate) proxy_limits: proxy_stream::ProxyLimits,
     pub(crate) port: u16,
     pub(crate) host: String,
@@ -55,6 +59,7 @@ pub(crate) fn profile_metas(cfg: &ConfigV2) -> HashMap<String, control_api::Prof
 /// Load and validate the configuration; exits the process on invalid config or a bad HTTP setup.
 pub(crate) fn load_settings(cli: Cli) -> Settings {
     // 0. Parse Command Line Arguments (done by the caller)
+    let config_flag = cli.config.clone();
     let loaded = match config::load(cli.config.as_deref(), &|k| std::env::var(k).ok()) {
         Ok(l) => l,
         Err(e) => {
@@ -78,6 +83,13 @@ pub(crate) fn load_settings(cli: Cli) -> Settings {
         Err(e) => {
             eprintln!("lazyllama: invalid config (CONFIG_INVALID)\n{e}");
             std::process::exit(2); // REQ-SEC-003/AC2
+        }
+    };
+    let keys = match config::resolve_keys(&toml_conf, &loaded.path, &|k| std::env::var(k).ok()) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("lazyllama: invalid config (CONFIG_INVALID)\n{e}");
+            std::process::exit(2); // REQ-SEC-014: a key without its secret is a config error
         }
     };
     for n in &token_notes {
@@ -109,6 +121,8 @@ pub(crate) fn load_settings(cli: Cli) -> Settings {
         toml_conf,
         config_notes,
         control_token,
+        keys,
+        config_flag,
         proxy_limits,
         port,
         host,

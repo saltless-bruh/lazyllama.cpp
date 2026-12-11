@@ -1,5 +1,7 @@
 //! One authentication layer for the whole router, driven by the Appendix A policy table
 //! (REQ-SEC-001/002/004/005/011/015, REQ-PRX-016). Handlers contain no auth logic.
+use super::keys::KeyStore;
+use crate::config::KeyScope;
 use crate::error::{ApiError, ErrorCode};
 use crate::proxy::streaming::RequestId;
 use axum::extract::{ConnectInfo, Request, State};
@@ -12,35 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
-/// Removes known secret values and credential-shaped substrings from a log line (REQ-SEC-006/AC1).
-#[derive(Debug, Clone, Default)]
-pub struct Redactor {
-    secrets: Vec<String>,
-    bearer: Option<regex::Regex>,
-    query: Option<regex::Regex>,
-}
-impl Redactor {
-    pub fn new(secrets: Vec<String>) -> Self {
-        Self {
-            secrets: secrets.into_iter().filter(|s| !s.is_empty()).collect(),
-            bearer: regex::Regex::new(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+").ok(),
-            query: regex::Regex::new(r"([?&]token=)[^&\s]+").ok(),
-        }
-    }
-    pub fn redact(&self, line: &str) -> String {
-        let mut out = line.to_string();
-        for s in &self.secrets {
-            out = out.replace(s, "<redacted>");
-        }
-        if let Some(re) = &self.bearer {
-            out = re.replace_all(&out, "${1}<redacted>").into_owned();
-        }
-        if let Some(re) = &self.query {
-            out = re.replace_all(&out, "${1}<redacted>").into_owned();
-        }
-        out
-    }
-}
+pub use super::redact::Redactor;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Auth {
@@ -237,6 +211,8 @@ fn strip_query_token(uri: &Uri) -> Uri {
 
 pub struct AuthState {
     token: Option<String>,
+    /// Labeled keys (REQ-SEC-014), replaced live by a config reload.
+    keys: Arc<KeyStore>,
     /// The daemon's admin token; `None` on a listener without the admin API (nothing grants admin).
     admin_token: Option<String>,
     allow_query_token: bool,
@@ -260,7 +236,25 @@ impl AuthState {
         allow_query_token: bool,
         log: impl Fn(String) + Send + Sync + 'static,
     ) -> Arc<Self> {
+        Self::with_keys(
+            token,
+            admin_token,
+            KeyStore::default().into(),
+            allow_query_token,
+            log,
+        )
+    }
+
+    /// Like `with_admin`, also accepting the labeled `keys`.
+    pub fn with_keys(
+        token: Option<String>,
+        admin_token: Option<String>,
+        keys: Arc<KeyStore>,
+        allow_query_token: bool,
+        log: impl Fn(String) + Send + Sync + 'static,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            keys,
             token,
             admin_token,
             allow_query_token,
@@ -315,18 +309,30 @@ pub async fn middleware(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(bearer_from_header);
-    let bearer_valid = bearer.is_some_and(|t| token_matches(auth.token.as_deref(), t));
-    let admin = if req.extensions().get::<ConnectInfo<UdsPeer>>().is_some() {
-        AdminCred::Uds
-    } else if bearer.is_some_and(|t| token_matches(auth.admin_token.as_deref(), t)) {
-        AdminCred::Token
+    let key = bearer.and_then(|t| auth.keys.find(t));
+    let control_valid = bearer.is_some_and(|t| token_matches(auth.token.as_deref(), t));
+    let bearer_valid = control_valid || key.is_some();
+    let admin_valid = bearer.is_some_and(|t| token_matches(auth.admin_token.as_deref(), t));
+    let (admin, client) = if req.extensions().get::<ConnectInfo<UdsPeer>>().is_some() {
+        (AdminCred::Uds, "uds".to_string())
+    } else if admin_valid {
+        (AdminCred::Token, "admin".to_string())
+    } else if let Some(k) = key {
+        let admin = if k.scope == KeyScope::Admin {
+            AdminCred::Token
+        } else {
+            AdminCred::None
+        };
+        (admin, k.label)
+    } else if control_valid {
+        (AdminCred::None, "control-token".to_string())
     } else {
-        AdminCred::None
+        (AdminCred::None, "anonymous".to_string())
     };
     let query_valid =
         query_token(req.uri()).is_some_and(|t| token_matches(auth.token.as_deref(), &t));
     let presented = Presented {
-        token_configured: auth.token.is_some(),
+        token_configured: auth.token.is_some() || !auth.keys.is_empty(),
         bearer_valid,
         query_valid,
         allow_query: auth.allow_query_token,
@@ -337,7 +343,15 @@ pub async fn middleware(
             if query_valid {
                 *req.uri_mut() = strip_query_token(req.uri());
             }
-            next.run(req).await
+            let resp = next.run(req).await;
+            if policy.auth == Auth::Required {
+                // REQ-SEC-014/AC2: the label is the client identity; never the secret.
+                tracing::info!(
+                    "request: {method} {path} client={client} status={}",
+                    resp.status().as_u16()
+                );
+            }
+            resp
         }
         Err(ErrorCode::AuthRequired) => {
             let peer = req

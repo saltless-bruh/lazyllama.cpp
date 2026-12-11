@@ -153,8 +153,10 @@ pub fn router_with_admin(
 /// The full app (auth, request ids, routes) over `api`, logging auth decisions to its event channel.
 pub fn app(api: Arc<ControlApi>) -> Result<Router, String> {
     let log_tx = api.tx.clone();
-    let auth = crate::auth::AuthState::new(
+    let auth = crate::auth::AuthState::with_keys(
         api.control_token.clone(),
+        None,
+        api.keys.clone(),
         api.allow_query_token,
         move |line| {
             // ignored: a full or closed log channel drops the line; logging must never block or fail the caller
@@ -171,9 +173,10 @@ pub fn app_with_admin(
     admin_token: String,
 ) -> Result<Router, String> {
     let log_tx = api.tx.clone();
-    let auth = crate::auth::AuthState::with_admin(
+    let auth = crate::auth::AuthState::with_keys(
         api.control_token.clone(),
         Some(admin_token),
+        api.keys.clone(),
         api.allow_query_token,
         move |line| {
             // ignored: a full or closed log channel drops the line; logging must never block or fail the caller
