@@ -1047,7 +1047,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-PROF-010 — Model file validation
 > MUST · Verify: T · Phase: P4 · Tasks: T4.9
-- **AC1** IF a profile's model path is missing, unreadable, or does not start with the GGUF magic bytes, THEN the profile SHALL be unavailable with `MODEL_NOT_FOUND`. This check applies to profiles whose runtime LazyLlama manages; in external mode (`router_ini`/`router_base` set) model files are not judged. *(r2.11, CR-17)* (T)
+- **AC1** IF a profile's model path is missing, unreadable, or does not start with the GGUF magic bytes, THEN the profile SHALL be unavailable with `MODEL_NOT_FOUND`. This check applies to profiles whose runtime LazyLlama manages; in external mode (no managed runtime: `llama_server` unset, so the operator's router owns the model files) model files are not judged. *(r2.11, CR-17)* (T)
 
 #### REQ-PROF-011 — Process env overlay
 > MUST · Verify: T · Phase: P4 · Tasks: T4.10, T8.2 · DEC-13

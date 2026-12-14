@@ -98,7 +98,7 @@ Status: APPROVED (operator, 2026-12-14 — in session; option A; applied as r2.1
 CR-17 · 2026-12-14 · affects: REQ-PROF-010/AC1, REQ-PRX-014/AC2 · found in: T4.9
 Problem: REQ-PROF-010/AC1 makes a profile with a missing model file unavailable, and REQ-PRX-014/AC2 omits it from `/v1/models`. The protected P1 test `g1_auth::a_valid_bearer_is_accepted` expects `/v1/models` to list profile A with a missing `a.gguf`, under a v1 config with `router_base` (external mode: the operator's router owns the model files, possibly with paths LazyLlama cannot resolve). REQ-MIG-007 requires preserved behavior. T4.9 skips the model-file check when `router_ini`/`router_base` is set; no AC states that condition.
 Proposal (agent recommends A):
-- **A.** Add to REQ-PROF-010/AC1: "This check applies to profiles whose runtime LazyLlama manages; in external mode (`router_ini`/`router_base` set) model files are not judged." No test change.
+- **A.** Add to REQ-PROF-010/AC1: "This check applies to profiles whose runtime LazyLlama manages; in external mode (`router_ini`/`router_base` set) model files are not judged." Applied wording (r2.11): "in external mode (no managed runtime: `llama_server` unset, so the operator's router owns the model files)" — a managed runtime that reads a v1 `router_ini` still has its model files judged. No test change.
 - **B.** Keep the ACs; amend the protected G1 test fixture to create `a.gguf` with GGUF magic.
 Impact: A — one AC clarified; external-mode users see unchanged `/v1/models`. B — one protected test edited; external-mode profiles disappear when LazyLlama cannot see the file the external router loads.
 Status: APPROVED (operator, 2026-12-14 — in session; option A; applied as r2.11)
