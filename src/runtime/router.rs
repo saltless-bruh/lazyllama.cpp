@@ -195,7 +195,7 @@ pub fn ready_ids(body: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The router features read from a runtime's `--help` text (the full capability probe is T4.7).
+/// The router features of a `--help` text: a view of the capability set (`capability::from_help`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HelpFlags {
     /// Router mode with presets: `--models-preset` and `--models-max` are both listed.
@@ -206,13 +206,10 @@ pub struct HelpFlags {
 
 impl HelpFlags {
     pub fn from_help(text: &str) -> HelpFlags {
-        let lists = |flag: &str| {
-            text.split(|c: char| c.is_whitespace() || c == ',')
-                .any(|w| w == flag)
-        };
+        let caps = super::capability::from_help(text, "");
         HelpFlags {
-            native_router: lists("--models-preset") && lists("--models-max"),
-            no_autoload: lists("--no-models-autoload"),
+            native_router: caps.has("native_router"),
+            no_autoload: caps.has("no_autoload"),
         }
     }
 }

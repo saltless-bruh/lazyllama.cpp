@@ -1,7 +1,8 @@
 //! A profile resolved to what the runtime would get (REQ-PROF-009): args, effective env, model
 //! and a hash over all of it. Args come from the parameter registry (`model::params`); nothing
-//! here checks capabilities (T4.9 adds that) and flag spellings are the registry's primary
-//! ones until T4.5 and T4.7 switch to the spelling the probed `--help` shows.
+//! here checks capabilities (T4.9 adds that). `resolve_args` writes the registry's primary
+//! spelling; `resolve_args_with` writes the spelling the probed `--help` lists (REQ-RT-003).
+use super::capability::CapabilitySet;
 use super::env::{self, EffectiveEnv};
 use crate::config::{ConfigV2, Profile};
 use crate::model::params::{self, FlagSpec, Kind, OffValue, ParamSpec};
@@ -22,6 +23,10 @@ pub enum ResolveError {
         "profile param {param:?} needs the {capability:?} capability to pick its flag; the runtime is not probed yet"
     )]
     UnresolvedVariant { param: String, capability: String },
+    #[error(
+        "profile param {param:?} needs the flag {flag}, which the runtime's help lists only as a removed argument, and no other spelling of it is listed"
+    )]
+    FlagRemoved { param: String, flag: String },
     #[error("the resolved snapshot of the profile cannot be serialized: {0}")]
     Snapshot(#[from] serde_json::Error),
     #[error(
@@ -72,10 +77,8 @@ fn text(param: &str, v: &toml::Value) -> Result<String, ResolveError> {
 fn render(
     spec: &ParamSpec,
     v: &toml::Value,
+    flag: &str,
 ) -> Result<Vec<(String, Option<String>)>, ResolveError> {
-    let FlagSpec::Flag(flag) = spec.flag else {
-        return Ok(Vec::new());
-    };
     match (spec.kind, v) {
         (Kind::Bool, toml::Value::Boolean(on)) => {
             // An optimization that is on by default is switched off by its flag: `false` writes
@@ -127,8 +130,40 @@ fn extra_preset(extra: &[String]) -> Result<Vec<(String, String)>, ResolveError>
     Ok(out)
 }
 
+/// The spelling of a param's flag that the probed help lists. The primary spelling stays when
+/// the help lists it or does not mention it. When the help lists it only as removed, the first
+/// live alias is used; an opposite switch (`--mmap` for `--no-mmap`) is never taken for a bool.
+fn spelling<'a>(
+    spec: &'a ParamSpec,
+    primary: &'a str,
+    caps: Option<&CapabilitySet>,
+) -> Result<&'a str, ResolveError> {
+    let Some(caps) = caps.filter(|c| c.is_removed(primary)) else {
+        return Ok(primary);
+    };
+    let alias = spec
+        .aliases
+        .iter()
+        .copied()
+        .filter(|_| spec.kind != Kind::Bool)
+        .find(|a| caps.is_live(a));
+    alias.ok_or_else(|| ResolveError::FlagRemoved {
+        param: spec.name.into(),
+        flag: primary.into(),
+    })
+}
+
+/// As `resolve_args`, with the flag spellings that the probed `caps` list (REQ-RT-003).
+pub fn resolve_args_with(p: &Profile, caps: &CapabilitySet) -> Result<ResolvedArgs, ResolveError> {
+    resolve(p, Some(caps))
+}
+
 /// Registry params of a profile as arguments, then its `extra_args`.
 pub fn resolve_args(p: &Profile) -> Result<ResolvedArgs, ResolveError> {
+    resolve(p, None)
+}
+
+fn resolve(p: &Profile, caps: Option<&CapabilitySet>) -> Result<ResolvedArgs, ResolveError> {
     let mut out = ResolvedArgs::default();
     for (name, value) in &p.params {
         let spec = params::lookup(name).ok_or_else(|| ResolveError::UnknownParam(name.clone()))?;
@@ -138,7 +173,10 @@ pub fn resolve_args(p: &Profile) -> Result<ResolvedArgs, ResolveError> {
                 capability: cap.into(),
             });
         }
-        let flags = render(spec, value)?;
+        let FlagSpec::Flag(primary) = spec.flag else {
+            continue; // an env param goes to the env
+        };
+        let flags = render(spec, value, spelling(spec, primary, caps)?)?;
         for (flag, val) in &flags {
             out.args.push(flag.clone());
             out.args.extend(val.clone());

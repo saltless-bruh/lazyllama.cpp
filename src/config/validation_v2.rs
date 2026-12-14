@@ -7,6 +7,7 @@ use super::schema_v2::ConfigV2;
 use super::schema_v2_defs::RUNTIME_TYPE_LLAMA_CPP;
 use super::validation::ConfigError;
 use crate::model::params;
+use crate::runtime::capability::KNOWN_CAPABILITIES;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -263,6 +264,18 @@ fn validate_runtimes_and_profiles(cfg: &ConfigV2, file: &Path) -> Result<(), Con
             "\"llama.cpp\"",
             format!("{:?}", r.kind),
         )?;
+        if let Some(bad) = r
+            .capability_overrides
+            .keys()
+            .find(|k| !KNOWN_CAPABILITIES.contains(&k.as_str()))
+        {
+            return Err(ConfigError::at(
+                file,
+                &format!("runtimes.{id}.capability_overrides.{bad}"),
+                &format!("a capability name: {}", KNOWN_CAPABILITIES.join(", ")),
+                format!("{bad:?}"),
+            ));
+        }
     }
     for (id, p) in &cfg.profiles {
         require(

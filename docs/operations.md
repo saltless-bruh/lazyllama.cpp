@@ -42,6 +42,16 @@ The generated preset carries each profile's typed params and its `extra_args` (`
 cannot carry (a stray value in `extra_args`, the same key twice, a param whose flag the runtime has
 not been probed for) stops the start with an error that names it.
 
+Before each start the daemon probes the runtime (REQ-RT-003): `--help` and `--version` run with the
+runtime's own hermetic env and the `STARTUP_MS` budget (a probe that does not answer is killed, and the
+start fails with `RUNTIME_START_FAILED` and the reason), the `moe_trace` executable is looked for, and
+the server file and the `libggml*`/`libllama*` files next to it are read for the env names of the
+registry. Each capability keeps its provenance (`probe:help`, `probe:binary`, `probe:api`, `override`)
+and the evidence line. `[runtimes.<id>] capability_overrides = { cpu_moe = true }` sets a capability
+with provenance `override`; a name that is not a capability is a config error. Flags are written with
+the spelling the probed help lists: a flag that the help lists only as a removed argument (for example
+`--draft-max`, now `--spec-draft-n-max`) is never written.
+
 The runtime starts with a hermetic environment (REQ-RT-021): only `PATH`, `HOME`, `LANG`, `LC_*` and
 `TZ` from the daemon, then the runtime's `env` table, then the profile's `process_env` (later wins).
 Anything else set in the daemon's environment (for example `CUDA_VISIBLE_DEVICES` in a systemd unit)

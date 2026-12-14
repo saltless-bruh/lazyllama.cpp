@@ -3,6 +3,8 @@
 //! resident unit, `env` builds the hermetic environment (REQ-RT-001, -020, -021).
 pub mod backend;
 pub mod capability;
+mod capability_help;
+mod capability_probe;
 pub mod env;
 pub mod guard;
 pub mod health;

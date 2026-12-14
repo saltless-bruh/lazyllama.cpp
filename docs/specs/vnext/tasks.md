@@ -574,7 +574,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** use the same conversion in memory when a v1 file is loaded (with the REQ-CFG-005/AC1 deprecation warning), so v1 configs keep working until v1.0 (REQ-MIG-007/AC7).
   - **Done when:** `known-good.ini` plus a v1 config migrate to a valid v2, and the generated preset is semantically equal to the original (the REQ-CFG-010/AC2 property over generated INIs as well); backups exist; the write is atomic; a v1 file still starts the daemon.
 
-- [ ] **T4.7 — Capability discovery and upstream fixtures** `[HW]` capture
+- [x] **T4.7 — Capability discovery and upstream fixtures** `[HW]` capture (operator captured `upstream/8cef8201a` in c26aba3)
   - **Reqs:** REQ-RT-003, REQ-RT-004, REQ-RT-005, REQ-TST-001
   - **Depends:** T4.4
   - **Files:** `src/runtime/capability.rs`, `tests/fixtures/runtimes/upstream/<commit>/{help,version,models.json}`
