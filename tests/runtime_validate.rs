@@ -751,50 +751,13 @@ async fn a_profile_that_fails_validation_is_unavailable_with_the_capability_code
 
 // ---------------------------------------------------------------- the daemon
 
-/// Verifies: REQ-CFG-006/AC2, REQ-PRX-014/AC2
-#[tokio::test]
-async fn a_daemon_with_a_missing_model_starts_and_reports_it() {
-    // The daemon owns the profile's model file here (no `router_ini`, no `router_base`).
-    let models = tempfile::tempdir().unwrap();
-    let good = gguf(models.path(), "good.gguf", b"GGUF..");
-    let d = common::DaemonProc::start_setsid(&format!(
-        "[profiles.good]\nmodel = \"{}\"\nest_vram_gb = 1.0\nest_ram_gb = 1.0\n\n\
-         [profiles.gone]\nmodel = \"{}/gone.gguf\"\nest_vram_gb = 1.0\nest_ram_gb = 1.0\n",
-        good.display(),
-        models.path().display()
-    ));
-    assert_eq!(
-        d.wait_healthz(Duration::from_secs(10)).await,
-        200,
-        "{}",
-        d.log()
-    );
-    let st: Value = reqwest::get(d.url("/v1/status"))
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(st["unavailable"].as_array().unwrap().len(), 1, "{st}");
-    assert_eq!(st["unavailable"][0]["id"], "gone", "{st}");
-    assert_eq!(st["unavailable"][0]["code"], "MODEL_NOT_FOUND", "{st}");
-    let models: Value = reqwest::get(d.url("/v1/models"))
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(ids(&models), ["good"], "{models}");
-}
-
-/// Verifies: REQ-PROF-010/AC1, REQ-PRX-014/AC1
+/// Verifies: REQ-CFG-006/AC2, REQ-PROF-010/AC1, REQ-PRX-014/AC2
 ///
-/// REQ-PROF-010/AC1 (r2.11, CR-17): in external mode model files are not judged.
+/// REQ-PROF-010/AC1 (r2.11, CR-17): a managed daemon owns its model files and judges them, also
+/// when it reads the operator's v1 `router_ini` (the managed rig has `llama_server` and
+/// `router_ini`; its profile `A` names `a.gguf`, which does not exist).
 #[tokio::test]
-async fn with_an_external_router_the_profile_files_are_not_judged() {
-    // `router_ini` names the operator's own preset: the daemon does not know where the
-    // router finds its models, so a path in the profile proves nothing (the managed rig's
-    // profile `A` names `a.gguf`, which does not exist).
+async fn a_managed_daemon_with_a_missing_model_starts_and_reports_it() {
     let m = start_managed("", &[]);
     assert_eq!(
         m.d.wait_healthz(Duration::from_secs(10)).await,
@@ -808,8 +771,41 @@ async fn with_an_external_router_the_profile_files_are_not_judged() {
         .json()
         .await
         .unwrap();
-    assert_eq!(st["unavailable"], json!([]), "{st}");
+    assert_eq!(st["unavailable"].as_array().unwrap().len(), 1, "{st}");
+    assert_eq!(st["unavailable"][0]["id"], "A", "{st}");
+    assert_eq!(st["unavailable"][0]["code"], "MODEL_NOT_FOUND", "{st}");
     let models: Value = reqwest::get(m.d.url("/v1/models"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ids(&models), Vec::<String>::new(), "{models}");
+}
+
+/// Verifies: REQ-PROF-010/AC1, REQ-PRX-014/AC1
+///
+/// REQ-PROF-010/AC1 (r2.11, CR-17): in external mode (no managed runtime: `llama_server`
+/// unset) model files are not judged, so the profiles of a v1 config stay listed.
+#[tokio::test]
+async fn in_external_mode_the_profile_files_are_not_judged() {
+    let d = common::DaemonProc::start_setsid(
+        "[profiles.A]\nmodel = \"/nowhere/a.gguf\"\nest_vram_gb = 1.0\nest_ram_gb = 1.0\n",
+    );
+    assert_eq!(
+        d.wait_healthz(Duration::from_secs(10)).await,
+        200,
+        "{}",
+        d.log()
+    );
+    let st: Value = reqwest::get(d.url("/v1/status"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(st["unavailable"], json!([]), "{st}");
+    let models: Value = reqwest::get(d.url("/v1/models"))
         .await
         .unwrap()
         .json()
@@ -831,7 +827,7 @@ async fn a_reload_that_flips_serve_or_the_model_path_changes_models_at_once() {
     let cfg = |serve: bool, model: &Path| {
         format!(
             "schema_version = 2\n[daemon]\nport = {port}\nservice_name = \"lazyllama-test-none\"\n\
-             runtime_process_mode = \"external\"\n[upstream]\nport = {upstream}\n[security]\nrequire_auth = false\n\
+             [upstream]\nport = {upstream}\n[security]\nrequire_auth = false\n\
              [runtimes.r]\ntype = \"llama.cpp\"\nserver = {}\n\
              [profiles.A]\nruntime = \"r\"\nmodel = {}\nserve = {serve}\n",
             q(&server),

@@ -38,12 +38,12 @@ pub(crate) struct HostScan {
     pub(crate) gpu_probe_note: Option<String>,
 }
 
-/// Does this daemon own the profiles' model files? Not when the operator's own router preset
-/// (`router_ini`) or an external router (`router_base`, with no runtime managed here) loads
-/// them: their paths are then labels, and a missing file is not judged (REQ-PROF-010/AC1 as
-/// amended in r2.11, CR-17).
-fn owns_model_files(cfg: &ConfigV2, managed: bool) -> bool {
-    cfg.legacy.router_ini.is_none() && (managed || cfg.legacy.router_base.is_none())
+/// Does this daemon own the profiles' model files? Yes when it manages the runtime, also when
+/// it reads the operator's v1 `router_ini`. In external mode (no managed runtime) another
+/// process loads them: their paths are labels, and a missing file is not judged
+/// (REQ-PROF-010/AC1 as amended in r2.11, CR-17).
+fn owns_model_files(managed: bool) -> bool {
+    managed
 }
 
 /// Oracle and availability metadata per profile, in the shape `control_api` consumes.
@@ -63,7 +63,7 @@ pub(crate) fn profile_metas(
                     est_ram_gb: p.est_ram_gb,
                     serve: p.serve,
                     profile: Some(p.clone()),
-                    files_authoritative: owns_model_files(cfg, managed),
+                    files_authoritative: owns_model_files(managed),
                     server: cfg.runtimes.get(&p.runtime).map(|r| r.server.clone()),
                 },
             )
