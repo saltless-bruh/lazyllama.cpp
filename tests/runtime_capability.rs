@@ -52,6 +52,32 @@ impl FakeDir {
     }
 }
 
+/// `probe`, retried while the kernel says "Text file busy" (ETXTBSY). A test writes a script or
+/// copies the fake and runs it at once; another test thread that forks at that moment holds a
+/// copy of the still-open write descriptor until its own `exec`, and `exec` of the new file
+/// fails for that short time. The retry covers only a spawn that never ran the file, so it
+/// proves nothing less: any other result, including a timeout, is returned as it is.
+async fn probe_exec(
+    bin: &Path,
+    env: &EffectiveEnv,
+    bench: Option<&Path>,
+    trace: Option<&Path>,
+) -> Result<CapabilitySet, ProbeError> {
+    const ETXTBSY: i32 = 26;
+    let mut tries = 0;
+    loop {
+        match probe(bin, env, bench, trace).await {
+            Err(ProbeError::Spawn { source, .. })
+                if source.raw_os_error() == Some(ETXTBSY) && tries < 100 =>
+            {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// An executable shell script in a fresh temp dir.
 fn script(body: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -205,9 +231,13 @@ async fn id_and_path_never_change_the_set() {
     let (_k2, upstream_with) = FakeDir::new("upstream", &with_moe, &ver);
     let (_k3, codacus_without) = FakeDir::new("codacus-perf", &without, &ver);
 
-    let a = probe(&codacus_with, &no_env(), None, None).await.unwrap();
-    let b = probe(&upstream_with, &no_env(), None, None).await.unwrap();
-    let c = probe(&codacus_without, &no_env(), None, None)
+    let a = probe_exec(&codacus_with, &no_env(), None, None)
+        .await
+        .unwrap();
+    let b = probe_exec(&upstream_with, &no_env(), None, None)
+        .await
+        .unwrap();
+    let c = probe_exec(&codacus_without, &no_env(), None, None)
         .await
         .unwrap();
     assert_eq!(a, b, "same help, different path");
@@ -322,7 +352,9 @@ async fn probe_reads_version_trace_binary_and_env_names() {
     std::fs::write(&trace, b"x").unwrap();
     std::fs::set_permissions(&trace, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let set = probe(&bin, &no_env(), None, Some(&trace)).await.unwrap();
+    let set = probe_exec(&bin, &no_env(), None, Some(&trace))
+        .await
+        .unwrap();
     assert_eq!(set.build(), Some("7 (abc1234)"));
     let t = set.get("moe_trace").unwrap();
     assert!(t.present);
@@ -336,7 +368,7 @@ async fn probe_reads_version_trace_binary_and_env_names() {
     assert!(!set.has("expert_prefetch_env"));
     assert!(set.get("expert_prefetch_env").unwrap().evidence.is_some());
 
-    let none = probe(&bin, &no_env(), None, None).await.unwrap();
+    let none = probe_exec(&bin, &no_env(), None, None).await.unwrap();
     assert!(!none.has("moe_trace"));
     assert!(none.get("moe_trace").unwrap().evidence.is_some());
 }
@@ -361,7 +393,7 @@ async fn probe_uses_the_hermetic_env() {
         &BTreeMap::new(),
     )
     .0;
-    probe(&bin, &eff, None, None).await.unwrap();
+    probe_exec(&bin, &eff, None, None).await.unwrap();
     let seen = std::fs::read_to_string(&out).unwrap();
     let names: Vec<&str> = seen.lines().filter_map(|l| l.split('=').next()).collect();
     assert!(names.contains(&"LLAMA_ARG_THREADS"));
@@ -377,7 +409,7 @@ async fn probe_uses_the_hermetic_env() {
 #[tokio::test]
 async fn failing_help_probe_reports_stderr() {
     let (_k, bin) = script("echo 'cannot start: bad driver' >&2\nexit 3");
-    let err = probe(&bin, &no_env(), None, None).await.unwrap_err();
+    let err = probe_exec(&bin, &no_env(), None, None).await.unwrap_err();
     assert!(
         matches!(err, ProbeError::Exit { code: Some(3), .. }),
         "{err:?}"
@@ -419,7 +451,7 @@ async fn hanging_help_probe_times_out_and_marks_runtime_unavailable() {
     );
 
     let t0 = Instant::now();
-    let err = probe(&bin, &no_env(), None, None).await.unwrap_err();
+    let err = probe_exec(&bin, &no_env(), None, None).await.unwrap_err();
     let took = t0.elapsed();
     assert!(matches!(err, ProbeError::Timeout { .. }), "{err:?}");
     assert!(
@@ -453,7 +485,7 @@ async fn hanging_probe_leaves_no_child_of_the_probe_alive() {
         "echo $$ >> {p}\nsleep 3600 &\necho $! >> {p}\nwait",
         p = pids.display()
     ));
-    let err = probe(&bin, &no_env(), None, None).await.unwrap_err();
+    let err = probe_exec(&bin, &no_env(), None, None).await.unwrap_err();
     assert!(matches!(err, ProbeError::Timeout { .. }), "{err:?}");
     let text = std::fs::read_to_string(&pids).unwrap();
     let all: Vec<u32> = text.lines().filter_map(|l| l.trim().parse().ok()).collect();
