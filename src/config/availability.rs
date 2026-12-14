@@ -63,6 +63,16 @@ fn model_check(model: &Path) -> Check {
     }
 }
 
+/// Is a profile usable: its runtime binary (when known) and its model file? The one check for
+/// the config path (`availability`) and the control API (`/v1/models`, `/v1/status`), so both
+/// give the same answer. The runtime is checked first: without it the model does not matter.
+pub fn profile_check(model: &Path, server: Option<&Path>) -> Check {
+    if let Some(server) = server {
+        runtime_check(server)?;
+    }
+    model_check(model)
+}
+
 pub fn availability(cfg: &ConfigV2) -> Availability {
     Availability {
         runtimes: cfg

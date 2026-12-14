@@ -30,7 +30,7 @@ pub mod v2 {
     pub use super::schema_v2_defs::*;
 }
 
-pub use availability::{Availability, Check, Unavailable, availability};
+pub use availability::{Availability, Check, Unavailable, availability, profile_check};
 pub use keys::{ResolvedKey, resolve_keys};
 pub use loader::{
     Env, client_bearer, expand_path, load, parse, parse_v2, resolve_control_token,

@@ -23,6 +23,7 @@ pub mod process;
 mod reconcile;
 pub mod resolved;
 pub mod router;
+pub mod validate;
 
 pub use launch::router_args;
 pub use lifecycle::{ManagedCfg, Runtime};

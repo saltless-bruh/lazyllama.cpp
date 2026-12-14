@@ -50,6 +50,10 @@ pub(crate) fn profile_metas(cfg: &ConfigV2) -> HashMap<String, control_api::Prof
                     offload: cfg.legacy.offload_profiles.contains(id),
                     est_vram_gb: p.est_vram_gb,
                     est_ram_gb: p.est_ram_gb,
+                    serve: p.serve,
+                    files_authoritative: cfg.legacy.router_ini.is_none()
+                        && cfg.legacy.router_base.is_none(),
+                    server: cfg.runtimes.get(&p.runtime).map(|r| r.server.clone()),
                 },
             )
         })

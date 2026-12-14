@@ -1,6 +1,6 @@
 //! A profile resolved to what the runtime would get (REQ-PROF-009): args, effective env, model
 //! and a hash over all of it. Args come from the parameter registry (`model::params`); nothing
-//! here checks capabilities (T4.9 adds that). `resolve_args` writes the registry's primary
+//! here checks capabilities: `validate::profile` (T4.9) does, before anything is started. `resolve_args` writes the registry's primary
 //! spelling; `resolve_args_with` writes the spelling the probed `--help` lists (REQ-RT-003).
 use super::capability::CapabilitySet;
 use super::env::{self, EffectiveEnv};
@@ -74,7 +74,7 @@ fn text(param: &str, v: &toml::Value) -> Result<String, ResolveError> {
 }
 
 /// The flag or flags of one param. `Ok(None)` for an env param (it goes to the env).
-fn render(
+pub(super) fn render(
     spec: &ParamSpec,
     v: &toml::Value,
     flag: &str,
@@ -103,7 +103,7 @@ fn render(
 }
 
 /// A token that starts a flag: `-x` or `--long`, not a negative number.
-fn is_flag(t: &str) -> bool {
+pub(super) fn is_flag(t: &str) -> bool {
     t.len() > 1 && t.starts_with('-') && t.parse::<f64>().is_err()
 }
 
@@ -133,7 +133,7 @@ fn extra_preset(extra: &[String]) -> Result<Vec<(String, String)>, ResolveError>
 /// The spelling of a param's flag that the probed help lists. The primary spelling stays when
 /// the help lists it or does not mention it. When the help lists it only as removed, the first
 /// live alias is used; an opposite switch (`--mmap` for `--no-mmap`) is never taken for a bool.
-fn spelling<'a>(
+pub(super) fn spelling<'a>(
     spec: &'a ParamSpec,
     primary: &'a str,
     caps: Option<&CapabilitySet>,

@@ -8,7 +8,8 @@ use super::fingerprint::{self, Fingerprint};
 use super::instances::{Instances, ResidentUnit};
 use super::launch::{router_args, single_model_args};
 use super::preset::{self, PresetEntry, PresetFormat};
-use super::resolved::{ResolvedArgs, resolve_args_with};
+use super::resolved::ResolvedArgs;
+use super::validate::{self, ServeMode};
 use std::ffi::OsString;
 
 impl Instances {
@@ -70,7 +71,7 @@ impl Instances {
                 .profiles
                 .get(id)
                 .ok_or_else(|| StartError::Unit(format!("unknown profile {id:?}")))?;
-            let args = resolve_args_with(p, &caps).map_err(|e| StartError::Unit(e.to_string()))?;
+            let args = validate::profile(p, &caps, ServeMode::Single)?;
             single_model_args(&p.model.to_string_lossy(), id, &args.args, port, &key_file)
         };
         if caps.has("native_router") && !caps.has("no_autoload") {
@@ -107,9 +108,13 @@ impl Instances {
             if env.hash() != unit.env_hash {
                 continue; // another env group: it gets its own preset and its own start
             }
-            // A setting the preset cannot carry is an error that names it, never a silent drop.
-            let a = resolve_args_with(p, caps).map_err(|e| {
-                StartError::Unit(format!("profile {id:?} cannot go into the preset: {e}"))
+            // A setting the runtime cannot take, or the preset cannot carry, is an error that
+            // names it, never a silent drop (REQ-RT-008). Nothing has been started yet.
+            let a = validate::profile(p, caps, ServeMode::Router).map_err(|mut e| {
+                for (param, reason) in e.params.iter_mut().zip(e.reasons.iter_mut()) {
+                    *reason = format!("profile {id:?}: {param}: {reason}");
+                }
+                e
             })?;
             resolved.push((id.clone(), p.model.clone(), a));
         }

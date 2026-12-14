@@ -113,6 +113,9 @@ mod tests {
             offload,
             est_vram_gb: v,
             est_ram_gb: r,
+            serve: true,
+            server: None,
+            files_authoritative: false,
         }
     }
 

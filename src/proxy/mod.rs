@@ -43,6 +43,22 @@ pub struct ProfileMeta {
     pub est_vram_gb: Option<f64>,
     #[serde(default)]
     pub est_ram_gb: Option<f64>,
+    /// `serve = false` keeps the profile out of `/v1/models` and refuses requests for it
+    /// (REQ-PROF-007).
+    #[serde(default = "serve_default")]
+    pub serve: bool,
+    /// The runtime binary of the profile; availability needs it (REQ-PRX-014/AC1).
+    #[serde(default)]
+    pub server: Option<std::path::PathBuf>,
+    /// Are `model` and `server` the files this daemon runs? Not when an external router
+    /// (`router_ini`, `router_base`) owns the models: the profile's path is then only a label
+    /// for the oracle, so a missing file says nothing about the profile (INV-18).
+    #[serde(default = "serve_default")]
+    pub files_authoritative: bool,
+}
+
+fn serve_default() -> bool {
+    true
 }
 
 pub struct ControlApi {

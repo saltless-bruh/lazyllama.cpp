@@ -587,7 +587,11 @@ async fn a_runtime_without_the_flag_is_not_given_it() {
     // The default help lists the router flags but not `--no-models-autoload`.
     let none = ShortDir::new("hp");
     let help = none.0.join("help.txt");
-    std::fs::write(&help, "  --models-preset PATH  p\n  --models-max N  m\n").unwrap();
+    std::fs::write(
+        &help,
+        "  --models-preset PATH  p\n  --models-max N  m\n  -c, --ctx-size N  ctx\n  -ngl, --n-gpu-layers N  l\n",
+    )
+    .unwrap();
     let r = rig(&help, SCENARIO, None);
     r.inst
         .start_main(r.inst.unit_for(R1, None).unwrap())
@@ -723,7 +727,11 @@ async fn single_model_argv_has_alias() {
     // Help text of a runtime with no router.
     let d = ShortDir::new("hs");
     let help = d.0.join("help.txt");
-    std::fs::write(&help, "  --alias STRING  set alias\n  --host HOST  h\n").unwrap();
+    std::fs::write(
+        &help,
+        "  --alias STRING  set alias\n  --host HOST  h\n  -c, --ctx-size N  ctx\n",
+    )
+    .unwrap();
     let r = rig(&help, "", None);
     r.inst
         .start_main(r.inst.unit_for(R1, Some("A")).unwrap())

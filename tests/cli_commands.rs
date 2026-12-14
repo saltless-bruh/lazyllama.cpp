@@ -8,7 +8,18 @@ use std::path::Path;
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-const PROFILE: &str = "[profiles.A]\nmodel = \"a.gguf\"\nest_vram_gb = 1.0\nest_ram_gb = 1.0\n";
+/// A profile `A` with a model file on disk: the daemon lists only available profiles
+/// (REQ-PRX-014/AC1), and it owns this file because the config names no external router.
+fn profile() -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("a.gguf");
+    std::fs::write(&model, b"GGUF").unwrap();
+    std::mem::forget(dir); // lives as long as the test process; removed with /tmp
+    format!(
+        "[profiles.A]\nmodel = \"{}\"\nest_vram_gb = 1.0\nest_ram_gb = 1.0\n",
+        model.display()
+    )
+}
 
 fn cli(home: &Path, run: &Path, args: &[&str]) -> Output {
     assert_cmd::Command::cargo_bin("lazyllama")
@@ -36,7 +47,7 @@ fn json(o: &Output) -> serde_json::Value {
 }
 
 async fn daemon() -> DaemonProc {
-    let d = DaemonProc::start_setsid(PROFILE);
+    let d = DaemonProc::start_setsid(&profile());
     assert_eq!(
         d.wait_healthz(Duration::from_secs(10)).await,
         200,

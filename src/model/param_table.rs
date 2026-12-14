@@ -133,3 +133,55 @@ pub static PARAMS: &[ParamSpec] = &[
     .needs("expert_prefetch_env")
     .off(Unset),
 ];
+
+/// Keys that only a router preset section takes: they are not command-line options, so the
+/// `--help` does not list them (upstream `tools/server/README.md`, "Model presets": "options
+/// exclusive to presets"). `extra_args` may carry them in router mode.
+pub static PRESET_ONLY_FLAGS: &[&str] = &["--load-on-startup", "--stop-timeout"];
+
+/// Sampler options of the runtime (the `sampling params` section of `llama-server --help`,
+/// 8cef8201a). They are not profile params: a router preset section ignores them, and each
+/// request carries its own (REQ-RT-008/AC3). `validate::profile` rejects them in router mode.
+pub static SAMPLER_FLAGS: &[&str] = &[
+    "--samplers",
+    "-s",
+    "--seed",
+    "--sampler-seq",
+    "--sampling-seq",
+    "--ignore-eos",
+    "--temp",
+    "--temperature",
+    "--top-k",
+    "--top-p",
+    "--min-p",
+    "--top-nsigma",
+    "--top-n-sigma",
+    "--xtc-probability",
+    "--xtc-threshold",
+    "--typical",
+    "--typical-p",
+    "--repeat-last-n",
+    "--repeat-penalty",
+    "--presence-penalty",
+    "--frequency-penalty",
+    "--dry-multiplier",
+    "--dry-base",
+    "--dry-allowed-length",
+    "--dry-penalty-last-n",
+    "--dry-sequence-breaker",
+    "--adaptive-target",
+    "--adaptive-decay",
+    "--dynatemp-range",
+    "--dynatemp-exp",
+    "--mirostat",
+    "--mirostat-lr",
+    "--mirostat-ent",
+    "-l",
+    "--logit-bias",
+    "--grammar",
+    "--grammar-file",
+    "-j",
+    "--json-schema",
+    "-jf",
+    "--json-schema-file",
+];

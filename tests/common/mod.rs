@@ -49,6 +49,9 @@ pub fn profile() -> ProfileMeta {
         offload: false,
         est_vram_gb: Some(0.1),
         est_ram_gb: Some(0.1),
+        serve: true,
+        server: None,
+        files_authoritative: false,
     }
 }
 

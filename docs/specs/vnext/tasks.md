@@ -587,7 +587,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Files:** `src/runtime/fingerprint.rs`
   - **Done when:** fixture tests yield the expected fields, each with its source, and `null` for unknowable ones (T4.10 surfaces them in the CLI).
 
-- [ ] **T4.9 — Profile validation and availability** · *test-first*
+- [x] **T4.9 — Profile validation and availability** · *test-first*
   - **Reqs:** REQ-RT-008, REQ-PROF-010, REQ-PRX-014, REQ-PROF-007, REQ-CFG-006, REQ-PRX-015
   - **Depends:** T4.7
   - **Files:** `src/runtime/validate.rs`, `src/proxy/openai.rs`

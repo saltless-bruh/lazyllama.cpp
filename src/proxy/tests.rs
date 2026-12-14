@@ -17,6 +17,9 @@ fn meta(model: &str, offload: bool, v: Option<f64>, r: Option<f64>) -> ProfileMe
         offload,
         est_vram_gb: v,
         est_ram_gb: r,
+        serve: true,
+        server: None,
+        files_authoritative: false,
     }
 }
 
@@ -164,15 +167,24 @@ async fn healthz_is_200() {
     );
 }
 
-/// Verifies: REQ-MIG-002/AC1, REQ-MIG-002/AC2, REQ-TST-002/AC1
+/// Verifies: REQ-MIG-002/AC1, REQ-MIG-002/AC2, REQ-TST-002/AC1, REQ-PRX-014/AC1, REQ-PRX-014/AC2
 #[tokio::test]
-async fn pins_bd28_models_lists_every_configured_profile() {
-    // Known defect BD-28 (baseline/DEFECTS.md): pinned so a fix shows up as a deliberate
-    // snapshot change, not endorsed as correct (REQ-MIG-002/AC3).
-
+async fn bd28_models_lists_only_available_profiles() {
+    // Known defect BD-28 (baseline/DEFECTS.md), fixed by T4.9: the list was every configured
+    // profile; it is now the served profiles whose model file exists. This is the deliberate
+    // change of the pin (REQ-MIG-002/AC3).
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("a.gguf");
+    std::fs::write(&model, b"GGUF").unwrap();
+    let mut on_disk = fits();
+    on_disk.model = model.display().to_string();
+    on_disk.files_authoritative = true;
+    let mut gone = fits();
+    gone.model = dir.path().join("b.gguf").display().to_string();
+    gone.files_authoritative = true;
     let r = rig(
         scenario("control-api-legacy.toml"),
-        &[("A", fits()), ("B", fits())],
+        &[("A", on_disk), ("B", gone)],
         None,
     )
     .await;
@@ -193,7 +205,7 @@ async fn pins_bd28_models_lists_every_configured_profile() {
         .map(|m| m["id"].as_str().unwrap())
         .collect();
     ids.sort();
-    assert_eq!(ids, ["A", "B"]);
+    assert_eq!(ids, ["A"]);
     assert!(
         v["data"]
             .as_array()
