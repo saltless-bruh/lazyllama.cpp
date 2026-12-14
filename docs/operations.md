@@ -72,6 +72,13 @@ the `GGUF` magic bytes. The daemon starts either way (REQ-CFG-006/AC2): an unava
 `serve = false` is also left out, and a request for it (chat, `/v1/ensure`, `/v1/ensure/stream`)
 gets 404 `MODEL_NOT_FOUND`. A config reload applies `serve` and model path changes at once.
 
+`/v1/status.unavailable` is always a list (empty when every profile is usable). If the availability
+check itself cannot finish (its blocking task was lost), the status has no `unavailable` key and
+carries `unavailable_error` with the reason instead: an absent list means "not measured", never
+"none". The capability judgement uses the capabilities of the last probe, which stay until the next
+runtime start: a changed `server` path or a rebuilt binary is judged only after the runtime is
+restarted. Until a runtime has been probed, its profiles are not judged for capabilities.
+
 The runtime starts with a hermetic environment (REQ-RT-021): only `PATH`, `HOME`, `LANG`, `LC_*` and
 `TZ` from the daemon, then the runtime's `env` table, then the profile's `process_env` (later wins).
 Anything else set in the daemon's environment (for example `CUDA_VISIBLE_DEVICES` in a systemd unit)
