@@ -16,6 +16,8 @@ use tokio::sync::{Mutex, mpsc};
 use crate::events::Event;
 
 pub mod auth;
+mod availability;
+mod catalog;
 mod ensure;
 mod envelope;
 mod health;
@@ -27,6 +29,7 @@ pub mod streaming;
 #[cfg(test)]
 mod tests;
 
+pub use catalog::Catalog;
 pub use ensure::{EnsureOutcome, EnsureRequest, EnsureResponse, ProgressSink, Stage, StatusOut};
 pub use routes::{HANDLER_PATHS, app, app_with_admin, router, router_with_admin, serve};
 use streaming::ProxyLimits;
@@ -55,6 +58,9 @@ pub struct ProfileMeta {
     /// for the oracle, so a missing file says nothing about the profile (INV-18).
     #[serde(default = "serve_default")]
     pub files_authoritative: bool,
+    /// The profile itself, for validation against the probed capabilities (REQ-RT-008).
+    #[serde(default)]
+    pub profile: Option<crate::config::Profile>,
 }
 
 fn serve_default() -> bool {
@@ -62,7 +68,9 @@ fn serve_default() -> bool {
 }
 
 pub struct ControlApi {
-    profiles: HashMap<String, ProfileMeta>,
+    profiles: Catalog,
+    /// What each probed runtime can do, for the availability of its profiles.
+    board: crate::runtime::board::CapabilityBoard,
     router_base: String,                  // e.g. http://127.0.0.1:8080
     infer_bearer: Option<String>,         // bearer the router expects, if any
     keys: std::sync::Arc<keys::KeyStore>, // labeled keys, replaced by a config reload
@@ -116,7 +124,8 @@ impl ControlApi {
         tx: mpsc::Sender<Event>,
     ) -> Result<Self, String> {
         Ok(Self {
-            profiles,
+            profiles: Catalog::new(profiles),
+            board: crate::runtime::board::CapabilityBoard::default(),
             router_base,
             infer_bearer,
             control_token,
@@ -133,6 +142,17 @@ impl ControlApi {
             load_budget: std::time::Duration::from_millis(crate::config::MODEL_LOAD_MS),
             loaded: None,
         })
+    }
+
+    /// The probed capabilities that availability judges profiles by (REQ-PRX-014/AC2).
+    pub fn capability_board(mut self, board: crate::runtime::board::CapabilityBoard) -> Self {
+        self.board = board;
+        self
+    }
+
+    /// The profile table, shared with the config reload.
+    pub fn catalog(&self) -> Catalog {
+        self.profiles.clone()
     }
 
     /// Proxy timeouts and body limit (REQ-PRX-010, REQ-PRX-017); rebuilds the upstream client.

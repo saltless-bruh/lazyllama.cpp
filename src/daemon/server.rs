@@ -66,6 +66,8 @@ pub struct Shared {
     pub stopping: std::sync::atomic::AtomicBool,
     /// Config revision, pending restarts and the last reload error (REQ-CFG-011).
     pub config: super::reload::ConfigStatus,
+    /// What each probed runtime can do, for the availability of its profiles.
+    pub capabilities: crate::runtime::board::CapabilityBoard,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -89,6 +91,7 @@ impl Shared {
             startup_residency_reason: RwLock::new(None),
             stopping: std::sync::atomic::AtomicBool::new(false),
             config: super::reload::ConfigStatus::default(),
+            capabilities: crate::runtime::board::CapabilityBoard::default(),
         })
     }
 

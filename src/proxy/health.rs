@@ -20,7 +20,15 @@ pub(super) async fn h_status(State(api): State<Arc<ControlApi>>) -> Json<serde_j
     }
     // Profiles that cannot be used, with the reason: an empty list is a measured "none"
     // (REQ-PRX-015/AC2, REQ-PRX-014/AC2).
-    out.insert("unavailable".into(), api.unavailable().await.into());
+    match api.unavailable().await {
+        Ok(list) => {
+            out.insert("unavailable".into(), list.into());
+        }
+        // not measured: the list is absent and the reason is given, never an empty "none"
+        Err(why) => {
+            out.insert("unavailable_error".into(), why.into());
+        }
+    }
     Json(serde_json::Value::Object(out))
 }
 pub(super) async fn h_health() -> Json<serde_json::Value> {

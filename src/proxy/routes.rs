@@ -29,6 +29,9 @@ async fn h_ensure(
 ) -> axum::response::Response {
     let rid = rid.0;
     let profile = req.profile.clone();
+    if let Some(e) = api.refuse_unserved(&profile) {
+        return e.request_id(&rid).into_response();
+    }
     match api.ensure(req, &ProgressSink::None).await {
         EnsureOutcome::Loaded {
             model,
@@ -84,8 +87,12 @@ async fn h_ensure(
 
 async fn h_ensure_stream(
     State(api): State<Arc<ControlApi>>,
+    Extension(rid): Extension<RequestId>,
     EnvelopeQuery(req): EnvelopeQuery<EnsureRequest>,
 ) -> axum::response::Response {
+    if let Some(e) = api.refuse_unserved(&req.profile) {
+        return e.request_id(rid.0).into_response();
+    }
     let (ptx, prx) = mpsc::channel::<Stage>(16);
     let a = api.clone();
     tokio::spawn(async move {

@@ -294,7 +294,9 @@ fn admin_side(
     let uid = rustix::process::getuid().as_raw();
     let mut api = startup::control_api(settings, tx)?
         .status_source(shared.clone())
+        .capability_board(shared.capabilities.clone())
         .key_store(reload.keys());
+    reload.attach_catalog(api.catalog());
     if let Some(rx) = rt.ready_rx() {
         api = api.upstream_ready(rx);
     }

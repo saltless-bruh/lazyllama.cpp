@@ -138,9 +138,14 @@ fn pending_restart(old: &ConfigV2, new: &ConfigV2) -> Vec<String> {
             .iter()
             .any(|c| p == c || p.starts_with(&format!("{c}.")))
     };
+    // `serve` is read per request by the control API, so a reload applies it at once.
+    let live = |p: &String| {
+        p.strip_prefix("profiles.")
+            .is_some_and(|rest| rest.ends_with(".serve"))
+    };
     let unlisted: Vec<String> = all
         .into_iter()
-        .filter(|p| startup_copy(p) && !out.contains(p))
+        .filter(|p| startup_copy(p) && !live(p) && !out.contains(p))
         .collect();
     out.extend(unlisted);
     out

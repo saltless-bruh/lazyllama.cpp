@@ -1,13 +1,13 @@
 //! Profile validation (REQ-RT-008): every typed param and every `extra_args` flag is checked
 //! against the probed capabilities and the `--help` flag set before anything is started.
 //! A param that needs a capability is valid when the capability is present, whether the probe
-//! or an override (`capability_overrides`) says so. A typed param without a capability is
-//! refused only when the help lists its flag as removed. Every `extra_args` flag must be listed
-//! by the help (a router preset key such as `stop-timeout` is allowed in router mode). Only
-//! flag names go into a message, never an argument value.
+//! or an override (`capability_overrides`) says so; any other typed param needs its flag in the
+//! help (CR-16). A flag the help lists only as removed is unsupported. A router preset key such
+//! as `stop-timeout`, which the help cannot list, is allowed in router mode. Only flag and
+//! param names go into a message, never a value.
 use super::capability::CapabilitySet;
 use super::resolved::{self, ResolveError, ResolvedArgs, resolve_args_with};
-use crate::config::Profile;
+use crate::config::{Check, Profile, Unavailable};
 use crate::model::params::{self, FlagSpec, OffValue, ParamSpec};
 use std::collections::BTreeSet;
 
@@ -21,9 +21,12 @@ pub enum ServeMode {
 }
 
 pub const RUNTIME_CAPABILITY_MISSING: &str = "RUNTIME_CAPABILITY_MISSING";
+/// A value that cannot be written as an argument is a config error, not a missing capability.
+pub const CONFIG_INVALID: &str = "CONFIG_INVALID";
 
-/// The params of a profile that the runtime cannot take, and why. `params[i]` has `reasons[i]`:
-/// a typed param by its name, an `extra_args` flag by the flag.
+/// The params of a profile that the runtime cannot take, and why. `params[i]` names the param
+/// (a typed param, or an `extra_args` flag) and `reasons[i]` starts with it. `code` is
+/// `RUNTIME_CAPABILITY_MISSING`, or `CONFIG_INVALID` when only values are wrong.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{code}: {}", .reasons.join("; "))]
 pub struct CapabilityError {
@@ -36,21 +39,95 @@ pub struct CapabilityError {
 struct Problems {
     typed: Vec<(String, String)>,
     extra: Vec<(String, String)>,
+    /// Problems that name no param (the profile or its runtime is unknown).
+    other: Vec<String>,
+    invalid_only: bool,
 }
 
 impl Problems {
+    fn capability(&mut self, typed: bool, param: &str, why: String) {
+        self.invalid_only = false;
+        let list = if typed {
+            &mut self.typed
+        } else {
+            &mut self.extra
+        };
+        list.push((param.into(), why));
+    }
+
+    /// A `resolve` failure: a variant or removed flag is a capability problem, the rest is not.
+    fn resolve(&mut self, e: &ResolveError) {
+        let (param, why, capability) = resolve_problem(e);
+        let none_yet = self.typed.is_empty() && self.extra.is_empty() && self.other.is_empty();
+        match param {
+            Some(p) => self.typed.push((p, why)),
+            None => self.other.push(why),
+        }
+        if capability {
+            self.invalid_only = false;
+        } else if none_yet {
+            self.invalid_only = true;
+        }
+    }
+
     fn into_error(mut self) -> Option<CapabilityError> {
-        if self.typed.is_empty() && self.extra.is_empty() {
+        if self.typed.is_empty() && self.extra.is_empty() && self.other.is_empty() {
             return None;
         }
         self.extra.sort();
         self.extra.dedup();
-        let (params, reasons) = self.typed.into_iter().chain(self.extra).unzip();
+        let (params, mut reasons): (Vec<String>, Vec<String>) = self
+            .typed
+            .into_iter()
+            .chain(self.extra)
+            .map(|(p, why)| (p.clone(), format!("{p}: {why}")))
+            .unzip();
+        reasons.extend(self.other);
         Some(CapabilityError {
-            code: RUNTIME_CAPABILITY_MISSING,
+            code: if self.invalid_only {
+                CONFIG_INVALID
+            } else {
+                RUNTIME_CAPABILITY_MISSING
+            },
             params,
             reasons,
         })
+    }
+}
+
+/// `(param, reason, is a capability problem)` of a resolve error, with no value in the text.
+fn resolve_problem(e: &ResolveError) -> (Option<String>, String, bool) {
+    match e {
+        ResolveError::UnresolvedVariant { param, capability } => (
+            Some(param.clone()),
+            format!(
+                "needs the {capability} capability's variant to pick its flag, which is not known"
+            ),
+            true,
+        ),
+        ResolveError::FlagRemoved { param, flag } => (
+            Some(param.clone()),
+            format!("{flag} is listed in the runtime's help only as a removed argument"),
+            true,
+        ),
+        ResolveError::UnknownParam(p) => (
+            Some(p.clone()),
+            "is not in the parameter registry (Appendix D)".into(),
+            false,
+        ),
+        ResolveError::BadValue { param, .. } => (
+            Some(param.clone()),
+            "has a value that cannot be written as an argument (the value is not shown)".into(),
+            false,
+        ),
+        ResolveError::BadExtraArg { .. } => (
+            None,
+            "an extra_args entry is a value with no flag before it".into(),
+            false,
+        ),
+        ResolveError::UnknownProfile(_)
+        | ResolveError::UnknownRuntime { .. }
+        | ResolveError::Snapshot(_) => (None, e.to_string(), false),
     }
 }
 
@@ -65,28 +142,29 @@ fn missing(cap: &str, caps: &CapabilitySet) -> String {
 /// A typed param: its capability when it needs one, else every flag it writes.
 fn check_param(name: &str, value: &toml::Value, caps: &CapabilitySet, out: &mut Problems) {
     let Some(spec) = params::lookup(name) else {
-        out.typed.push((
-            name.into(),
-            "is not in the parameter registry (Appendix D)".into(),
-        ));
+        out.resolve(&ResolveError::UnknownParam(name.into()));
         return;
     };
     if let Some(cap) = spec.capability {
         if !caps.has(cap) {
-            out.typed.push((name.into(), missing(cap, caps)));
+            out.capability(true, name, missing(cap, caps));
         }
         return;
     }
     let FlagSpec::Flag(primary) = spec.flag else {
         return; // an env param, or a variant that `resolve` reports
     };
-    // The registry owns the spelling of a typed param, and a help may list only some options:
-    // an unlisted flag is not refused. A flag that the help lists only as removed is (it
-    // never works), and `spelling` says so unless a live alias takes its place.
+    // `spelling` refuses a flag that the help lists only as removed, unless a live alias
+    // takes its place; the written flag must then be listed (CR-16).
     let flags = resolved::spelling(spec, primary, Some(caps))
         .and_then(|f| resolved::render(spec, value, f));
-    if let Err(e) = flags {
-        out.typed.push((name.into(), resolve_reason(&e)));
+    match flags {
+        Ok(flags) => {
+            for (flag, _) in flags.iter().filter(|(f, _)| !caps.is_live(f)) {
+                out.capability(true, name, not_listed(flag, caps));
+            }
+        }
+        Err(e) => out.resolve(&e),
     }
 }
 
@@ -95,16 +173,6 @@ fn not_listed(flag: &str, caps: &CapabilitySet) -> String {
         format!("{flag} is listed in the runtime's help only as a removed argument")
     } else {
         format!("{flag} is not listed in the runtime's help")
-    }
-}
-
-/// The text of a resolve error, without the argument value that it may carry.
-fn resolve_reason(e: &ResolveError) -> String {
-    match e {
-        ResolveError::BadExtraArg { .. } => {
-            "an extra_args entry is a value with no flag before it".into()
-        }
-        other => other.to_string(),
     }
 }
 
@@ -118,10 +186,8 @@ fn off_switch_owner(flag: &str) -> Option<&'static ParamSpec> {
 
 fn check_extra(flag: &str, caps: &CapabilitySet, mode: ServeMode, out: &mut Problems) {
     if mode == ServeMode::Router && params::is_sampler_flag(flag) {
-        out.extra.push((
-            flag.into(),
-            "router presets ignore sampler settings; set it per request".into(),
-        ));
+        let why = "router presets ignore sampler settings; set it per request".to_string();
+        out.capability(false, flag, why);
         return;
     }
     if off_switch_owner(flag).is_some_and(|s| s.capability.is_some_and(|c| caps.has(c))) {
@@ -131,17 +197,29 @@ fn check_extra(flag: &str, caps: &CapabilitySet, mode: ServeMode, out: &mut Prob
         return; // a preset key, not a command-line option: the help cannot list it
     }
     if !caps.is_live(flag) {
-        out.extra.push((flag.into(), not_listed(flag, caps)));
+        out.capability(false, flag, not_listed(flag, caps));
     }
 }
 
-/// The flag names of `extra_args`, without their values or a `=value`.
+/// The flag names of `extra_args`, without their values or a `=value`. The token after a flag
+/// whose name carries a credential is its value even when it starts with a dash, so it is never
+/// read as a flag and never echoed (T4.6's `secret_key`).
 fn extra_flags(extra: &[String]) -> BTreeSet<&str> {
-    extra
-        .iter()
-        .filter(|t| resolved::is_flag(t))
-        .map(|t| t.split_once('=').map_or(t.as_str(), |(h, _)| h))
-        .collect()
+    let mut out = BTreeSet::new();
+    let mut it = extra.iter();
+    while let Some(t) = it.next() {
+        if !resolved::is_flag(t) {
+            continue;
+        }
+        let (head, has_value) = t
+            .split_once('=')
+            .map_or((t.as_str(), false), |(h, _)| (h, true));
+        out.insert(head);
+        if !has_value && crate::config::secret_key(head) {
+            it.next();
+        }
+    }
+    out
 }
 
 /// Check `p` against `caps` for `mode` and resolve its arguments. `Err` lists every param the
@@ -161,9 +239,28 @@ pub fn profile(
     if let Some(e) = problems.into_error() {
         return Err(e);
     }
-    resolve_args_with(p, caps).map_err(|e| CapabilityError {
-        code: RUNTIME_CAPABILITY_MISSING,
-        params: vec![],
-        reasons: vec![resolve_reason(&e)],
+    resolve_args_with(p, caps).map_err(|e| {
+        let mut problems = Problems::default();
+        problems.resolve(&e);
+        problems.into_error().unwrap_or(CapabilityError {
+            code: CONFIG_INVALID,
+            params: vec![],
+            reasons: vec![],
+        })
+    })
+}
+
+/// The availability of `p` on a probed runtime: `Ok` when `profile` accepts it. The mode is the
+/// runtime's own: a router when it has one. One check for the start path and for
+/// `/v1/models` and `/v1/status` (REQ-PRX-014/AC2).
+pub fn availability(p: &Profile, caps: &CapabilitySet) -> Check {
+    let mode = if caps.has("native_router") {
+        ServeMode::Router
+    } else {
+        ServeMode::Single
+    };
+    profile(p, caps, mode).map(|_| ()).map_err(|e| Unavailable {
+        code: e.code,
+        reason: e.reasons.join("; "),
     })
 }

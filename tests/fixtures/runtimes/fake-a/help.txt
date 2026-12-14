@@ -7,6 +7,7 @@ usage: llama-server [options]
 -t,    --threads N                      number of CPU threads to use during generation (default: -1)
 -c,    --ctx-size N                     size of the prompt context (default: 0, 0 = loaded from model)
 -b,    --batch-size N                   logical maximum batch size (default: 2048)
+-ub,   --ubatch-size N                  physical maximum batch size (default: 512)
 -ngl,  --n-gpu-layers N                 max. number of layers to store in VRAM (default: -1)
 -ot,   --override-tensor <tensor name pattern>=<buffer type>,...
                                         override tensor buffer type

@@ -35,6 +35,11 @@ impl Instances {
         };
         caps.apply_overrides(&d.capability_overrides)
             .map_err(|e| StartError::Unit(format!("runtime {:?}: {e}", unit.runtime)))?;
+        // Published before validation, so a start that validation refuses still lets
+        // `/v1/status` say why (REQ-PRX-014/AC2).
+        self.shared
+            .capabilities
+            .publish(&unit.runtime, caps.clone());
         let fp = fingerprint::compute(&unit.runtime, d, caps.clone()).await;
         Ok((caps, Some(fp)))
     }
@@ -111,8 +116,8 @@ impl Instances {
             // A setting the runtime cannot take, or the preset cannot carry, is an error that
             // names it, never a silent drop (REQ-RT-008). Nothing has been started yet.
             let a = validate::profile(p, caps, ServeMode::Router).map_err(|mut e| {
-                for (param, reason) in e.params.iter_mut().zip(e.reasons.iter_mut()) {
-                    *reason = format!("profile {id:?}: {param}: {reason}");
+                for reason in &mut e.reasons {
+                    *reason = format!("profile {id:?}: {reason}");
                 }
                 e
             })?;

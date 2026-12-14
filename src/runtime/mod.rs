@@ -2,6 +2,7 @@
 //! (external). `Backend` drives one kind of runtime, `Instances` holds the main instance and its
 //! resident unit, `env` builds the hermetic environment (REQ-RT-001, -020, -021).
 pub mod backend;
+pub mod board;
 pub mod capability;
 mod capability_help;
 mod capability_probe;

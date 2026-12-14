@@ -116,6 +116,7 @@ mod tests {
             serve: true,
             server: None,
             files_authoritative: false,
+            profile: None,
         }
     }
 

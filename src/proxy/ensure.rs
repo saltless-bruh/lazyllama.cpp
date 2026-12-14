@@ -72,7 +72,7 @@ impl ControlApi {
     /// behind Saltcode's `ensure_resident()`.
     pub async fn ensure(&self, req: EnsureRequest, sink: &ProgressSink) -> EnsureOutcome {
         let prof = match self.profiles.get(&req.profile) {
-            Some(p) => p.clone(),
+            Some(p) => p,
             None => return EnsureOutcome::Bad(format!("unknown profile '{}'", req.profile)),
         };
         let gguf = basename(&prof.model); // used for the oracle footprint + log; router id is the section name
@@ -187,7 +187,7 @@ impl ControlApi {
             vram_used_gb: round1(vram_used_gb().await),
             vram_total_gb: round1(vram_total_gb().await),
             ram_free_gb: round1(free_ram_gb().await),
-            profiles: self.profiles.keys().cloned().collect(),
+            profiles: self.profiles.snapshot().into_keys().collect(),
         }
     }
 }

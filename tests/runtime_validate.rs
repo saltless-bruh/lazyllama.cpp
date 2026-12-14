@@ -11,6 +11,7 @@ use lazyllama::config::{Profile, parse_v2};
 use lazyllama::control_api::{ControlApi, ProfileMeta, serve};
 use lazyllama::daemon::server::{HostFacts, RuntimeModeName, Shared};
 use lazyllama::runtime::backend::{Backend, StartError};
+use lazyllama::runtime::board::CapabilityBoard;
 use lazyllama::runtime::capability::{CapabilitySet, from_help};
 use lazyllama::runtime::instances::{Instances, MainCfg};
 use lazyllama::runtime::llama_cpp::LlamaCpp;
@@ -99,7 +100,7 @@ fn rig(help: &str, profile_toml: &str) -> Rig {
         rc = q(&rec),
     );
     let env = |k: &str| (k == "HOME").then(|| "/home/t".to_string());
-    let cfg = parse_v2(&text, Path::new("/home/t/c.toml"), &env).unwrap();
+    let cfg = parse_v2(&text, Path::new("/cfg/c.toml"), &env).unwrap();
     let key_file = dir.0.join("runtime.key");
     std::fs::write(&key_file, "k").unwrap();
     let spawner = Spawner::start().unwrap();
@@ -213,9 +214,22 @@ fn a_typed_param_whose_capability_is_absent_is_listed() {
 
 /// Verifies: REQ-RT-008/AC1
 #[test]
-fn a_param_without_a_capability_is_refused_when_its_flag_is_only_removed() {
-    // `--rope-freq-base` has no capability. A help that lists it as removed refuses it; a help
-    // that does not mention it (the fake's) leaves the registry's spelling alone.
+fn a_typed_param_without_a_capability_needs_its_flag_in_the_help() {
+    // CR-16: every typed param is checked against the help flag set. `--rope-freq-base` has no
+    // capability and the fake's help does not list it; `--ctx-size` is listed.
+    let caps = from_help(&fixture("fake-a/help.txt"), "version: 1 (abc)\n");
+    let p = profile(&[("rope_freq_base", toml::Value::Float(1e6))], &[]);
+    let e = validate::profile(&p, &caps, ServeMode::Single).unwrap_err();
+    assert_eq!(e.code, "RUNTIME_CAPABILITY_MISSING");
+    assert_eq!(e.params, ["rope_freq_base"], "{e}");
+    assert!(e.reasons[0].contains("not listed"), "{e}");
+    let ok = profile(&[("ctx_size", int(4096))], &[]);
+    assert!(validate::profile(&ok, &caps, ServeMode::Single).is_ok());
+}
+
+/// Verifies: REQ-RT-008/AC1
+#[test]
+fn a_typed_param_whose_flag_the_help_lists_as_removed_is_refused() {
     let removed = from_help(
         "--rope-freq-base N   the argument has been removed.\n  -c, --ctx-size N  c\n",
         "version: 1 (abc)\n",
@@ -224,8 +238,6 @@ fn a_param_without_a_capability_is_refused_when_its_flag_is_only_removed() {
     let e = validate::profile(&p, &removed, ServeMode::Single).unwrap_err();
     assert_eq!(e.params, ["rope_freq_base"], "{e}");
     assert!(e.reasons[0].contains("removed"), "{e}");
-    let quiet = from_help(&fixture("fake-a/help.txt"), "version: 1 (abc)\n");
-    assert!(validate::profile(&p, &quiet, ServeMode::Single).is_ok());
 }
 
 /// Verifies: REQ-RT-008/AC1
@@ -359,6 +371,47 @@ fn a_variant_param_with_its_capability_overridden_is_not_a_missing_capability() 
     assert!(!e.reasons[0].contains("does not have"), "{e}");
 }
 
+/// Verifies: REQ-RT-008/AC2
+#[test]
+fn a_secret_value_in_extra_args_is_never_echoed() {
+    // `-s3cretvalue` starts with a dash and is not a number, so it looks like a flag; it is the
+    // value of `--hf-token` (a secret-bearing key, T4.6's predicate), so it is not read as one.
+    let caps = upstream_caps();
+    let p = profile(&[], &["--hf-token", "-s3cretvalue", "--made-up-flag"]);
+    let e = validate::profile(&p, &caps, ServeMode::Single).unwrap_err();
+    assert_eq!(e.params, ["--made-up-flag"], "{e}");
+    assert!(!format!("{e:?}").contains("s3cretvalue"), "{e:?}");
+}
+
+/// Verifies: REQ-RT-008/AC2
+#[test]
+fn a_value_that_cannot_be_written_is_not_echoed() {
+    let caps = upstream_caps();
+    let bad = toml::Value::Array(vec![text("s3cretvalue")]);
+    let p = profile(&[("ctx_size", bad)], &[]);
+    let e = validate::profile(&p, &caps, ServeMode::Single).unwrap_err();
+    assert_eq!(e.params, ["ctx_size"], "{e}");
+    assert!(!format!("{e:?}").contains("s3cretvalue"), "{e:?}");
+}
+
+/// Verifies: REQ-RT-008/AC2
+#[test]
+fn a_resolve_failure_that_is_not_a_capability_has_its_own_code_and_names_the_param() {
+    let caps = upstream_caps();
+    let bad = toml::Value::Array(vec![text("x")]);
+    let p = profile(&[("ctx_size", bad)], &[]);
+    let e = validate::profile(&p, &caps, ServeMode::Single).unwrap_err();
+    assert_eq!(e.code, "CONFIG_INVALID", "{e}");
+    assert_eq!(e.params, ["ctx_size"]);
+    // an unresolved variant is still a capability error, and names the param
+    let mut caps = upstream_caps();
+    caps.apply_overrides(&overrides(&["moe_cache"])).unwrap();
+    let p = profile(&[("moe_cache_capacity", int(8))], &[]);
+    let e = validate::profile(&p, &caps, ServeMode::Single).unwrap_err();
+    assert_eq!(e.code, "RUNTIME_CAPABILITY_MISSING", "{e}");
+    assert_eq!(e.params, ["moe_cache_capacity"]);
+}
+
 /// Verifies: REQ-RT-008/AC3
 #[test]
 fn sampler_param_rejected_in_router_mode() {
@@ -394,6 +447,7 @@ fn meta(model: &Path, server: &Path, serve: bool) -> ProfileMeta {
         serve,
         server: Some(server.to_path_buf()),
         files_authoritative: true,
+        profile: None,
     }
 }
 
@@ -405,6 +459,13 @@ struct Api {
 
 /// The control API over `profiles`; the upstream router lists `A` and a preset named `default`.
 async fn api(profiles: impl FnOnce(&Path, &Path) -> HashMap<String, ProfileMeta>) -> Api {
+    api_with(CapabilityBoard::default(), profiles).await
+}
+
+async fn api_with(
+    board: CapabilityBoard,
+    profiles: impl FnOnce(&Path, &Path) -> HashMap<String, ProfileMeta>,
+) -> Api {
     let dir = tempfile::tempdir().unwrap();
     let server = dir.path().join("llama-server");
     std::fs::write(&server, "#!/bin/sh\n").unwrap();
@@ -431,7 +492,8 @@ async fn api(profiles: impl FnOnce(&Path, &Path) -> HashMap<String, ProfileMeta>
             0.0,
             tx,
         )
-        .unwrap(),
+        .unwrap()
+        .capability_board(board),
     );
     let port = free_port();
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -621,6 +683,72 @@ async fn serve_false_is_404_model_not_found() {
     assert_eq!(st["unavailable"], json!([]), "{st}");
 }
 
+/// Verifies: REQ-PROF-007/AC1
+#[tokio::test]
+async fn serve_false_is_404_on_the_ensure_routes_too() {
+    let a = api(|d, srv| {
+        HashMap::from([(
+            "hidden".to_string(),
+            meta(&gguf(d, "h.gguf", b"GGUF.."), srv, false),
+        )])
+    })
+    .await;
+    let c = reqwest::Client::new();
+    let r = c
+        .post(format!("{}/v1/ensure", a.base))
+        .json(&json!({"profile": "hidden"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    let body: Value = r.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "MODEL_NOT_FOUND", "{body}");
+    let r = c
+        .get(format!("{}/v1/ensure/stream?profile=hidden", a.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    let body: Value = r.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "MODEL_NOT_FOUND", "{body}");
+}
+
+/// Verifies: REQ-RT-008/AC2, REQ-PRX-014/AC2, REQ-PRX-015/AC2
+#[tokio::test]
+async fn a_profile_that_fails_validation_is_unavailable_with_the_capability_code() {
+    let board = CapabilityBoard::default();
+    board.publish("rt", upstream_caps()); // no `mtp` in this build
+    let a = api_with(board, |d, srv| {
+        let mut bad = meta(&gguf(d, "a.gguf", b"GGUF.."), srv, true);
+        bad.profile = Some(profile(&[("spec_type", text("mtp"))], &[]));
+        let mut good = meta(&gguf(d, "b.gguf", b"GGUF.."), srv, true);
+        good.profile = Some(profile(&[("ctx_size", int(4096))], &[]));
+        // a runtime that was never probed is not judged
+        let mut unprobed = meta(&gguf(d, "c.gguf", b"GGUF.."), srv, true);
+        let mut p = profile(&[("spec_type", text("mtp"))], &[]);
+        p.runtime = "other".into();
+        unprobed.profile = Some(p);
+        HashMap::from([
+            ("bad".to_string(), bad),
+            ("good".to_string(), good),
+            ("unprobed".to_string(), unprobed),
+        ])
+    })
+    .await;
+    let mut listed = ids(&get(&a, "/v1/models").await);
+    listed.sort();
+    assert_eq!(listed, ["good", "unprobed"]);
+    let st = get(&a, "/v1/status").await;
+    assert_eq!(st["unavailable"].as_array().unwrap().len(), 1, "{st}");
+    assert_eq!(st["unavailable"][0]["id"], "bad", "{st}");
+    assert_eq!(
+        st["unavailable"][0]["code"], "RUNTIME_CAPABILITY_MISSING",
+        "{st}"
+    );
+    let why = st["unavailable"][0]["reason"].as_str().unwrap();
+    assert!(why.contains("spec_type") && why.contains("mtp"), "{why}");
+}
+
 // ---------------------------------------------------------------- the daemon
 
 /// Verifies: REQ-CFG-006/AC2, REQ-PRX-014/AC2
@@ -659,7 +787,9 @@ async fn a_daemon_with_a_missing_model_starts_and_reports_it() {
     assert_eq!(ids(&models), ["good"], "{models}");
 }
 
-/// Verifies: REQ-PRX-014/AC1
+/// Verifies: REQ-PROF-010/AC1, REQ-PRX-014/AC1
+///
+/// REQ-PROF-010/AC1 (r2.11, CR-17): in external mode model files are not judged.
 #[tokio::test]
 async fn with_an_external_router_the_profile_files_are_not_judged() {
     // `router_ini` names the operator's own preset: the daemon does not know where the
@@ -686,4 +816,76 @@ async fn with_an_external_router_the_profile_files_are_not_judged() {
         .await
         .unwrap();
     assert_eq!(ids(&models), ["A"], "{models}");
+}
+
+/// Verifies: REQ-PROF-007/AC1, REQ-PRX-014/AC1, REQ-CFG-011/AC1
+#[tokio::test]
+async fn a_reload_that_flips_serve_or_the_model_path_changes_models_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = dir.path().join("llama-server");
+    std::fs::write(&server, "#!/bin/sh\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let model = gguf(dir.path(), "a.gguf", b"GGUF..");
+    let (port, upstream) = (free_port(), free_port());
+    let cfg = |serve: bool, model: &Path| {
+        format!(
+            "schema_version = 2\n[daemon]\nport = {port}\nservice_name = \"lazyllama-test-none\"\n\
+             runtime_process_mode = \"external\"\n[upstream]\nport = {upstream}\n[security]\nrequire_auth = false\n\
+             [runtimes.r]\ntype = \"llama.cpp\"\nserver = {}\n\
+             [profiles.A]\nruntime = \"r\"\nmodel = {}\nserve = {serve}\n",
+            q(&server),
+            q(model)
+        )
+    };
+    let d = common::DaemonProc::start_config(port, &cfg(true, &model), &[]);
+    assert_eq!(
+        d.wait_healthz(Duration::from_secs(10)).await,
+        200,
+        "{}",
+        d.log()
+    );
+    let models = || async {
+        let v: Value = reqwest::get(d.url("/v1/models"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        ids(&v)
+    };
+    assert_eq!(models().await, ["A"]);
+    let token = std::fs::read_to_string(d.runtime_dir().join("lazyllama/admin.token")).unwrap();
+    let reload = || async {
+        let r = reqwest::Client::new()
+            .post(d.url("/admin/config/reload"))
+            .bearer_auth(token.trim())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "{}", d.log());
+    };
+    std::fs::write(d.config_path(), cfg(false, &model)).unwrap();
+    reload().await;
+    assert!(
+        models().await.is_empty(),
+        "serve = false must apply on reload"
+    );
+    std::fs::write(d.config_path(), cfg(true, &model)).unwrap();
+    reload().await;
+    assert_eq!(models().await, ["A"]);
+    let gone = dir.path().join("gone.gguf");
+    std::fs::write(d.config_path(), cfg(true, &gone)).unwrap();
+    reload().await;
+    assert!(
+        models().await.is_empty(),
+        "a model path that is missing is unavailable"
+    );
+    let st: Value = reqwest::get(d.url("/v1/status"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(st["unavailable"][0]["code"], "MODEL_NOT_FOUND", "{st}");
 }

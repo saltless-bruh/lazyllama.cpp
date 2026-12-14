@@ -20,6 +20,7 @@ fn meta(model: &str, offload: bool, v: Option<f64>, r: Option<f64>) -> ProfileMe
         serve: true,
         server: None,
         files_authoritative: false,
+        profile: None,
     }
 }
 

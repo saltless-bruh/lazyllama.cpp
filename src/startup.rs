@@ -38,8 +38,19 @@ pub(crate) struct HostScan {
     pub(crate) gpu_probe_note: Option<String>,
 }
 
-/// Oracle metadata per profile, in the shape `control_api` consumes.
-pub(crate) fn profile_metas(cfg: &ConfigV2) -> HashMap<String, control_api::ProfileMeta> {
+/// Does this daemon own the profiles' model files? Not when the operator's own router preset
+/// (`router_ini`) or an external router (`router_base`, with no runtime managed here) loads
+/// them: their paths are then labels, and a missing file is not judged (REQ-PROF-010/AC1 as
+/// amended in r2.11, CR-17).
+fn owns_model_files(cfg: &ConfigV2, managed: bool) -> bool {
+    cfg.legacy.router_ini.is_none() && (managed || cfg.legacy.router_base.is_none())
+}
+
+/// Oracle and availability metadata per profile, in the shape `control_api` consumes.
+pub(crate) fn profile_metas(
+    cfg: &ConfigV2,
+    managed: bool,
+) -> HashMap<String, control_api::ProfileMeta> {
     cfg.profiles
         .iter()
         .map(|(id, p)| {
@@ -51,8 +62,8 @@ pub(crate) fn profile_metas(cfg: &ConfigV2) -> HashMap<String, control_api::Prof
                     est_vram_gb: p.est_vram_gb,
                     est_ram_gb: p.est_ram_gb,
                     serve: p.serve,
-                    files_authoritative: cfg.legacy.router_ini.is_none()
-                        && cfg.legacy.router_base.is_none(),
+                    profile: Some(p.clone()),
+                    files_authoritative: owns_model_files(cfg, managed),
                     server: cfg.runtimes.get(&p.runtime).map(|r| r.server.clone()),
                 },
             )
@@ -198,7 +209,13 @@ pub(crate) fn control_api(
 ) -> Result<control_api::ControlApi, String> {
     let conf = &s.toml_conf;
     control_api::ControlApi::new(
-        profile_metas(conf),
+        profile_metas(
+            conf,
+            matches!(
+                crate::runtime::effective_mode(conf, &s.service_name).0,
+                crate::runtime::Mode::Managed { .. }
+            ),
+        ),
         conf.legacy
             .router_base
             .clone()

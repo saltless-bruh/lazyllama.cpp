@@ -55,10 +55,10 @@ the spelling the probed help lists: a flag that the help lists only as a removed
 Before a runtime is started, each profile it will serve is validated against the probed
 capabilities and the `--help` flag set (REQ-RT-008). A typed param that needs a capability (for
 example `spec_type` needs `mtp`, `moe_cache_capacity` needs `moe_cache`) is valid when the capability
-is present, from the probe or from `capability_overrides`. Every flag in `extra_args` must be listed
-by the help (a removed argument counts as not listed); the router preset keys `stop-timeout` and
-`load-on-startup`, which the help cannot list, are allowed in router mode. A typed param with no
-capability is refused only when the help lists its flag as removed. If any check fails, the start stops with `RUNTIME_CAPABILITY_MISSING` that lists them all, and no process is spawned.
+is present, from the probe or from `capability_overrides`. Every other typed param, and every flag in
+`extra_args`, must be listed by the help (a removed argument counts as not listed); the router preset
+keys `stop-timeout` and `load-on-startup`, which the help cannot list, are allowed in router mode.
+If any check fails, the start stops with `RUNTIME_CAPABILITY_MISSING` that lists them all, and no process is spawned.
 Only flag names are printed, never their values. In router mode a sampler flag in `extra_args`
 (`--temp`, `--top-k`, ...) is rejected too: router presets ignore sampler settings, so set them
 per request.
@@ -66,8 +66,11 @@ per request.
 A profile is available when its runtime binary is an executable file and its model file starts with
 the `GGUF` magic bytes. The daemon starts either way (REQ-CFG-006/AC2): an unavailable profile
 (`RUNTIME_NOT_FOUND` / `MODEL_NOT_FOUND`) is left out of `/v1/models` and listed with its reason in
-`/v1/status` under `unavailable`. A profile with `serve = false` is also left out, and a request for
-it gets 404 `MODEL_NOT_FOUND`.
+`/v1/status` under `unavailable`. So is a profile that validation refuses on a probed runtime
+(`RUNTIME_CAPABILITY_MISSING`). When an external router owns the models (`router_ini`, or
+`router_base` with no runtime managed here), model files are not judged. A profile with
+`serve = false` is also left out, and a request for it (chat, `/v1/ensure`, `/v1/ensure/stream`)
+gets 404 `MODEL_NOT_FOUND`. A config reload applies `serve` and model path changes at once.
 
 The runtime starts with a hermetic environment (REQ-RT-021): only `PATH`, `HOME`, `LANG`, `LC_*` and
 `TZ` from the daemon, then the runtime's `env` table, then the profile's `process_env` (later wins).

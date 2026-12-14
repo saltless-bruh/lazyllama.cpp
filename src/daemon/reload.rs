@@ -67,6 +67,8 @@ pub struct ReloadCtx {
     shared: Arc<Shared>,
     /// One reload at a time, so two triggers cannot interleave their compare and swap.
     gate: tokio::sync::Mutex<()>,
+    /// The control API's profile table, swapped on a reload so `serve` and model paths apply.
+    catalog: std::sync::OnceLock<crate::proxy::Catalog>,
 }
 
 impl ReloadCtx {
@@ -84,7 +86,14 @@ impl ReloadCtx {
             keys,
             shared,
             gate: tokio::sync::Mutex::new(()),
+            catalog: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Give the reload the control API's profile table (set once, when the API is built).
+    pub fn attach_catalog(&self, catalog: crate::proxy::Catalog) {
+        // ignored: a second attach would be the same table; the first one stays
+        let _ = self.catalog.set(catalog);
     }
 
     /// The key table the proxy checks.
@@ -140,6 +149,10 @@ pub async fn reload_config(ctx: &ReloadCtx) -> Result<Reloaded, String> {
             }
             ctx.keys.replace(keys);
             ctx.keys.set_require_auth(cfg.security.require_auth);
+            if let Some(catalog) = ctx.catalog.get() {
+                let managed = ctx.shared.mode == super::server::RuntimeModeName::Managed;
+                catalog.replace(crate::startup::profile_metas(&cfg, managed));
+            }
             *ctx.current.write().await = Arc::new(cfg);
             let revision = ctx.shared.config.applied(pending_restart.clone());
             let pending = if pending_restart.is_empty() {

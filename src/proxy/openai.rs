@@ -17,69 +17,22 @@ use super::streaming::{self, RequestId, content_length, read_body_limited, valid
 use crate::error::{ApiError, ErrorCode};
 use crate::events::Event;
 
-pub(super) async fn h_models(State(api): State<Arc<ControlApi>>) -> Json<serde_json::Value> {
+pub(super) async fn h_models(State(api): State<Arc<ControlApi>>) -> Response {
     // OpenAI-compatible model list, so any agent (Pi, OpenCode, ...) pointed at THIS
     // control API as its baseUrl can enumerate models. The ids are the profile ids: the
     // profiles with `serve = true` whose runtime and model are available (REQ-PRX-014/AC1).
     // Nothing the upstream lists on its own (a `default` preset) is passed on (AC3), and an
     // unavailable profile is in `/v1/status` instead (AC2).
-    let data: Vec<serde_json::Value> = api
-        .profile_checks()
-        .await
+    let checks = match api.profile_checks().await {
+        Ok(c) => c,
+        Err(why) => return ApiError::new(ErrorCode::Internal, why).into_response(),
+    };
+    let data: Vec<serde_json::Value> = checks
         .into_iter()
         .filter(|(id, check)| check.is_ok() && api.profiles.get(id).is_some_and(|m| m.serve))
         .map(|(id, _)| serde_json::json!({ "id": id, "object": "model", "owned_by": "lazyllama" }))
         .collect();
-    Json(serde_json::json!({ "object": "list", "data": data }))
-}
-
-impl ControlApi {
-    /// The availability of every profile now (REQ-PROF-010, REQ-CFG-006/AC2): a model file can
-    /// appear or vanish while the daemon runs, so it is read per request, not once at start.
-    pub(super) async fn profile_checks(
-        &self,
-    ) -> std::collections::BTreeMap<String, crate::config::Check> {
-        let targets: Vec<(String, std::path::PathBuf, Option<std::path::PathBuf>, bool)> = self
-            .profiles
-            .iter()
-            .map(|(id, m)| {
-                (
-                    id.clone(),
-                    m.model.clone().into(),
-                    m.server.clone(),
-                    m.files_authoritative,
-                )
-            })
-            .collect();
-        tokio::task::spawn_blocking(move || {
-            targets
-                .into_iter()
-                .map(|(id, model, server, authoritative)| {
-                    let check = if authoritative {
-                        crate::config::profile_check(&model, server.as_deref())
-                    } else {
-                        Ok(()) // not measured: an external router owns the model files
-                    };
-                    (id, check)
-                })
-                .collect()
-        })
-        .await
-        .unwrap_or_default()
-    }
-
-    /// `/v1/status.unavailable`: each profile that cannot be used, with the code and the reason
-    /// (REQ-PRX-015/AC2).
-    pub(super) async fn unavailable(&self) -> Vec<serde_json::Value> {
-        self.profile_checks()
-            .await
-            .into_iter()
-            .filter_map(|(id, c)| {
-                c.err()
-                    .map(|u| serde_json::json!({ "id": id, "code": u.code, "reason": u.reason }))
-            })
-            .collect()
-    }
+    Json(serde_json::json!({ "object": "list", "data": data })).into_response()
 }
 
 /// OpenAI-compatible POST /v1/chat/completions PROXY with an ensure-then-forward step.
@@ -108,14 +61,8 @@ pub(super) async fn h_chat(
         Err(e) => return e.request_id(&rid).into_response(),
     };
 
-    // A profile with `serve = false` is not offered to clients (REQ-PROF-007/AC1).
-    if api.profiles.get(&model).is_some_and(|m| !m.serve) {
-        return ApiError::new(
-            ErrorCode::ModelNotFound,
-            format!("unknown model '{model}': the profile is not served (serve = false)"),
-        )
-        .request_id(&rid)
-        .into_response();
+    if let Some(e) = api.refuse_unserved(&model) {
+        return e.request_id(&rid).into_response();
     }
 
     // make it resident before forwarding. Idempotent: AlreadyResident is the fast path.
