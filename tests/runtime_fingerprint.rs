@@ -439,3 +439,181 @@ async fn compiler_is_read_from_the_captured_version_line() {
             .contains("built with GNU 13.3.0 for Linux x86_64")
     );
 }
+
+// --- hostile and odd inputs (review of T4.8) ---
+
+fn assert_null_with(f: &lazyllama::runtime::fingerprint::Sourced<String>, what: &str, word: &str) {
+    assert!(f.value.is_none(), "{what} must be null: {f:?}");
+    assert!(
+        f.source.contains(word),
+        "{what} reason lacks {word:?}: {}",
+        f.source
+    );
+}
+
+async fn git_of(t: &Tree) -> Fingerprint {
+    compute("upstream", &def(Some(&t.root), &t.server), upstream_caps()).await
+}
+
+/// Verifies: REQ-RT-006/AC2
+#[tokio::test]
+async fn a_ref_that_leaves_refs_is_refused() {
+    let t = tree();
+    // A real commit file outside refs/: the name must be refused, not followed.
+    write(
+        &t.root.parent().unwrap().join("x"),
+        format!("{COMMIT}\n").as_bytes(),
+    );
+    write(&t.root.join(".git/HEAD"), b"ref: ../../x\n");
+    let fp = git_of(&t).await;
+    assert_null_with(&fp.commit, "commit", "refs/");
+    write(&t.root.join(".git/HEAD"), b"ref: refs/heads/../../../x\n");
+    assert_null_with(&git_of(&t).await.commit, "commit", "refs/");
+}
+
+/// Verifies: REQ-RT-006/AC2
+#[tokio::test]
+async fn an_absolute_ref_is_refused() {
+    let t = tree();
+    let abs = t.root.parent().unwrap().join("abs");
+    write(&abs, format!("{COMMIT}\n").as_bytes());
+    write(
+        &t.root.join(".git/HEAD"),
+        format!("ref: {}\n", abs.display()).as_bytes(),
+    );
+    assert_null_with(&git_of(&t).await.commit, "commit", "refs/");
+}
+
+/// Verifies: REQ-RT-006/AC2
+#[tokio::test]
+async fn a_device_as_a_ref_is_never_read() {
+    let t = tree();
+    write(&t.root.join(".git/HEAD"), b"ref: /dev/zero\n");
+    let fp = git_of(&t).await; // reading /dev/zero would never end
+    assert_null_with(&fp.commit, "commit", "refs/");
+}
+
+/// Verifies: REQ-RT-006/AC2
+#[tokio::test]
+async fn a_fifo_is_never_opened() {
+    let t = tree();
+    let head = t.root.join(".git/HEAD");
+    std::fs::remove_file(&head).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&head)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let fp = tokio::time::timeout(Duration::from_secs(10), git_of(&t))
+        .await
+        .expect("a FIFO blocked the fingerprint");
+    assert_null_with(&fp.commit, "commit", "not a regular file");
+}
+
+/// Verifies: REQ-RT-006/AC2
+#[tokio::test]
+async fn an_oversized_git_file_is_null_with_reason() {
+    let t = tree();
+    let mut big = b"ref: refs/heads/".to_vec();
+    big.resize(9 << 20, b'a');
+    write(&t.root.join(".git/HEAD"), &big);
+    assert_null_with(&git_of(&t).await.commit, "commit", "larger than");
+    // The same cap holds for config and packed-refs.
+    write(&t.root.join(".git/HEAD"), b"ref: refs/heads/feature-x\n");
+    write(&t.root.join(".git/config"), &vec![b'#'; 9 << 20]);
+    let fp = git_of(&t).await;
+    assert_null_with(&fp.repository, "repository", "larger than");
+    assert_eq!(
+        value(&fp.commit, "commit"),
+        COMMIT,
+        "the other facts are kept"
+    );
+}
+
+/// Verifies: REQ-RT-006/AC2
+#[tokio::test]
+async fn a_ref_file_that_names_a_ref_and_a_symlink_loop_are_null() {
+    let t = tree();
+    write(
+        &t.root.join(".git/refs/heads/feature-x"),
+        b"ref: refs/heads/other\n",
+    );
+    assert!(git_of(&t).await.commit.value.is_none());
+    let p = t.root.join(".git/refs/heads/feature-x");
+    std::fs::remove_file(&p).unwrap();
+    std::os::unix::fs::symlink(&p, &p).unwrap();
+    let fp = git_of(&t).await;
+    assert!(fp.commit.value.is_none());
+    assert!(!fp.commit.source.is_empty());
+}
+
+/// Verifies: REQ-RT-006/AC2
+#[tokio::test]
+async fn gitdir_and_commondir_must_be_directories() {
+    let t = tree();
+    let file = t.root.parent().unwrap().join("afile");
+    write(&file, b"x");
+    let wt = t.root.parent().unwrap().join("wt");
+    write(
+        &wt.join(".git"),
+        format!("gitdir: {}\n", file.display()).as_bytes(),
+    );
+    let fp = compute("u", &def(Some(&wt), &t.server), upstream_caps()).await;
+    assert_null_with(&fp.commit, "commit", "not a directory");
+    let gitdir = t.root.join(".git/worktrees/wt");
+    write(&gitdir.join("HEAD"), b"ref: refs/heads/feature-x\n");
+    write(
+        &gitdir.join("commondir"),
+        format!("{}\n", file.display()).as_bytes(),
+    );
+    write(
+        &wt.join(".git"),
+        format!("gitdir: {}\n", gitdir.display()).as_bytes(),
+    );
+    let fp = compute("u", &def(Some(&wt), &t.server), upstream_caps()).await;
+    assert_null_with(&fp.commit, "commit", "not a directory");
+}
+
+/// Verifies: REQ-RT-006/AC2
+#[tokio::test]
+async fn no_credential_survives_in_any_url_form() {
+    let t = tree();
+    std::fs::remove_dir_all(t.root.join(".git")).unwrap();
+    let cases: [(&str, Option<&str>); 7] = [
+        (
+            "https://user:tok3n@host.example/p.git",
+            Some("https://host.example/p.git"),
+        ),
+        (
+            "ssh://git@host.example/p.git",
+            Some("ssh://host.example/p.git"),
+        ),
+        ("git@host.example:org/r.git", Some("host.example:org/r.git")),
+        (
+            "user:tok3n@host.example:org/r.git",
+            Some("host.example:org/r.git"),
+        ),
+        (
+            "https://u:p@ss@tok3n@host.example/p.git",
+            Some("https://host.example/p.git"),
+        ),
+        ("https://u:pa/tok3n@host.example/p.git", None),
+        ("https://host.example/@tok3n/x.git", None),
+    ];
+    for (raw, want) in cases {
+        let mut d = def(Some(&t.root), &t.server);
+        d.repository = Some(raw.to_string());
+        let fp = compute("fork", &d, upstream_caps()).await;
+        assert_eq!(fp.repository.value.as_deref(), want, "{raw}");
+        if want.is_none() {
+            assert_eq!(
+                fp.repository.source, "repository URL not parsed; withheld",
+                "{raw}"
+            );
+        }
+        let json = serde_json::to_string(&fp).unwrap();
+        assert!(!json.contains("tok3n"), "{raw}: {json}");
+    }
+}

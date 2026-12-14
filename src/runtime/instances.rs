@@ -80,9 +80,9 @@ pub struct Instances {
     pub(super) ready: watch::Sender<UpstreamState>,
     pub(super) ring: LogRing,
     warned: StdMutex<BTreeSet<String>>,
-    last_unit: StdMutex<Option<ResidentUnit>>,
-    /// The fingerprint of each runtime, computed at its latest start (REQ-RT-007/AC1).
-    pub(super) fingerprints: StdMutex<BTreeMap<String, Fingerprint>>,
+    /// The unit that started last, and the fingerprint of its runtime computed at that start
+    /// (REQ-RT-007/AC1). Both change together, only when a start has succeeded.
+    last_unit: StdMutex<Option<(ResidentUnit, Option<Fingerprint>)>>,
     /// The models the daemon itself loaded (REQ-RT-022/AC3); any other loaded model is foreign.
     pub(super) loaded_by_us: LoadedModels,
     /// Set at each start: the models the runtime holds at its first health answer are its own.
@@ -110,7 +110,6 @@ impl Instances {
             ring: LogRing::with_capacity(LOG_RING_LINES),
             warned: StdMutex::new(BTreeSet::new()),
             last_unit: StdMutex::new(None),
-            fingerprints: StdMutex::new(BTreeMap::new()),
             loaded_by_us: LoadedModels::default(),
             baseline_pending: AtomicBool::new(false),
             http: super::health::loopback_client()?,
@@ -168,20 +167,22 @@ impl Instances {
     }
 
     /// The unit last started (also after it stopped): what a restart runs again.
-    /// The fingerprint of `runtime` from its latest start; `None` before the first one.
-    pub fn fingerprint(&self, runtime: &str) -> Option<Fingerprint> {
-        self.fingerprints
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(runtime)
-            .cloned()
-    }
-
     pub fn last_unit(&self) -> Option<ResidentUnit> {
         self.last_unit
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .clone()
+            .as_ref()
+            .map(|(u, _)| u.clone())
+    }
+
+    /// The fingerprint of the unit that started last, also after it stopped or crashed. `None`
+    /// before the first start, or when the runtime has no definition to fingerprint.
+    pub fn last_fingerprint(&self) -> Option<Fingerprint> {
+        self.last_unit
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|(_, f)| f.clone())
     }
 
     pub async fn current_unit(&self) -> Option<ResidentUnit> {
@@ -286,14 +287,15 @@ impl Instances {
             self.start_failed(&err.to_string());
             return Err(err);
         }
+        let (argv, fingerprint) = match self.plan_argv(&unit, &env).await {
+            Ok(a) => a,
+            Err(e) => {
+                self.start_failed(&e.to_string());
+                return Err(e);
+            }
+        };
         let spec = LaunchSpec {
-            argv: match self.plan_argv(&unit, &env).await {
-                Ok(a) => a,
-                Err(e) => {
-                    self.start_failed(&e.to_string());
-                    return Err(e);
-                }
-            },
+            argv,
             env,
             port,
             log_tag: "runtime".into(),
@@ -310,7 +312,8 @@ impl Instances {
         let stopping = Arc::new(AtomicBool::new(false));
         self.ready.send_replace(UpstreamState::Starting);
         self.baseline_pending.store(true, Ordering::SeqCst);
-        *self.last_unit.lock().unwrap_or_else(|p| p.into_inner()) = Some(unit.clone());
+        *self.last_unit.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some((unit.clone(), fingerprint));
         self.watch(&backend, &running, &stopping);
         self.shared.log(format!(
             "runtime: started (guard pid {pid}) on 127.0.0.1:{port} as {}",

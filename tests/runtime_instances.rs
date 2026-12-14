@@ -727,3 +727,39 @@ fn resolved_snapshot_has_env_and_hash() {
     );
     assert!(resolve_profile(&cfg, &daemon, "nope").is_err());
 }
+
+/// Verifies: REQ-RT-007/AC1
+#[tokio::test]
+async fn the_fingerprint_belongs_to_the_unit_that_ran() {
+    let r = rig();
+    assert!(r.inst.last_fingerprint().is_none(), "nothing started yet");
+    let id = |r: &Rig| {
+        r.inst
+            .last_fingerprint()
+            .and_then(|f| f.runtime_id.value)
+            .unwrap_or_default()
+    };
+    r.inst
+        .start_main(r.inst.unit_for(R1, Some("A")).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(id(&r), R1);
+    let first = r.inst.last_fingerprint().unwrap();
+    r.inst
+        .start_main(r.inst.unit_for(R2, Some("B")).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        id(&r),
+        R2,
+        "a switch to the other runtime changes the fingerprint"
+    );
+    // The earlier unit's record is untouched by the later start.
+    assert_eq!(first.runtime_id.value.as_deref(), Some(R1));
+    r.inst.stop_main().await.unwrap();
+    assert_eq!(
+        id(&r),
+        R2,
+        "after the stop, the dump still describes the unit that ran"
+    );
+}

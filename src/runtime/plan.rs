@@ -4,7 +4,7 @@
 use super::backend::StartError;
 use super::capability::{self, CapabilitySet};
 use super::env::{self, EffectiveEnv};
-use super::fingerprint;
+use super::fingerprint::{self, Fingerprint};
 use super::instances::{Instances, ResidentUnit};
 use super::launch::{router_args, single_model_args};
 use super::preset::{self, PresetEntry, PresetFormat};
@@ -20,7 +20,7 @@ impl Instances {
         unit: &ResidentUnit,
         exe: &std::path::Path,
         env: &EffectiveEnv,
-    ) -> Result<CapabilitySet, StartError> {
+    ) -> Result<(CapabilitySet, Option<Fingerprint>), StartError> {
         let def = self.cfg.runtimes.get(&unit.runtime);
         let trace = def.and_then(|d| d.moe_trace.as_deref());
         let bench = def.and_then(|d| d.bench.as_deref());
@@ -29,16 +29,13 @@ impl Instances {
             .map_err(|e| {
                 StartError::Unit(format!("runtime {:?} cannot be probed: {e}", unit.runtime))
             })?;
-        if let Some(d) = def {
-            caps.apply_overrides(&d.capability_overrides)
-                .map_err(|e| StartError::Unit(format!("runtime {:?}: {e}", unit.runtime)))?;
-            let fp = fingerprint::compute(&unit.runtime, d, caps.clone()).await;
-            self.fingerprints
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(unit.runtime.clone(), fp);
-        }
-        Ok(caps)
+        let Some(d) = def else {
+            return Ok((caps, None));
+        };
+        caps.apply_overrides(&d.capability_overrides)
+            .map_err(|e| StartError::Unit(format!("runtime {:?}: {e}", unit.runtime)))?;
+        let fp = fingerprint::compute(&unit.runtime, d, caps.clone()).await;
+        Ok((caps, Some(fp)))
     }
 
     /// The runtime's arguments for `unit`, and a note for the log.
@@ -46,12 +43,12 @@ impl Instances {
         &self,
         unit: &ResidentUnit,
         env: &EffectiveEnv,
-    ) -> Result<Vec<OsString>, StartError> {
+    ) -> Result<(Vec<OsString>, Option<Fingerprint>), StartError> {
         let backend = self
             .backends
             .get(&unit.runtime)
             .ok_or_else(|| StartError::Unit(format!("unknown runtime {:?}", unit.runtime)))?;
-        let caps = self.capabilities(unit, backend.executable(), env).await?;
+        let (caps, fingerprint) = self.capabilities(unit, backend.executable(), env).await?;
         let key_file = self.main_cfg.key_file.to_string_lossy().into_owned();
         let port = self.main_cfg.port;
         let argv = if caps.has("native_router") {
@@ -82,7 +79,7 @@ impl Instances {
                 unit.runtime
             ));
         }
-        Ok(argv.into_iter().map(Into::into).collect())
+        Ok((argv.into_iter().map(Into::into).collect(), fingerprint))
     }
 
     /// The preset file for router mode. A `router_ini` in the config is the operator's own

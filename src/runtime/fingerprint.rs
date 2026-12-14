@@ -101,7 +101,7 @@ fn hash_libs(server: &Path) -> Sourced<Vec<(String, String)>> {
     Sourced::found(libs, src)
 }
 
-/// One field of the `--version` text. `label` is the line prefix, for example `built with `.
+/// One field of the `--version` text: the first line that `pick` reads a value from.
 fn version_line(
     caps: &CapabilitySet,
     what: &str,
