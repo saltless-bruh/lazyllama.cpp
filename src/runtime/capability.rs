@@ -26,7 +26,13 @@ impl Provenance {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl serde::Serialize for Provenance {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Capability {
     pub present: bool,
     /// Build-specific form of the capability, for example a flag spelling or `default-on`.
@@ -46,6 +52,18 @@ pub struct CapabilitySet {
     removed: BTreeSet<String>,
     /// The build line of `--version`, for example `9105 (8cef8201a)`.
     build: Option<String>,
+    /// The whole `--version` text: the fingerprint reads the compiler and the like from it.
+    version_text: Option<String>,
+}
+
+impl serde::Serialize for CapabilitySet {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("CapabilitySet", 2)?;
+        st.serialize_field("build", &self.build)?;
+        st.serialize_field("capabilities", &self.entries)?;
+        st.end()
+    }
 }
 
 /// Every capability name (Appendix C, plus the helper roles `embedding` and `rerank`).
@@ -93,6 +111,11 @@ impl CapabilitySet {
         self.build.as_deref()
     }
 
+    /// The text that `--version` printed, when the probe read it.
+    pub fn version_text(&self) -> Option<&str> {
+        self.version_text.as_deref()
+    }
+
     /// Does the help list `flag` as an option that works?
     pub fn is_live(&self, flag: &str) -> bool {
         self.live.contains(flag)
@@ -115,6 +138,11 @@ impl CapabilitySet {
 
     pub(super) fn set_build(&mut self, build: Option<String>) {
         self.build = build;
+    }
+
+    pub(super) fn set_version_text(&mut self, text: &str) {
+        let t = text.trim();
+        self.version_text = (!t.is_empty()).then(|| t.to_string());
     }
 
     /// Add what the post-start API showed. Positive evidence fills a gap or replaces an

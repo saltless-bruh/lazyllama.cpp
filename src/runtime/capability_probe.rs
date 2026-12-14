@@ -139,16 +139,13 @@ fn trace_capability(trace: Option<&Path>) -> Capability {
     }
 }
 
-/// The server and the llama/ggml libraries in its directory (a read of the directory only).
-fn runtime_files(server: &Path) -> Vec<PathBuf> {
-    let mut files = vec![server.to_path_buf()];
+/// The llama/ggml libraries in the directory of `server`, sorted by name. This is the one
+/// definition of "the libraries of a build": the env scan and the fingerprint both use it.
+pub(super) fn build_libs(server: &Path) -> std::io::Result<Vec<PathBuf>> {
     let Some(dir) = server.parent() else {
-        return files;
+        return Ok(Vec::new());
     };
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return files;
-    };
-    let mut libs: Vec<PathBuf> = rd
+    let mut libs: Vec<PathBuf> = std::fs::read_dir(dir)?
         .flatten()
         .filter(|e| {
             let n = e.file_name();
@@ -158,7 +155,13 @@ fn runtime_files(server: &Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .collect();
     libs.sort();
-    files.extend(libs);
+    Ok(libs)
+}
+
+/// The server and its libraries. A directory that cannot be read gives the server alone.
+fn runtime_files(server: &Path) -> Vec<PathBuf> {
+    let mut files = vec![server.to_path_buf()];
+    files.extend(build_libs(server).unwrap_or_default());
     files
 }
 

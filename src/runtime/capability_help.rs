@@ -190,5 +190,6 @@ pub fn from_help(help: &str, version: &str) -> CapabilitySet {
     }
     set.set_flags(live, removed);
     set.set_build(build_line(version));
+    set.set_version_text(version);
     set
 }

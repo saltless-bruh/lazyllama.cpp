@@ -4,6 +4,7 @@
 use super::backend::StartError;
 use super::capability::{self, CapabilitySet};
 use super::env::{self, EffectiveEnv};
+use super::fingerprint;
 use super::instances::{Instances, ResidentUnit};
 use super::launch::{router_args, single_model_args};
 use super::preset::{self, PresetEntry, PresetFormat};
@@ -31,6 +32,11 @@ impl Instances {
         if let Some(d) = def {
             caps.apply_overrides(&d.capability_overrides)
                 .map_err(|e| StartError::Unit(format!("runtime {:?}: {e}", unit.runtime)))?;
+            let fp = fingerprint::compute(&unit.runtime, d, caps.clone()).await;
+            self.fingerprints
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(unit.runtime.clone(), fp);
         }
         Ok(caps)
     }

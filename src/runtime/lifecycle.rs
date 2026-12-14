@@ -107,6 +107,15 @@ impl Runtime {
         self.managed.as_ref().map(|(i, _)| i.loaded_models())
     }
 
+    /// The fingerprint of the runtime the daemon runs, or why there is none (REQ-RT-007/AC1).
+    pub fn fingerprint(&self) -> Result<super::fingerprint::Fingerprint, String> {
+        let Some((i, runtime)) = &self.managed else {
+            return Err("external mode: the daemon does not probe the runtime".to_string());
+        };
+        i.fingerprint(runtime)
+            .ok_or_else(|| format!("runtime {runtime:?} has not been probed yet"))
+    }
+
     pub fn mode_name(&self) -> &'static str {
         match self.mode {
             Mode::Managed { .. } => "managed",

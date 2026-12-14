@@ -6,6 +6,8 @@ pub mod capability;
 mod capability_help;
 mod capability_probe;
 pub mod env;
+pub mod fingerprint;
+mod fingerprint_git;
 pub mod guard;
 pub mod health;
 pub mod instances;

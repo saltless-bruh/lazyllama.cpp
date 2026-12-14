@@ -581,7 +581,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** parse help/version, probe binary env names, probe the API after start, apply overrides with provenance. The operator captures the fixtures from the actual upstream build, including a `/models` sample.
   - **Done when:** fixture tests assert the exact capability sets and variants; an override shows provenance `override`.
 
-- [ ] **T4.8 — Runtime fingerprint** `[P]`
+- [x] **T4.8 — Runtime fingerprint** `[P]`
   - **Reqs:** REQ-RT-006, REQ-RT-007
   - **Depends:** T4.7
   - **Files:** `src/runtime/fingerprint.rs`

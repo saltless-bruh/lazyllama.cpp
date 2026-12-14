@@ -3,6 +3,7 @@
 //! start with another unit ends the old tree first. The main instance keeps feeding the
 //! proxy's `UpstreamState`, the `Shared` daemon state and the log ring, as P3's `Managed` did.
 use super::backend::{Backend, Health, Running, StartError, StopError};
+use super::fingerprint::Fingerprint;
 use super::launch::LaunchSpec;
 use super::logs::{LOG_RING_LINES, LogRing};
 use super::resolved::effective_env;
@@ -80,6 +81,8 @@ pub struct Instances {
     pub(super) ring: LogRing,
     warned: StdMutex<BTreeSet<String>>,
     last_unit: StdMutex<Option<ResidentUnit>>,
+    /// The fingerprint of each runtime, computed at its latest start (REQ-RT-007/AC1).
+    pub(super) fingerprints: StdMutex<BTreeMap<String, Fingerprint>>,
     /// The models the daemon itself loaded (REQ-RT-022/AC3); any other loaded model is foreign.
     pub(super) loaded_by_us: LoadedModels,
     /// Set at each start: the models the runtime holds at its first health answer are its own.
@@ -107,6 +110,7 @@ impl Instances {
             ring: LogRing::with_capacity(LOG_RING_LINES),
             warned: StdMutex::new(BTreeSet::new()),
             last_unit: StdMutex::new(None),
+            fingerprints: StdMutex::new(BTreeMap::new()),
             loaded_by_us: LoadedModels::default(),
             baseline_pending: AtomicBool::new(false),
             http: super::health::loopback_client()?,
@@ -164,6 +168,15 @@ impl Instances {
     }
 
     /// The unit last started (also after it stopped): what a restart runs again.
+    /// The fingerprint of `runtime` from its latest start; `None` before the first one.
+    pub fn fingerprint(&self, runtime: &str) -> Option<Fingerprint> {
+        self.fingerprints
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(runtime)
+            .cloned()
+    }
+
     pub fn last_unit(&self) -> Option<ResidentUnit> {
         self.last_unit
             .lock()

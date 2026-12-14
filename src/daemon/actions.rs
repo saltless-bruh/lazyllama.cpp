@@ -237,9 +237,13 @@ async fn crash_dump(State(ctx): State<Arc<AdminCtx>>, Json(c): Json<CrashDump>) 
         .collect();
     let path = format!("{home}/lazyllama_crash_{stamp}.txt");
     log(&ctx, format!(">>> CRASH DUMP -> {path}"));
+    let fingerprint = ctx.runtime.as_ref().map_or_else(
+        || Err("no runtime in this daemon".to_string()),
+        |rt| rt.fingerprint(),
+    );
     tokio::spawn(crate::storage::crash_dump::write_crash_dump(
         path,
-        c.content,
+        crate::storage::crash_dump::with_fingerprint(c.content, fingerprint),
         ctx.events_tx.clone(),
     ));
     accepted()
