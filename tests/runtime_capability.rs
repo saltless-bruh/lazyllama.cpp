@@ -140,28 +140,30 @@ fn fake_a_and_fake_b_fixtures_differ_only_in_cpu_moe_and_override_tensor() {
     }
 }
 
-/// Verifies: REQ-RT-004/AC2
+/// Verifies: REQ-RT-003/AC1, REQ-RT-005/AC2
 ///
-/// A capability with variants records the variant; the evidence line names its flag.
+/// Spellings that no captured help shows (they come from the README-derived OQ-02) never mark a
+/// capability present from help: a synthetic help that lists them decides nothing. Only
+/// `capability_overrides` can set them until T4.13 adds matchers from the captured build.
 #[test]
-fn variants_are_named_with_their_flag() {
+fn spellings_without_a_fixture_are_never_detected_from_help() {
     let help = "\
 --no-sched-async-cpu                    switch off async CPU/GPU expert overlap
 --moe-cache-slots N                     expert cache slots per layer
+--moe-cache SIZE                        expert cache in MiB
+--moe-cache-profile FILE                routing profile
+--spec-type [none|draft-mtp]            speculative decoding type
 ";
     let set = from_help(help, "");
-    assert_eq!(set.variant("async_cpu_split"), Some("default-on"));
-    assert!(
-        set.get("async_cpu_split")
-            .unwrap()
-            .evidence
-            .as_deref()
-            .unwrap()
-            .contains("--no-sched-async-cpu")
-    );
-    assert_eq!(set.variant("moe_cache"), Some("slots"));
-    let sized = from_help("--moe-cache SIZE   expert cache in MiB\n", "");
-    assert_eq!(sized.variant("moe_cache"), Some("mib"));
+    for name in ["async_cpu_split", "moe_cache", "moe_cache_profile", "mtp"] {
+        let c = set.get(name).unwrap();
+        assert!(!c.present, "{name} was detected without a fixture");
+        assert!(c.evidence.as_deref().unwrap().contains("T4.13"), "{name}");
+    }
+    let mut set = set;
+    set.apply_overrides(&BTreeMap::from([("mtp".to_string(), true)]))
+        .unwrap();
+    assert!(set.has("mtp"));
 }
 
 /// Verifies: REQ-RT-003/AC1

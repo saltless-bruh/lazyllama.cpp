@@ -76,12 +76,10 @@ enum Rule {
     /// No spelling is verified against a captured help yet: never detected from help, so only
     /// `capability_overrides` can set it (INV-02). The text is the evidence.
     Unverified(&'static str),
-    /// The live option `flag` lists a value that starts with one of `prefixes`.
-    Value {
-        flag: &'static str,
-        prefixes: &'static [&'static str],
-    },
 }
+
+/// The evidence of a capability whose spelling no captured help shows (OQ-02 is README-derived).
+const UNVERIFIED: &str = "no fixture-verified spelling; T4.13";
 
 /// Appendix C: the capabilities a help text decides.
 const RULES: &[(&str, Rule)] = &[
@@ -106,32 +104,11 @@ const RULES: &[(&str, Rule)] = &[
     ),
     ("alias", Rule::Any(&[("--alias", None)])),
     ("api_key", Rule::Any(&[("--api-key", None)])),
-    (
-        "moe_cache",
-        Rule::Any(&[
-            ("--moe-cache-slots", Some("slots")),
-            ("--moe-cache", Some("mib")),
-        ]),
-    ),
-    (
-        "moe_cache_profile",
-        Rule::Any(&[("--moe-cache-profile", None)]),
-    ),
-    (
-        "mtp",
-        Rule::Value {
-            flag: "--spec-type",
-            prefixes: &["draft-mtp"],
-        },
-    ),
-    (
-        "async_cpu_split",
-        Rule::Any(&[("--no-sched-async-cpu", Some("default-on"))]),
-    ),
-    (
-        "turboquant_kv",
-        Rule::Unverified("no fixture-verified spelling; T4.13"),
-    ),
+    ("moe_cache", Rule::Unverified(UNVERIFIED)),
+    ("moe_cache_profile", Rule::Unverified(UNVERIFIED)),
+    ("mtp", Rule::Unverified(UNVERIFIED)),
+    ("async_cpu_split", Rule::Unverified(UNVERIFIED)),
+    ("turboquant_kv", Rule::Unverified(UNVERIFIED)),
     (
         "embedding",
         Rule::Any(&[("--embedding", None), ("--embeddings", None)]),
@@ -144,12 +121,6 @@ const RULES: &[(&str, Rule)] = &[
 
 fn live_option<'a>(opts: &'a [HelpOption], flag: &str) -> Option<&'a HelpOption> {
     opts.iter().find(|o| !o.removed() && o.lists(flag))
-}
-
-/// Words of an option's text: values such as `draft-mtp` in `[none|draft-mtp]`.
-fn values(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| c.is_whitespace() || "|[](){},:;=".contains(c))
-        .filter(|w| !w.is_empty())
 }
 
 /// `(present, variant, evidence)` of one rule.
@@ -183,20 +154,6 @@ fn decide(rule: &Rule, opts: &[HelpOption]) -> (bool, Option<String>, String) {
             )
         }
         Rule::Unverified(why) => (false, None, (*why).to_string()),
-        Rule::Value { flag, prefixes } => match live_option(opts, flag) {
-            Some(o) if values(&o.text).any(|w| prefixes.iter().any(|p| w.starts_with(p))) => {
-                (true, None, o.line.clone())
-            }
-            Some(_) => (
-                false,
-                None,
-                format!(
-                    "the help lists {flag} but none of its values starts with {}",
-                    prefixes.join(" or ")
-                ),
-            ),
-            None => (false, None, format!("the help lists no option {flag}")),
-        },
     }
 }
 

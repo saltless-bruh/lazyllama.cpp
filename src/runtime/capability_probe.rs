@@ -28,6 +28,8 @@ pub enum ProbeError {
         arg: &'static str,
         source: std::io::Error,
     },
+    #[error("cannot scan the files of {path} for env names: {reason}")]
+    Scan { path: PathBuf, reason: String },
     #[error("{path} {arg} did not answer within {after_ms} ms; the probe ended the process")]
     Timeout {
         path: PathBuf,
@@ -192,10 +194,10 @@ fn file_has(path: &Path, needle: &[u8]) -> std::io::Result<bool> {
 
 /// Env capabilities: the registry names the variable of each, the runtime's own files say
 /// whether they know it. Left out when the server file cannot be read.
-fn env_capabilities(server: &Path) -> Vec<(String, Capability)> {
+fn env_capabilities(server: &Path) -> std::io::Result<Vec<(String, Capability)>> {
     let files = runtime_files(server);
     if std::fs::File::open(server).is_err() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut out = Vec::new();
     for spec in PARAMS {
@@ -204,7 +206,7 @@ fn env_capabilities(server: &Path) -> Vec<(String, Capability)> {
         };
         let mut found = None;
         for f in &files {
-            if file_has(f, var.as_bytes()).unwrap_or(false) {
+            if file_has(f, var.as_bytes())? {
                 found = Some(f);
                 break;
             }
@@ -223,7 +225,22 @@ fn env_capabilities(server: &Path) -> Vec<(String, Capability)> {
             },
         ));
     }
-    out
+    Ok(out)
+}
+
+/// The result of the scan task. A scan that panicked or could not read a file is an error
+/// with its reason, never an empty set that reads as "no capability" (INV-18).
+fn scan_outcome(
+    server: &Path,
+    joined: Result<std::io::Result<Vec<(String, Capability)>>, tokio::task::JoinError>,
+) -> Result<Vec<(String, Capability)>, ProbeError> {
+    let scan_err = |reason: String| ProbeError::Scan {
+        path: server.to_path_buf(),
+        reason,
+    };
+    joined
+        .map_err(|e| scan_err(e.to_string()))?
+        .map_err(|e| scan_err(e.to_string()))
 }
 
 /// Probe a build: `--help` and `--version` with the hermetic env, the trace executable, and the
@@ -240,9 +257,10 @@ pub async fn probe(
     let mut set = from_help(&help, &version);
     set.insert("moe_trace", trace_capability(trace));
     let path = server.to_path_buf();
-    let scanned = tokio::task::spawn_blocking(move || env_capabilities(&path))
-        .await
-        .unwrap_or_default();
+    let scanned = scan_outcome(
+        server,
+        tokio::task::spawn_blocking(move || env_capabilities(&path)).await,
+    )?;
     for (name, c) in scanned {
         set.insert(&name, c);
     }
@@ -339,6 +357,28 @@ mod tests {
         let p = dir.path().join("f");
         std::fs::write(&p, content).unwrap();
         file_has(&p, needle).unwrap()
+    }
+
+    #[tokio::test]
+    #[allow(clippy::panic)]
+    async fn a_failed_scan_is_an_error_not_an_empty_set() {
+        let server = std::path::Path::new("/opt/rt/llama-server");
+        let panicked = tokio::task::spawn_blocking(|| -> std::io::Result<Vec<_>> {
+            panic!("scan task panicked")
+        })
+        .await;
+        let err = super::scan_outcome(server, panicked).unwrap_err();
+        assert!(err.to_string().contains("scan task panicked"), "{err}");
+        let unreadable = tokio::task::spawn_blocking(|| -> std::io::Result<Vec<_>> {
+            Err(std::io::Error::other("libggml-cuda.so: permission denied"))
+        })
+        .await;
+        let err = super::scan_outcome(server, unreadable).unwrap_err();
+        assert!(err.to_string().contains("permission denied"), "{err}");
+        assert!(
+            super::scan_outcome(server, tokio::task::spawn_blocking(|| Ok(Vec::new())).await)
+                .is_ok()
+        );
     }
 
     #[test]
