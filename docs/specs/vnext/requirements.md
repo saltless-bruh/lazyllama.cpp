@@ -1,6 +1,6 @@
 # LazyLlama vNext — Requirements Specification
 
-> **Spec:** `lazyllama-vnext` · **File:** `requirements.md` · **Revision:** r2.10 · **Date:** 2026-12-11
+> **Spec:** `lazyllama-vnext` · **File:** `requirements.md` · **Revision:** r2.11 · **Date:** 2026-12-14
 > **Baseline code:** `saltless-bruh/saltnitor` @ `c89f278` (`master`) · **Work branch:** `vnext`
 > **Sources:** **[BP]** `SALTNITOR_VNEXT_BLUEPRINT.md` · **[TP]** *Technical Proposal — Saltnitor Qwen MoE Runtime, Tuning Laboratory, and Remote Agent Server*
 > **Companion:** `tasks.md` — the work queue. This file is the contract every task is checked against.
@@ -1047,7 +1047,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-PROF-010 — Model file validation
 > MUST · Verify: T · Phase: P4 · Tasks: T4.9
-- **AC1** IF a profile's model path is missing, unreadable, or does not start with the GGUF magic bytes, THEN the profile SHALL be unavailable with `MODEL_NOT_FOUND`. (T)
+- **AC1** IF a profile's model path is missing, unreadable, or does not start with the GGUF magic bytes, THEN the profile SHALL be unavailable with `MODEL_NOT_FOUND`. This check applies to profiles whose runtime LazyLlama manages; in external mode (`router_ini`/`router_base` set) model files are not judged. *(r2.11, CR-17)* (T)
 
 #### REQ-PROF-011 — Process env overlay
 > MUST · Verify: T · Phase: P4 · Tasks: T4.10, T8.2 · DEC-13
@@ -1810,3 +1810,4 @@ Server-level flags (`--host`, `--port`, `--api-key`, `--models-max`, `--no-model
 | r2.8 | 2026-12-11 | CR-13 (operator-approved): helper instances. DEC-03 limits only the main runtime tree; new DEC-18 (CPU-only embedding/rerank helpers, one `llama-server` per helper, never swapped); NG-11 narrowed (`/v1/embeddings` through helpers only). New REQ-RT-023, REQ-CFG-014, REQ-PRX-021 (P4), REQ-ORC-016 (P5), REQ-SCH-013 (P6). `tasks.md`: new T4.18, T4.19; T4.0 helper scenario; T5.10 and T6.1 cite the new requirements; G4 row 2 and claims. No IDs retired or reused. |
 | r2.9 | 2026-12-11 | CR-14 (operator-approved): REQ-CFG-009/AC2 — profile IDs keep their case (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) and must be unique ignoring ASCII case; REQ-CFG-014/AC2 — helper IDs use the same pattern and case-insensitive uniqueness against profiles and helpers. Keeps REQ-MIG-007/AC1, REQ-CFG-010/AC2 and T4.12 as written. No IDs added, retired or reused. |
 | r2.10 | 2026-12-11 | CR-15 (operator-approved): project renamed Saltnitor → LazyLlama (repo `lazyllama.cpp`, binary `lazyllama`); DEC-15 and every product-owned path, env var, unit, file prefix and the spec ID (`lazyllama-vnext`) renamed in place; history (Appendix I, BD-*, baseline references, source file names, the `sk-saltnitor-2026` literal) kept. New REQ-MIG-008 (old-name fallback until v1.0); `tasks.md`: new T4.20. |
+| r2.11 | 2026-12-14 | CR-16 (operator-approved, option A): REQ-RT-008/AC1 kept; protected fixture `tests/fixtures/runtimes/fake-a/help.txt` gains the `--ubatch-size` line from the upstream 8cef8201a capture. CR-17 (operator-approved, option A): REQ-PROF-010/AC1 clarified — the model-file check applies to managed runtimes only; external mode does not judge model files. |

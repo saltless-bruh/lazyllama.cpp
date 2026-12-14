@@ -3,7 +3,7 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 **Project:** LazyLlama (repo `lazyllama.cpp`; named Saltnitor until v0.3.0) — hardware-aware control plane and tuning lab for local `llama.cpp` inference (`lazyllama`, Rust 2024)
-**Spec:** `lazyllama-vnext` r2.10 · baseline `master` @ `c89f278` · work branch `vnext`
+**Spec:** `lazyllama-vnext` r2.11 · baseline `master` @ `c89f278` · work branch `vnext`
 
 This file is loaded on every turn. It is short on purpose: at most 220 lines (REQ-DOC-005). Read it, then read the spec.
 

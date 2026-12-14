@@ -86,3 +86,19 @@ Proposal (operator choices, 2026-12-11: repo `lazyllama.cpp` + binary `lazyllama
 - **Task T4.20 — Rename to LazyLlama** (Reqs REQ-MIG-008; Depends none; before T4.0's tests are written): rename package, binary, paths, env vars, units, docs, examples, snapshots and tests; `examples/systemd/lazyllama*.service`; `docs/upgrade.md` lists the operator steps (rename the GitHub repo, reinstall, install the new unit, optionally move `~/.config/saltnitor`). Done when: no product-owned `saltnitor` name remains outside the kept-history list (a `git grep` check in `scripts/check-invariants.sh`), SV passes, and REQ-MIG-008 tests pass.
 Impact: one decision reworded (DEC-15), one requirement added (REQ-MIG-008, no reuse), one task added (T4.20), text-only rename across the spec, CLAUDE.md and docs. Protected paths touched: spec, `tests/acceptance/` (binary name), snapshots (file names). The operator renames the GitHub repo and updates the live install; the agent does not touch the live system. Appendix I records r2.10.
 Status: APPROVED (operator, 2026-12-11 — in session; applied as r2.10)
+
+CR-16 · 2026-12-14 · affects: REQ-RT-008/AC1, fixture `tests/fixtures/runtimes/fake-a/help.txt` (protected) · found in: T4.9
+Problem: REQ-RT-008/AC1 says validation SHALL check every typed param against the capabilities and the `--help` flag set. The protected test `g4_migrated_config_generates_a_preset_equal_to_the_original_ini` (T4.0) migrates `tests/fixtures/router/known-good.ini` onto the runtime described by `tests/fixtures/runtimes/fake-a/help.txt`. That help text has no `--ubatch-size` line (`grep -c ubatch` → 0), while known-good.ini sets `ubatch-size` and the real upstream help (`tests/fixtures/runtimes/upstream/8cef8201a/help.txt`) lists it. A strict check makes the protected test fail. T4.9 (commit 270ccdf) therefore refuses a typed param without a capability only when help lists its flag as removed; `extra_args` stay strict.
+Proposal (agent recommends A):
+- **A.** Keep REQ-RT-008/AC1 as written. Add the missing `--ubatch-size` line (copied from the upstream capture) to `fake-a/help.txt` with a `Protected-change:` trailer; make the T4.9 typed-param check strict.
+- **B.** Reword REQ-RT-008/AC1: typed params are checked against capabilities and the removed-args list; only `extra_args` are checked against the full help flag set. No fixture change.
+Impact: A — one protected fixture line, stricter validation (matches INV-03). B — one AC reworded; a typed param whose flag a fork lacks reaches argv and fails at runtime start instead of validation.
+Status: APPROVED (operator, 2026-12-14 — in session; option A; applied as r2.11)
+
+CR-17 · 2026-12-14 · affects: REQ-PROF-010/AC1, REQ-PRX-014/AC2 · found in: T4.9
+Problem: REQ-PROF-010/AC1 makes a profile with a missing model file unavailable, and REQ-PRX-014/AC2 omits it from `/v1/models`. The protected P1 test `g1_auth::a_valid_bearer_is_accepted` expects `/v1/models` to list profile A with a missing `a.gguf`, under a v1 config with `router_base` (external mode: the operator's router owns the model files, possibly with paths LazyLlama cannot resolve). REQ-MIG-007 requires preserved behavior. T4.9 skips the model-file check when `router_ini`/`router_base` is set; no AC states that condition.
+Proposal (agent recommends A):
+- **A.** Add to REQ-PROF-010/AC1: "This check applies to profiles whose runtime LazyLlama manages; in external mode (`router_ini`/`router_base` set) model files are not judged." No test change.
+- **B.** Keep the ACs; amend the protected G1 test fixture to create `a.gguf` with GGUF magic.
+Impact: A — one AC clarified; external-mode users see unchanged `/v1/models`. B — one protected test edited; external-mode profiles disappear when LazyLlama cannot see the file the external router loads.
+Status: APPROVED (operator, 2026-12-14 — in session; option A; applied as r2.11)
