@@ -412,3 +412,30 @@ async fn crash_dump_carries_fingerprint() {
     }
     let _: Option<Fingerprint> = None;
 }
+
+/// Verifies: REQ-RT-006/AC2
+#[tokio::test]
+async fn labels_no_captured_binary_prints_are_not_parsed() {
+    let t = tree();
+    let version = "version: 1 (abc)\nbuild date: 2026-01-01\nCUDA version: 12.4\nbuilt with GNU 13.3.0 for Linux x86_64\n";
+    let caps = from_help(&fixture("upstream/8cef8201a/help.txt"), version);
+    let fp = compute("upstream", &def(Some(&t.root), &t.server), caps).await;
+    let why = "not reported by `--version` (no fixture-verified line; T4.13)";
+    assert!(fp.build_date.value.is_none(), "{:?}", fp.build_date);
+    assert_eq!(fp.build_date.source, why);
+    assert!(fp.cuda_version.value.is_none(), "{:?}", fp.cuda_version);
+    assert_eq!(fp.cuda_version.source, why);
+}
+
+/// Verifies: REQ-RT-006/AC1
+#[tokio::test]
+async fn compiler_is_read_from_the_captured_version_line() {
+    let t = tree();
+    let fp = compute("upstream", &def(Some(&t.root), &t.server), upstream_caps()).await;
+    assert_eq!(fp.compiler.value.as_deref(), Some("GNU 13.3.0"));
+    assert!(
+        fp.compiler
+            .source
+            .contains("built with GNU 13.3.0 for Linux x86_64")
+    );
+}

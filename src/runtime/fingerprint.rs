@@ -120,18 +120,16 @@ fn version_line(
     }
 }
 
+/// No captured binary prints a build date or a CUDA version: null until a fixture shows the line.
+fn not_reported() -> Sourced<String> {
+    Sourced::unknown("not reported by `--version` (no fixture-verified line; T4.13)")
+}
+
 /// `built with GNU 13.3.0 for Linux x86_64` gives `GNU 13.3.0`.
 fn compiler_of(line: &str) -> Option<String> {
     let rest = line.strip_prefix("built with ")?;
     let c = rest.rsplit_once(" for ").map_or(rest, |(c, _)| c).trim();
     (!c.is_empty()).then(|| c.to_string())
-}
-
-/// The value of a line `<label>: <value>`, label compared without case.
-fn labeled(line: &str, label: &str) -> Option<String> {
-    let (k, v) = line.split_once(':')?;
-    let v = v.trim();
-    (k.trim().eq_ignore_ascii_case(label) && !v.is_empty()).then(|| v.to_string())
 }
 
 /// The fingerprint of runtime `id` as defined by `def`, with the capabilities probed for it.
@@ -168,9 +166,9 @@ pub async fn compute(id: &str, def: &RuntimeDef, caps: CapabilitySet) -> Fingerp
         commit: git.commit,
         server_sha256,
         libs,
-        build_date: version_line(&caps, "build date", |l| labeled(l, "build date")),
+        build_date: not_reported(),
         compiler: version_line(&caps, "compiler", compiler_of),
-        cuda_version: version_line(&caps, "CUDA version", |l| labeled(l, "cuda version")),
+        cuda_version: not_reported(),
         capabilities: Sourced::found(
             caps,
             "probe of the runtime: --help, --version, binary scan, overrides",
