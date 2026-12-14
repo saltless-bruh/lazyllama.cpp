@@ -4,6 +4,7 @@ mod common;
 
 use common::runtime_rig::{
     Managed, cmdline, fake_nvidia_smi, live_in_group, live_with_marker, start_managed,
+    start_managed_server,
 };
 use std::time::{Duration, Instant};
 
@@ -568,4 +569,68 @@ async fn runtime_restarts_after_the_daemon_binary_is_replaced() {
     let code = r.status();
     assert_eq!(code, 200, "{}\n{}", r.text().await.unwrap(), m.d.log());
     wait_healthy(&m).await;
+}
+
+/// Verifies: REQ-RT-003/AC1
+///
+/// A runtime whose `--help` never answers does not start: the daemon logs RUNTIME_START_FAILED
+/// with the probe's reason, spawns no runtime tree, and the probe process (the exact PID that
+/// the script recorded) is gone.
+#[tokio::test]
+async fn hanging_help_probe_fails_the_start_and_leaves_no_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let server = dir.path().join("llama-server");
+    std::fs::write(
+        &server,
+        format!(
+            "#!/bin/sh\necho $$ >> {}\nexec sleep 3600\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let m = start_managed_server(&server);
+    ready(&m).await;
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        let log = m.d.log();
+        if log.contains("RUNTIME_START_FAILED") && log.contains("did not answer") {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "no start failure with the probe reason:\n{log}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let v: serde_json::Value = reqwest::get(m.d.url("/v1/status"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(
+        v["daemon_state"], "READY",
+        "an unprobed runtime must not look ready: {v}"
+    );
+    assert!(
+        v.to_string().contains("did not answer") || m.d.log().contains("did not answer"),
+        "the reason is reported: {v}"
+    );
+    // no runtime tree: nothing but the daemon carries the router.ini marker
+    assert!(
+        live_with_marker(&m.marker)
+            .iter()
+            .all(|p| p.pid == m.d.pid())
+    );
+    // the probe process that the script recorded is gone (exact PIDs, never by name)
+    let pids = std::fs::read_to_string(&pid_file).unwrap();
+    assert!(!pids.trim().is_empty(), "the probe never ran");
+    for pid in pids.lines().filter_map(|l| l.trim().parse::<u32>().ok()) {
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "probe process {pid} is still alive"
+        );
+    }
 }

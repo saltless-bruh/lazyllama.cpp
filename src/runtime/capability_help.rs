@@ -73,6 +73,9 @@ enum Rule {
     All(&'static [&'static str]),
     /// Any listed flag has a live option; the variant, when there is one, belongs to the flag.
     Any(&'static [(&'static str, Option<&'static str>)]),
+    /// No spelling is verified against a captured help yet: never detected from help, so only
+    /// `capability_overrides` can set it (INV-02). The text is the evidence.
+    Unverified(&'static str),
     /// The live option `flag` lists a value that starts with one of `prefixes`.
     Value {
         flag: &'static str,
@@ -127,10 +130,7 @@ const RULES: &[(&str, Rule)] = &[
     ),
     (
         "turboquant_kv",
-        Rule::Value {
-            flag: "--cache-type-k",
-            prefixes: &["turbo", "tq"],
-        },
+        Rule::Unverified("no fixture-verified spelling; T4.13"),
     ),
     (
         "embedding",
@@ -182,6 +182,7 @@ fn decide(rule: &Rule, opts: &[HelpOption]) -> (bool, Option<String>, String) {
                 format!("the help lists no option {}", names.join(" or ")),
             )
         }
+        Rule::Unverified(why) => (false, None, (*why).to_string()),
         Rule::Value { flag, prefixes } => match live_option(opts, flag) {
             Some(o) if values(&o.text).any(|w| prefixes.iter().any(|p| w.starts_with(p))) => {
                 (true, None, o.line.clone())

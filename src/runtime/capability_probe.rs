@@ -6,6 +6,7 @@ use super::capability::{Capability, CapabilitySet, Provenance, from_help};
 use super::env::EffectiveEnv;
 use crate::config::STARTUP_MS;
 use crate::model::params::{FlagSpec, PARAMS};
+use rustix::process::{Pid, Signal, kill_process_group};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Read};
 use std::os::unix::fs::PermissionsExt;
@@ -59,6 +60,8 @@ async fn run(server: &Path, env: &EffectiveEnv, arg: &'static str) -> Result<Str
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
+        // Its own group, so that a timeout ends everything the probe started, by exact group id.
+        .process_group(0)
         .spawn()
         .map_err(fail)?;
     let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
@@ -96,7 +99,11 @@ async fn run(server: &Path, env: &EffectiveEnv, arg: &'static str) -> Result<Str
         }),
         Ok(Err(source)) => Err(fail(source)),
         Err(_) => {
-            // Our own child, by its handle: never a kill by name.
+            // The group that this probe created (its pgid is the child's pid), then the child
+            // itself by its handle: never a kill by name (INV-09).
+            if let Some(pgid) = child.id().and_then(|p| Pid::from_raw(p as i32)) {
+                let _ = kill_process_group(pgid, Signal::KILL);
+            }
             let _ = child.kill().await;
             Err(ProbeError::Timeout {
                 path: server.to_path_buf(),

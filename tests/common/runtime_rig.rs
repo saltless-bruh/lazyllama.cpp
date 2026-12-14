@@ -46,12 +46,17 @@ pub fn start_managed_on_port(scenario_toml: &str, runtime_port: u16) -> Managed 
 
 /// As `start_managed`, with extra top-level config keys (placed before the profile table).
 pub fn start_managed_cfg(scenario_toml: &str, extra_cfg: &str) -> Managed {
-    start_managed_full(scenario_toml, &[], free_port(), extra_cfg, None, None)
+    start_managed_full(scenario_toml, &[], free_port(), extra_cfg, None, None, None)
 }
 
 /// As `start_managed`, running the daemon from `bin`.
 pub fn start_managed_bin(scenario_toml: &str, bin: PathBuf) -> Managed {
-    start_managed_full(scenario_toml, &[], free_port(), "", Some(bin), None)
+    start_managed_full(scenario_toml, &[], free_port(), "", Some(bin), None, None)
+}
+
+/// As `start_managed`, with `server` (any executable) as the runtime binary.
+pub fn start_managed_server(server: &Path) -> Managed {
+    start_managed_full("", &[], free_port(), "", None, None, Some(server))
 }
 
 /// As `start_managed`, with a runtime whose `--help` lists `--no-models-autoload`: the daemon
@@ -62,7 +67,7 @@ pub fn start_managed_no_autoload(scenario_toml: &str) -> Managed {
         "/tests/fixtures/runtimes/fake-a/help.txt"
     ))
     .unwrap();
-    start_managed_full(scenario_toml, &[], free_port(), "", None, Some(&help))
+    start_managed_full(scenario_toml, &[], free_port(), "", None, Some(&help), None)
 }
 
 fn start_managed_with(
@@ -70,7 +75,7 @@ fn start_managed_with(
     extra_env: &[(&str, &str)],
     runtime_port: u16,
 ) -> Managed {
-    start_managed_full(scenario_toml, extra_env, runtime_port, "", None, None)
+    start_managed_full(scenario_toml, extra_env, runtime_port, "", None, None, None)
 }
 
 fn start_managed_full(
@@ -80,6 +85,7 @@ fn start_managed_full(
     extra_cfg: &str,
     bin: Option<PathBuf>,
     help: Option<&str>,
+    server_override: Option<&Path>,
 ) -> Managed {
     let scen_dir = super::daemon_proc::ShortDir::new("s");
     // The runtime's environment is hermetic (REQ-RT-021): `FAKE_*` never reaches it. The fake
@@ -98,6 +104,7 @@ fn start_managed_full(
     if let Some((_, ms)) = extra_env.iter().find(|(k, _)| *k == "FAKE_START_DELAY_MS") {
         std::fs::write(scen_dir.0.join("fake-llama-server.start_delay_ms"), ms).unwrap();
     }
+    let server = server_override.map_or(server, Path::to_path_buf);
     let ini = scen_dir.0.join("router.ini");
     std::fs::write(&ini, "[A]\nmodel = a.gguf\n").unwrap();
     let marker = ini.display().to_string();

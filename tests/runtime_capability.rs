@@ -87,7 +87,7 @@ fn upstream_fixture_parses_to_exact_set() {
         ("no_autoload", true),
         ("override_tensor", true),
         ("rerank", true),
-        ("turboquant_kv", false), // the KV type list has no TurboQuant type
+        ("turboquant_kv", false), // never detected from help (no verified spelling)
     ]);
     let got = present_map(&set);
     let got_ref: BTreeMap<&str, bool> = got.iter().map(|(k, v)| (k.as_str(), *v)).collect();
@@ -383,10 +383,24 @@ async fn failing_help_probe_reports_stderr() {
     assert!(err.to_string().contains("bad driver"), "{err}");
 }
 
+/// Kills the exact child it holds when dropped, so a failed assertion leaks nothing.
+struct Bystander(std::process::Child);
+
+impl Drop for Bystander {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn dead(pid: u32) -> bool {
+    !Path::new(&format!("/proc/{pid}")).exists()
+}
+
 /// Verifies: REQ-RT-003/AC1
 ///
 /// A hanging `--help` ends within the start-up budget, the probe kills exactly the process it
-/// started (a second process of the same script is untouched), and the error gives the reason.
+/// started (a second process, started by the test, is untouched), and the error gives the reason.
 #[tokio::test]
 async fn hanging_help_probe_times_out_and_marks_runtime_unavailable() {
     let dir = tempfile::tempdir().unwrap();
@@ -395,11 +409,12 @@ async fn hanging_help_probe_times_out_and_marks_runtime_unavailable() {
         "echo $$ > {}\nexec sleep 3600",
         pid_file.display()
     ));
-    // a bystander with the same command line, started by this test, not by the probe
-    let mut bystander = std::process::Command::new("sleep")
-        .arg("3600")
-        .spawn()
-        .unwrap();
+    let mut bystander = Bystander(
+        std::process::Command::new("sleep")
+            .arg("3600")
+            .spawn()
+            .unwrap(),
+    );
 
     let t0 = Instant::now();
     let err = probe(&bin, &no_env(), None, None).await.unwrap_err();
@@ -417,16 +432,44 @@ async fn hanging_help_probe_times_out_and_marks_runtime_unavailable() {
         .trim()
         .parse()
         .unwrap();
+    assert!(dead(pid), "the probe left process {pid} behind");
     assert!(
-        !Path::new(&format!("/proc/{pid}")).exists(),
-        "the probe left process {pid} behind"
-    );
-    assert!(
-        bystander.try_wait().unwrap().is_none(),
+        bystander.0.try_wait().unwrap().is_none(),
         "the bystander was signalled"
     );
-    bystander.kill().unwrap();
-    bystander.wait().unwrap();
+}
+
+/// Verifies: REQ-RT-003/AC1
+///
+/// No process of a hung probe outlives it: a script that starts a background child and waits
+/// leaves neither the script nor its child behind (the probe ends the process group it created).
+#[tokio::test]
+async fn hanging_probe_leaves_no_child_of_the_probe_alive() {
+    let dir = tempfile::tempdir().unwrap();
+    let pids = dir.path().join("pids");
+    let (_k, bin) = script(&format!(
+        "echo $$ >> {p}\nsleep 3600 &\necho $! >> {p}\nwait",
+        p = pids.display()
+    ));
+    let err = probe(&bin, &no_env(), None, None).await.unwrap_err();
+    assert!(matches!(err, ProbeError::Timeout { .. }), "{err:?}");
+    let text = std::fs::read_to_string(&pids).unwrap();
+    let all: Vec<u32> = text.lines().filter_map(|l| l.trim().parse().ok()).collect();
+    assert_eq!(all.len(), 2, "script and its child recorded: {text:?}");
+    let end = Instant::now() + Duration::from_secs(2);
+    while all.iter().any(|p| !dead(*p)) && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for pid in all {
+        if !dead(pid) {
+            // exact PID recorded by this test; clean up before failing
+            let _ = std::process::Command::new("kill")
+                .arg("-KILL")
+                .arg(pid.to_string())
+                .status();
+            panic!("process {pid} of the probe outlived it");
+        }
+    }
 }
 
 /// Verifies: REQ-RT-003/AC1
@@ -516,4 +559,24 @@ fn a_removed_flag_without_a_live_spelling_is_refused() {
     .unwrap();
     let err = resolve_args_with(&cfg.profiles["A"], &set).unwrap_err();
     assert!(err.to_string().contains("--draft-max"), "{err}");
+}
+
+/// Verifies: REQ-RT-003/AC1, REQ-RT-004/AC1
+///
+/// No spelling of the TurboQuant KV types is verified against a capture yet, so no help text
+/// can set `turboquant_kv`, whatever its type list says; only an override can.
+#[test]
+fn turboquant_kv_is_never_guessed_from_help() {
+    let help = "-ctk,  --cache-type-k TYPE   KV type\n   allowed values: f16, turbo3, tq3_0\n";
+    let mut set = from_help(help, "");
+    let c = set.get("turboquant_kv").unwrap();
+    assert!(!c.present);
+    assert!(c.evidence.as_deref().unwrap().contains("T4.13"));
+    set.apply_overrides(&BTreeMap::from([("turboquant_kv".to_string(), true)]))
+        .unwrap();
+    assert!(set.has("turboquant_kv"));
+    assert_eq!(
+        set.get("turboquant_kv").unwrap().provenance,
+        Provenance::Override
+    );
 }
