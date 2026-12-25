@@ -1,6 +1,7 @@
 //! `Runtime`: who owns the runtime (REQ-SVC-001). Managed: the daemon, through `Instances`.
 //! External: systemd, through `service/`; the daemon then spawns nothing.
 use super::backend::Backend;
+use super::external::External;
 use super::instances::{Instances, MainCfg};
 use super::llama_cpp::LlamaCpp;
 use super::process::Spawner;
@@ -32,6 +33,7 @@ pub struct Runtime {
     /// External mode: where the unit lives (user or system manager).
     pub scope: crate::service::systemd::Scope,
     managed: Option<(Arc<Instances>, String)>,
+    external: Option<External>,
     shared: Arc<Shared>,
 }
 
@@ -40,11 +42,14 @@ impl Runtime {
         unit: String,
         scope: crate::service::systemd::Scope,
         shared: Arc<Shared>,
+        config: ConfigV2,
     ) -> Arc<Runtime> {
+        let external = External::new(unit.clone(), config, env::daemon_env());
         Arc::new(Runtime {
             mode: Mode::External { unit },
             scope,
             managed: None,
+            external: Some(external),
             shared,
         })
     }
@@ -92,6 +97,7 @@ impl Runtime {
             mode: Mode::Managed { binary },
             scope: crate::service::systemd::Scope::User,
             managed: Some((instances, cfg.runtime_id)),
+            external: None,
             shared,
         }))
     }
@@ -112,13 +118,21 @@ impl Runtime {
         self.managed.as_ref().map(|(i, _)| i.loaded_models())
     }
 
+    /// External mode: the configured binary, probed on demand. `None` in managed mode.
+    pub fn external_probe(&self) -> Option<&External> {
+        self.external.as_ref()
+    }
+
     /// The fingerprint of the runtime the daemon runs, or why there is none (REQ-RT-007/AC1).
-    pub fn fingerprint(&self) -> Result<super::fingerprint::Fingerprint, String> {
-        let Some((i, _)) = &self.managed else {
-            return Err("external mode: the daemon does not probe the runtime".to_string());
-        };
-        i.last_fingerprint()
-            .ok_or_else(|| "no runtime has been started yet".to_string())
+    /// External mode: of the configured binary, probed on first need (REQ-RT-019/AC1).
+    pub async fn fingerprint(&self) -> Result<super::fingerprint::Fingerprint, String> {
+        match (&self.managed, &self.external) {
+            (Some((i, _)), _) => i
+                .last_fingerprint()
+                .ok_or_else(|| "no runtime has been started yet".to_string()),
+            (None, Some(e)) => e.fingerprint().await,
+            (None, None) => Err("no runtime in this daemon".to_string()),
+        }
     }
 
     pub fn mode_name(&self) -> &'static str {

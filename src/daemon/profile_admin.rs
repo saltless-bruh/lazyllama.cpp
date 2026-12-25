@@ -134,7 +134,7 @@ async fn show(State(ctx): State<Arc<AdminCtx>>, Path(id): Path<String>) -> Respo
     let (resolved, note) = match ctx.runtime.as_ref().and_then(|r| r.instances()) {
         None => (
             Value::Null,
-            Some("external mode: the runtime is not probed".to_string()),
+            Some("external mode: the unit sets the arguments; none are resolved".to_string()),
         ),
         Some(i) => match i.runtime_facts(&p.runtime).await {
             Err(e) => (Value::Null, Some(e.to_string())),

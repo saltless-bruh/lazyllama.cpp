@@ -21,6 +21,23 @@ The daemon must run before the TUI or the CLI can do anything. A TUI without a d
 | no `llama_server` (v0.2 configs) | external | your systemd unit (for example `llama-router.service`); the daemon uses `systemctl` and follows its journal |
 | `runtime_process_mode = "external"` | external | as above, even when `llama_server` is set |
 
+In external mode the daemon spawns nothing: no runtime, no guard, no helper, and it opens no runtime
+port. `service start|stop|restart` run `systemctl --user <verb> <unit>` for a user unit and
+`sudo -n systemctl <verb> <unit>` for a system unit, and the daemon follows the unit's journal.
+
+- **Capabilities and fingerprint** are those of the configured binary: the `server` of the default
+  runtime, when `runtime_process_mode = "external"` and a runtime is configured. The daemon runs only
+  its `--help` and `--version` (bounded by `STARTUP_MS`, hermetic env), on the first
+  `runtime list` or crash dump and never at start, and keeps the result until the files change.
+  They describe **that file, not what the unit runs**: the unit may run another binary. Nothing is
+  read from the unit or from a running process. They do not change which profiles are available.
+  With no runtime configured, both are null and the reason says that no binary is configured.
+- **Unavailable:** `runtime_switching`, `profile_apply`, `env_control` and `pid_ownership`.
+  `/v1/status.unavailable_features` and `runtime list` give each with its reason (the list is empty
+  in managed mode). `runtime use` and `profile apply` are refused with `ENDPOINT_NOT_SUPPORTED`.
+- **Helpers** (`[helpers.*]`) are not started. `/v1/status.helpers` shows each as
+  `{"role", "state": "unavailable", "reason": "unavailable: external mode", "pid": null, "port"}`.
+
 In managed mode the runtime lives under `lazyllama runtime-guard`. If the daemon dies for any
 reason (including `kill -9`), the guard kills the router **and its per-model workers** within
 2 s, so no process keeps holding VRAM. `lazyllama service stop --yes` and Ctrl+K (confirmed with `y`) stop it on
@@ -181,7 +198,7 @@ on disk is invalid, so the daemon's error text is what you see.
 | `daemon_state` is `DEGRADED` | the runtime is unhealthy or a listener failed; see `tasks` in `lazyllama status --json` |
 | GPU memory still full after stopping | `nvidia-smi --query-compute-apps=pid,used_memory --format=csv`; in managed mode this should not happen — report it with the daemon log |
 
-**Crash dump and the runtime fingerprint.** The crash dump (Ctrl+D in the TUI, `POST /admin/crash-dump`) is a file `lazyllama_crash_<timestamp>.txt` in the daemon's `$HOME`. After the dump text it holds a section `--- RUNTIME FINGERPRINT ---` with the fingerprint of the runtime the daemon started last (REQ-RT-006, REQ-RT-007): runtime id, repository, branch, commit, SHA-256 of `llama-server` and of the `libllama*`/`libggml*` files next to it, compiler, build date, CUDA version and the capability set (build date and CUDA version are null until a captured `--version` shows a line for them). Each field is `{ "value": ..., "source": ... }`. A field that could not be determined has `"value": null` and the reason in `source`. Git facts come from the files of the runtime's `root/.git`, never from a `git` process; a credential in the remote URL is removed. Before the first start, or in external mode, the section says `unavailable` with the reason.
+**Crash dump and the runtime fingerprint.** The crash dump (Ctrl+D in the TUI, `POST /admin/crash-dump`) is a file `lazyllama_crash_<timestamp>.txt` in the daemon's `$HOME`. After the dump text it holds a section `--- RUNTIME FINGERPRINT ---` with the fingerprint of the runtime the daemon started last (REQ-RT-006, REQ-RT-007): runtime id, repository, branch, commit, SHA-256 of `llama-server` and of the `libllama*`/`libggml*` files next to it, compiler, build date, CUDA version and the capability set (build date and CUDA version are null until a captured `--version` shows a line for them). Each field is `{ "value": ..., "source": ... }`. A field that could not be determined has `"value": null` and the reason in `source`. Git facts come from the files of the runtime's `root/.git`, never from a `git` process; a credential in the remote URL is removed. Before the first start the section says `unavailable` with the reason. In external mode it is the fingerprint of the configured binary (probed for the dump if needed; `runtime_id.source` says that the unit may run another), or `unavailable` when no binary is configured.
 
 The daemon removes its socket and token on a clean stop. After a crash a leftover socket is
 detected and replaced at the next start; the lock is released by the kernel.

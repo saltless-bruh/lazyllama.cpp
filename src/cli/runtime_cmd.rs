@@ -13,12 +13,7 @@ const SHORT: usize = 12;
 
 pub async fn run(cmd: RuntimeCmd, config: Option<&Path>, json: bool) -> Exit {
     match cmd {
-        RuntimeCmd::List => {
-            session::show(config, json, "/admin/runtimes", |v| {
-                lines(v["runtimes"].as_array(), row)
-            })
-            .await
-        }
+        RuntimeCmd::List => session::show(config, json, "/admin/runtimes", list_text).await,
         RuntimeCmd::Use { id, force } => {
             let body = json!({ "runtime": id, "force": force });
             change(config, json, "/admin/runtime/use", body).await
@@ -26,6 +21,33 @@ pub async fn run(cmd: RuntimeCmd, config: Option<&Path>, json: bool) -> Exit {
         RuntimeCmd::Validate(_) => not_available("runtime validate", json),
         RuntimeCmd::Promote(_) => not_available("runtime promote", json),
     }
+}
+
+/// The runtimes, then what external mode adds: why there is none, the features it lacks and
+/// whose fingerprint it shows.
+fn list_text(v: &Value) -> String {
+    let mut out = lines(v["runtimes"].as_array(), row);
+    if let Some(why) = v["reason"].as_str() {
+        out.push_str(&format!("{why}\n"));
+    }
+    out.push_str(&unavailable_features(v));
+    if let Some(note) = v["note"].as_str() {
+        out.push_str(&format!("note: {note}\n"));
+    }
+    out
+}
+
+/// One line per feature the daemon reports as unavailable (REQ-RT-019/AC2).
+pub(super) fn unavailable_features(v: &Value) -> String {
+    let rows = v["unavailable_features"].as_array();
+    rows.into_iter()
+        .flatten()
+        .map(|f| {
+            let name = f["feature"].as_str().unwrap_or("?");
+            let why = f["reason"].as_str().unwrap_or("no reason given");
+            format!("{name}: {why}\n")
+        })
+        .collect()
 }
 
 /// The first characters of a measured value, or `n/a` with the reason (INV-18).

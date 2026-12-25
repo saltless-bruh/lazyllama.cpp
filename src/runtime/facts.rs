@@ -10,6 +10,7 @@ use super::instances::Instances;
 use crate::config::RuntimeDef;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 /// Size and modification time of a file.
@@ -42,7 +43,7 @@ impl Stamp {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct Probed {
+struct Probed {
     stamp: Stamp,
     caps: CapabilitySet,
     fingerprint: Fingerprint,
@@ -55,6 +56,45 @@ pub struct RuntimeFacts {
     pub fingerprint: Fingerprint,
 }
 
+/// The last probe of each runtime, valid while its files and overrides are unchanged.
+#[derive(Debug, Default)]
+pub(super) struct FactsCache(Mutex<BTreeMap<String, Probed>>);
+
+impl FactsCache {
+    pub(super) fn get(&self, runtime: &str, def: &RuntimeDef) -> Option<RuntimeFacts> {
+        let stamp = Stamp::of(def)?;
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(runtime)
+            .filter(|p| p.stamp == stamp)
+            .map(|p| RuntimeFacts {
+                caps: p.caps.clone(),
+                fingerprint: p.fingerprint.clone(),
+            })
+    }
+
+    pub(super) fn put(
+        &self,
+        runtime: &str,
+        def: &RuntimeDef,
+        caps: &CapabilitySet,
+        fingerprint: &Fingerprint,
+    ) {
+        let Some(stamp) = Stamp::of(def) else {
+            return; // the file is gone: nothing worth keeping
+        };
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).insert(
+            runtime.to_string(),
+            Probed {
+                stamp,
+                caps: caps.clone(),
+                fingerprint: fingerprint.clone(),
+            },
+        );
+    }
+}
+
 impl Instances {
     /// Keep what a probe found. Called by every probe, so a start refreshes the entry too.
     pub(super) fn remember_facts(
@@ -63,17 +103,9 @@ impl Instances {
         caps: &CapabilitySet,
         fingerprint: &Fingerprint,
     ) {
-        let Some(stamp) = self.config().runtimes.get(runtime).and_then(Stamp::of) else {
-            return; // the file is gone: nothing worth keeping
-        };
-        self.facts.lock().unwrap_or_else(|p| p.into_inner()).insert(
-            runtime.to_string(),
-            Probed {
-                stamp,
-                caps: caps.clone(),
-                fingerprint: fingerprint.clone(),
-            },
-        );
+        if let Some(def) = self.config().runtimes.get(runtime) {
+            self.facts.put(runtime, def, caps, fingerprint);
+        }
     }
 
     /// The capabilities and the fingerprint of `runtime`. A stored entry is used while the
@@ -85,18 +117,8 @@ impl Instances {
             .runtimes
             .get(runtime)
             .ok_or_else(|| StartError::Unit(format!("unknown runtime {runtime:?}")))?;
-        if let Some(stamp) = Stamp::of(def)
-            && let Some(p) = self
-                .facts
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(runtime)
-                .filter(|p| p.stamp == stamp)
-        {
-            return Ok(RuntimeFacts {
-                caps: p.caps.clone(),
-                fingerprint: p.fingerprint.clone(),
-            });
+        if let Some(known) = self.facts.get(runtime, def) {
+            return Ok(known);
         }
         let backend = self.backend(runtime).ok_or_else(|| {
             StartError::Unit(format!(

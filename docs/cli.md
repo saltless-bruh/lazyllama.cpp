@@ -58,7 +58,15 @@ Not available in this version (exit 1): `runtime validate|promote`, `bench …`,
 ## Switching runtimes and applying profiles
 
 These commands work in managed mode only. In external mode they are refused
-(`ENDPOINT_NOT_SUPPORTED`).
+(`ENDPOINT_NOT_SUPPORTED`, exit 5, the message says `external mode`).
+
+`runtime list` works in both modes. In external mode it is a read-only report of the configured
+binaries, probed with `--help`/`--version` on first use: `active` is `null` (at the top and per
+runtime, because what the unit runs is not known), and it adds `mode: "external"`, `note` (the
+fingerprint is of the configured file, not proof of what the unit runs) and
+`unavailable_features: [{"feature","reason"}]`. With no runtime configured it also has
+`fingerprint: null`, `capabilities: null` and `reason`. `status` lists the same features and, per
+helper, `helpers.<id>` as `unavailable`. See [operations](operations.md).
 
 `change` is `none` (nothing to do), `reload_model` (the same process, the model is reloaded) or
 `restart_process` (a new process: another runtime, another effective env, a process-scope

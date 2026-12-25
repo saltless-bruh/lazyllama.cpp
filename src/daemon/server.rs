@@ -5,6 +5,7 @@ use super::tasks::TaskRegistry;
 use super::wire::{HwSample, TaskStatusWire, WireEvent};
 use crate::events::{Event, LoadOutcome};
 use crate::proxy::StatusSource;
+use crate::runtime::external::ExternalReport;
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, RwLock};
@@ -68,6 +69,8 @@ pub struct Shared {
     pub config: super::reload::ConfigStatus,
     /// What each probed runtime can do, for the availability of its profiles.
     pub capabilities: crate::runtime::board::CapabilityBoard,
+    /// Set once at start in external mode: what this mode does not offer (REQ-RT-019/AC2).
+    external: std::sync::OnceLock<ExternalReport>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -92,7 +95,13 @@ impl Shared {
             stopping: std::sync::atomic::AtomicBool::new(false),
             config: super::reload::ConfigStatus::default(),
             capabilities: crate::runtime::board::CapabilityBoard::default(),
+            external: std::sync::OnceLock::new(),
         })
+    }
+
+    pub fn set_external(&self, report: ExternalReport) {
+        // ignored: the mode is decided once per daemon, so there is no second report
+        let _ = self.external.set(report);
     }
 
     pub fn state(&self) -> DaemonState {
@@ -278,10 +287,18 @@ impl StatusSource for Shared {
             "tasks": tasks,
             "config": self.config.snapshot(),
         });
-        match v {
+        let mut m = match v {
             Value::Object(m) => m,
             _ => Map::new(),
+        };
+        // managed mode: a measured "none"
+        let external = self.external.get();
+        let features = external.map_or(&[][..], |e| &e.unavailable_features);
+        m.insert("unavailable_features".into(), json!(features));
+        if let Some(e) = external {
+            m.insert("helpers".into(), json!(e.helpers));
         }
+        m
     }
 }
 

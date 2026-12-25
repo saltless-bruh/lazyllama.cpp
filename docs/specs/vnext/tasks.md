@@ -600,7 +600,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Not in scope:** queueing (P6).
   - **Done when:** tests show a switch waits for an active fake stream; an env change gives a new PID; a model-scope change keeps the PID; `runtime list --json` shows each runtime's commit SHA and binary-hash prefix; `profile derive-baseline <id> --as <new>` writes the derived profile.
 
-- [ ] **T4.11 — External mode completion**
+- [x] **T4.11 — External mode completion**
   - **Reqs:** REQ-RT-019, REQ-SVC-003
   - **Depends:** T4.7
   - **Done when:** tests show external mode spawns nothing, reports switching/env control as unavailable with a reason, and fingerprints the configured binary.

@@ -1,0 +1,139 @@
+//! External mode (REQ-RT-019, design 6.5): systemd owns the runtime and the daemon spawns
+//! nothing. Capabilities and fingerprint are those of the configured binary, probed on first
+//! need with the bounded `--help`/`--version` run, never at start. Nothing here is published
+//! to the capability board: availability is not judged by a file the unit may not run.
+use super::capability;
+use super::facts::{FactsCache, RuntimeFacts};
+use super::fingerprint::{self, Fingerprint};
+use super::resolved::effective_env;
+use crate::config::{ConfigV2, HelperRole};
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+/// Why a feature or a helper of managed mode is not there.
+const UNAVAILABLE: &str = "unavailable: external mode";
+/// Why there is nothing to probe (INV-18). The unit and its process are never asked.
+pub const NO_BINARY: &str =
+    "external mode: no runtime binary is configured ([runtimes.<id>] server)";
+const MANAGED_FEATURES: [&str; 4] = [
+    "runtime_switching",
+    "profile_apply",
+    "env_control",
+    "pid_ownership",
+];
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UnavailableFeature {
+    pub feature: &'static str,
+    pub reason: String,
+}
+
+/// A configured helper that this mode does not start.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct IdleHelper {
+    pub role: HelperRole,
+    pub state: &'static str,
+    pub reason: &'static str,
+    pub pid: Option<u32>,
+    pub port: u16,
+}
+
+/// What `/v1/status` says about external mode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternalReport {
+    pub unavailable_features: Vec<UnavailableFeature>,
+    pub helpers: BTreeMap<String, IdleHelper>,
+}
+
+pub fn report(cfg: &ConfigV2) -> ExternalReport {
+    let reason = format!("{UNAVAILABLE} (systemd owns the runtime)");
+    ExternalReport {
+        unavailable_features: MANAGED_FEATURES
+            .into_iter()
+            .map(|feature| UnavailableFeature {
+                feature,
+                reason: reason.clone(),
+            })
+            .collect(),
+        helpers: cfg
+            .helpers
+            .iter()
+            .map(|(id, h)| {
+                let idle = IdleHelper {
+                    role: h.role,
+                    state: "unavailable",
+                    reason: UNAVAILABLE,
+                    pid: None,
+                    port: h.port,
+                };
+                (id.clone(), idle)
+            })
+            .collect(),
+    }
+}
+
+/// The configured runtimes of an external-mode daemon, as read at start (a runtime change
+/// needs a daemon restart, as in managed mode).
+pub struct External {
+    unit: String,
+    config: ConfigV2,
+    daemon_env: Vec<(String, String)>,
+    facts: FactsCache,
+}
+
+impl External {
+    pub fn new(unit: String, config: ConfigV2, daemon_env: Vec<(String, String)>) -> Self {
+        Self {
+            unit,
+            config,
+            daemon_env,
+            facts: FactsCache::default(),
+        }
+    }
+
+    pub fn config(&self) -> &ConfigV2 {
+        &self.config
+    }
+
+    /// What the fingerprint is, and what it is not.
+    pub fn note(&self) -> String {
+        format!(
+            "fingerprint and capabilities are of the configured file; the unit {} may run another",
+            self.unit
+        )
+    }
+
+    /// Probe `runtime` with its own hermetic env, or use the last probe of the same files.
+    pub async fn facts(&self, runtime: &str) -> Result<RuntimeFacts, String> {
+        let def = self
+            .config
+            .runtimes
+            .get(runtime)
+            .ok_or_else(|| format!("unknown runtime {runtime:?}"))?;
+        if let Some(known) = self.facts.get(runtime, def) {
+            return Ok(known);
+        }
+        let (env, _) = effective_env(&self.config, &self.daemon_env, runtime, None)
+            .map_err(|e| e.to_string())?;
+        let mut caps = capability::probe(
+            &def.server,
+            &env,
+            def.bench.as_deref(),
+            def.moe_trace.as_deref(),
+        )
+        .await
+        .map_err(|e| format!("runtime {runtime:?} cannot be probed: {e}"))?;
+        caps.apply_overrides(&def.capability_overrides)
+            .map_err(|e| format!("runtime {runtime:?}: {e}"))?;
+        let mut fingerprint = fingerprint::compute(runtime, def, caps.clone()).await;
+        fingerprint.runtime_id.source = format!("config: the runtime id; {}", self.note());
+        self.facts.put(runtime, def, &caps, &fingerprint);
+        Ok(RuntimeFacts { caps, fingerprint })
+    }
+
+    /// Of the default runtime's `server` (REQ-RT-019/AC1); `Err` says why there is none.
+    pub async fn fingerprint(&self) -> Result<Fingerprint, String> {
+        let (id, _) = self.config.default_runtime().ok_or(NO_BINARY)?;
+        Ok(self.facts(id).await?.fingerprint)
+    }
+}

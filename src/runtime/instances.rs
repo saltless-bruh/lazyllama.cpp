@@ -99,7 +99,7 @@ pub struct Instances {
     stops: watch::Sender<u64>,
     /// The fingerprint and capabilities of each runtime as last probed, with a stamp of its
     /// server file, so `runtime list` does not hash a large binary on every call.
-    pub(super) facts: StdMutex<BTreeMap<String, super::facts::Probed>>,
+    pub(super) facts: super::facts::FactsCache,
 }
 
 impl Instances {
@@ -128,7 +128,7 @@ impl Instances {
             ensure_lock: Arc::new(Mutex::new(())),
             in_flight: InFlight::new(),
             stops: watch::channel(0).0,
-            facts: StdMutex::new(BTreeMap::new()),
+            facts: Default::default(),
         }))
     }
 

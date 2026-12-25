@@ -237,14 +237,15 @@ async fn crash_dump(State(ctx): State<Arc<AdminCtx>>, Json(c): Json<CrashDump>) 
         .collect();
     let path = format!("{home}/lazyllama_crash_{stamp}.txt");
     log(&ctx, format!(">>> CRASH DUMP -> {path}"));
-    let fingerprint = ctx.runtime.as_ref().map_or_else(
-        || Err("no runtime in this daemon".to_string()),
-        |rt| rt.fingerprint(),
-    );
-    tokio::spawn(crate::storage::crash_dump::write_crash_dump(
-        path,
-        crate::storage::crash_dump::with_fingerprint(c.content, fingerprint),
-        ctx.events_tx.clone(),
-    ));
+    let (rt, tx) = (ctx.runtime.clone(), ctx.events_tx.clone());
+    // in the task: external mode may have to probe the configured binary first
+    tokio::spawn(async move {
+        let fingerprint = match rt {
+            Some(rt) => rt.fingerprint().await,
+            None => Err("no runtime in this daemon".to_string()),
+        };
+        let content = crate::storage::crash_dump::with_fingerprint(c.content, fingerprint);
+        crate::storage::crash_dump::write_crash_dump(path, content, tx).await;
+    });
     accepted()
 }

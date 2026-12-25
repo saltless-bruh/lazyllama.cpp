@@ -1,11 +1,14 @@
 //! Admin routes for runtimes and profiles (REQ-CLI-001): `runtime list|use`, `profile show|
 //! apply` (`show|derive-baseline` are in `profile_admin`), and the request counts a client shows before it asks for a change
-//! that interrupts or delays requests (REQ-TUI-013). Managed mode only: an external runtime
-//! belongs to systemd and has nothing to switch (design 6.5).
+//! that interrupts or delays requests (REQ-TUI-013). Changes are managed mode only: an
+//! external runtime belongs to systemd, so there `runtime list` only reports (design 6.5).
 use super::admin::AdminCtx;
+use crate::config::RuntimeDef;
 use crate::error::{ApiError, ErrorCode};
 use crate::events::Event;
 use crate::runtime::capability::CapabilitySet;
+use crate::runtime::external::{External, NO_BINARY, report};
+use crate::runtime::facts::RuntimeFacts;
 use crate::runtime::fingerprint::Fingerprint;
 use crate::runtime::instances::Instances;
 use crate::runtime::switch::{SwitchError, SwitchReport, execute};
@@ -131,6 +134,9 @@ fn fingerprint_json(f: &Fingerprint, caps: &CapabilitySet) -> Value {
 /// `GET /admin/runtimes`: each configured runtime with its probed capabilities and its
 /// fingerprint. A value that was not measured is `null` with its reason (INV-18).
 async fn list(State(ctx): State<Arc<AdminCtx>>) -> Response {
+    if let Some(external) = ctx.runtime.as_ref().and_then(|r| r.external_probe()) {
+        return Json(list_external(external).await).into_response();
+    }
     let i = match managed(&ctx).await {
         Ok(i) => i,
         Err(e) => return e.into_response(),
@@ -139,31 +145,60 @@ async fn list(State(ctx): State<Arc<AdminCtx>>) -> Response {
     let active = i.current_unit().await.map(|u| u.runtime);
     let mut rows = Vec::new();
     for (id, def) in &cfg.runtimes {
-        let mut row = json!({
-            "id": id,
-            "type": def.kind,
-            "server": def.server,
-            "active": active.as_deref() == Some(id.as_str()),
-        });
-        match i.runtime_facts(id).await {
-            Ok(f) => {
-                row["available"] = json!(true);
-                row["reason"] = Value::Null;
-                row["fingerprint"] = fingerprint_json(&f.fingerprint, &f.caps);
-                row["capabilities"] = serde_json::to_value(&f.caps)
-                    .map(|v| v["capabilities"].clone())
-                    .unwrap_or(Value::Null);
-            }
-            Err(e) => {
-                row["available"] = json!(false);
-                row["reason"] = json!(e.to_string());
-                row["fingerprint"] = Value::Null;
-                row["capabilities"] = json!({});
-            }
-        }
-        rows.push(row);
+        let is_active = json!(active.as_deref() == Some(id.as_str()));
+        let facts = i.runtime_facts(id).await.map_err(|e| e.to_string());
+        rows.push(row(id, def, is_active, facts));
     }
     Json(json!({ "runtimes": rows, "active": active })).into_response()
+}
+
+fn row(id: &str, def: &RuntimeDef, active: Value, facts: Result<RuntimeFacts, String>) -> Value {
+    let mut row = json!({
+        "id": id,
+        "type": def.kind,
+        "server": def.server,
+        "active": active,
+    });
+    match facts {
+        Ok(f) => {
+            row["available"] = json!(true);
+            row["reason"] = Value::Null;
+            row["fingerprint"] = fingerprint_json(&f.fingerprint, &f.caps);
+            row["capabilities"] = serde_json::to_value(&f.caps)
+                .map(|v| v["capabilities"].clone())
+                .unwrap_or(Value::Null);
+        }
+        Err(why) => {
+            row["available"] = json!(false);
+            row["reason"] = json!(why);
+            row["fingerprint"] = Value::Null;
+            row["capabilities"] = json!({});
+        }
+    }
+    row
+}
+
+/// External mode: a read-only report of the configured files. What the unit runs is not
+/// known, so no runtime is `active` (REQ-RT-019/AC1, AC2).
+async fn list_external(external: &External) -> Value {
+    let cfg = external.config();
+    let mut rows = Vec::new();
+    for (id, def) in &cfg.runtimes {
+        rows.push(row(id, def, Value::Null, external.facts(id).await));
+    }
+    let mut v = json!({
+        "mode": "external",
+        "runtimes": rows,
+        "active": null,
+        "note": external.note(),
+        "unavailable_features": report(cfg).unavailable_features,
+    });
+    if cfg.default_runtime().is_none() {
+        v["fingerprint"] = Value::Null;
+        v["capabilities"] = Value::Null;
+        v["reason"] = json!(NO_BINARY);
+    }
+    v
 }
 
 fn merge(mut a: Value, b: &Value) -> Value {

@@ -1,5 +1,6 @@
 //! `lazyllama status` (REQ-CLI-001): `/v1/status`, as text or JSON.
 use super::output::Exit;
+use super::runtime_cmd::unavailable_features;
 use super::session;
 use serde_json::Value;
 use std::path::Path;
@@ -28,7 +29,7 @@ fn human(v: &Value) -> String {
     let rt = &v["runtime"];
     let res = &v["resident"];
     let t = &v["telemetry"];
-    format!(
+    let mut out = format!(
         "daemon:    {}\nversion:   {}\nruntime:   {} ({}) health {}\nresident:  {} since {}\n\
          residency: {}\nvram:      {} / {} MiB\nram:       {} / {} GB\n",
         text(&v["daemon_state"]),
@@ -43,7 +44,15 @@ fn human(v: &Value) -> String {
         num(&t["vram_total_mb"], 0),
         num(&t["ram_used_gb"], 1),
         num(&t["ram_total_gb"], 1),
-    )
+    );
+    for (id, h) in v["helpers"].as_object().into_iter().flatten() {
+        let why = h["reason"]
+            .as_str()
+            .map_or(String::new(), |r| format!(" ({r})"));
+        out.push_str(&format!("helper:    {id} {}{why}\n", text(&h["state"])));
+    }
+    out.push_str(&unavailable_features(v));
+    out
 }
 
 #[cfg(test)]

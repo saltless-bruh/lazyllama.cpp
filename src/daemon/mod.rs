@@ -75,6 +75,9 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
         shared.log(format!(">>> CONFIG: {n}"));
     }
     shared.log(why);
+    if matches!(mode, runtime::Mode::External { .. }) {
+        shared.set_external(runtime::external::report(&settings.toml_conf));
+    }
     if let Some(note) = &scan.gpu_probe_note {
         shared.absorb(Event::Error {
             source: "gpu".into(),
@@ -182,6 +185,7 @@ fn make_runtime(
             unit.clone(),
             scope,
             shared.clone(),
+            settings.toml_conf.clone(),
         ));
     }
     let runtime_id = settings
