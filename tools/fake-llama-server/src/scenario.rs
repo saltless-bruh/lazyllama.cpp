@@ -38,6 +38,21 @@ pub struct Scenario {
     /// it from its argv; scenario files may set it too.
     #[serde(default)]
     pub no_autoload: bool,
+    /// Like llama-server `--models-preset`: the preset is cached at start and read again only on
+    /// `GET /models?reload=1`. The binary sets it from its argv.
+    #[serde(default)]
+    pub models_preset: Option<PathBuf>,
+    /// The real router's timing: `POST /models/unload` only signals (the model is gone a moment
+    /// later) and `POST /models/load` of a model whose instance still runs is a 400. Off by
+    /// default: a scenario asks for it.
+    #[serde(default)]
+    pub async_unload: bool,
+    /// `?reload=1` is accepted and does nothing (a build without the reread).
+    #[serde(default)]
+    pub ignore_reload: bool,
+    /// `POST /models/load` of these is accepted and the child then dies: `failed` in the listing.
+    #[serde(default)]
+    pub fail_loads: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

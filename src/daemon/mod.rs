@@ -299,7 +299,7 @@ fn admin_side(
         .capability_board(shared.capabilities.clone())
         .key_store(reload.keys());
     reload.attach_catalog(api.catalog());
-    api = runtime_admin::bind_runtime(api, rt);
+    api = runtime_admin::bind_runtime(api, rt, reload);
     if let Some(w) = startup::query_token_warning(settings) {
         shared.log(w.to_string());
     }

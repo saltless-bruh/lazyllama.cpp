@@ -95,6 +95,8 @@ pub struct Instances {
     ensure_lock: Arc<Mutex<()>>,
     /// Streams of the main runtime; a switch waits for them (REQ-RT-010/AC1).
     in_flight: Arc<InFlight>,
+    /// Counts operator stops: a switch that was waiting when one happens is cancelled.
+    stops: watch::Sender<u64>,
     /// The fingerprint and capabilities of each runtime as last probed, with a stamp of its
     /// server file, so `runtime list` does not hash a large binary on every call.
     pub(super) facts: StdMutex<BTreeMap<String, super::facts::Probed>>,
@@ -125,6 +127,7 @@ impl Instances {
             http: super::health::loopback_client()?,
             ensure_lock: Arc::new(Mutex::new(())),
             in_flight: InFlight::new(),
+            stops: watch::channel(0).0,
             facts: StdMutex::new(BTreeMap::new()),
         }))
     }
@@ -137,6 +140,16 @@ impl Instances {
     /// Take the reloaded config: profiles apply at once, runtimes need a restart of the daemon.
     pub fn set_config(&self, cfg: Arc<ConfigV2>) {
         *self.cfg.write().unwrap_or_else(|p| p.into_inner()) = cfg;
+    }
+
+    /// Fires at the next operator stop.
+    pub(super) fn stop_signal(&self) -> watch::Receiver<u64> {
+        self.stops.subscribe()
+    }
+
+    /// The operator stops the runtime: every pending switch gives up.
+    pub fn cancel_switches(&self) {
+        self.stops.send_modify(|n| *n += 1);
     }
 
     pub fn ensure_lock(&self) -> Arc<Mutex<()>> {
@@ -246,6 +259,21 @@ impl Instances {
         let mut slot = self.main.lock().await;
         self.end_locked(&mut slot).await?;
         self.spawn_locked(&mut slot, unit).await
+    }
+
+    /// `restart_main` for a switch: `None` when a stop came first. Checked under the slot lock,
+    /// which the stop takes afterwards, so nothing starts behind a stop.
+    pub(super) async fn restart_unless(
+        self: &Arc<Self>,
+        unit: ResidentUnit,
+        stop: &watch::Receiver<u64>,
+    ) -> Result<Option<u32>, StartError> {
+        let mut slot = self.main.lock().await;
+        if stop.has_changed().unwrap_or(true) {
+            return Ok(None);
+        }
+        self.end_locked(&mut slot).await?;
+        self.spawn_locked(&mut slot, unit).await.map(Some)
     }
 
     pub async fn stop_main(&self) -> Result<(), StopError> {

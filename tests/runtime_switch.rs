@@ -34,6 +34,7 @@ fn q(p: &Path) -> String {
 }
 
 struct Rig {
+    port: u16,
     dir: ShortDir,
     inst: Arc<Instances>,
 }
@@ -52,7 +53,7 @@ fn shared() -> Arc<Shared> {
     )
 }
 
-const MODELS: &str = "[[models]]\nid = \"M1\"\n\n[[models]]\nid = \"M2\"\n\n[[models]]\nid = \"E1\"\n\n\
+const MODELS: &str = "async_unload = true\n\n[[models]]\nid = \"M1\"\n\n[[models]]\nid = \"M2\"\n\n[[models]]\nid = \"E1\"\n\n\
                       [[models]]\nid = \"X1\"\n\n[[models]]\nid = \"X_MOE\"\n";
 
 /// Two runtimes: `r1` (help with the MoE flags) and `r2` (help without them), each with its
@@ -110,12 +111,13 @@ fn rig_with(extra: &str) -> Rig {
         .unwrap();
         backends.insert(id.clone(), Arc::new(b));
     }
+    let port = free_port();
     let inst = Instances::new(
         cfg,
         backends,
         vec![("PATH".into(), "/usr/bin:/bin".into())],
         MainCfg {
-            port: free_port(),
+            port,
             router_ini: None,
             state_dir: dir.0.join("state"),
             key_file,
@@ -124,7 +126,7 @@ fn rig_with(extra: &str) -> Rig {
         shared(),
     )
     .unwrap();
-    Rig { dir, inst }
+    Rig { port, dir, inst }
 }
 
 fn rig() -> Rig {
@@ -167,9 +169,7 @@ impl Rig {
 
     /// Run `p` the way the daemon does: execute, then wait for health.
     async fn run(&self, p: &Prepared, force: bool) -> SwitchReport {
-        let r = execute(&self.inst, p.change, &p.target, force)
-            .await
-            .unwrap();
+        let r = execute(&self.inst, p, force).await.unwrap();
         self.up().await;
         r
     }
@@ -219,7 +219,7 @@ async fn switch_waits_for_active_stream() {
     let p = prepare_runtime(&r.inst, "r2").await.unwrap();
     assert_eq!(p.change, Change::RestartProcess);
     let inst = r.inst.clone();
-    let task = tokio::spawn(async move { execute(&inst, p.change, &p.target, false).await });
+    let task = tokio::spawn(async move { execute(&inst, &p, false).await });
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert!(
         !task.is_finished(),
@@ -277,13 +277,10 @@ async fn force_cancels_active_streams_and_goes_on() {
         drop(guard);
     });
     let p = prepare_runtime(&r.inst, "r2").await.unwrap();
-    let rep = tokio::time::timeout(
-        Duration::from_secs(30),
-        execute(&r.inst, p.change, &p.target, true),
-    )
-    .await
-    .expect("a forced switch must not wait for the stream")
-    .unwrap();
+    let rep = tokio::time::timeout(Duration::from_secs(30), execute(&r.inst, &p, true))
+        .await
+        .expect("a forced switch must not wait for the stream")
+        .unwrap();
     stream.await.unwrap();
     r.up().await;
     assert_eq!(rep.cancelled, 1);
@@ -305,7 +302,7 @@ async fn a_cancelled_wait_leaves_the_runtime_as_it_was() {
     let stream = r.inst.in_flight().enter();
     let p = prepare_runtime(&r.inst, "r2").await.unwrap();
     let inst = r.inst.clone();
-    let task = tokio::spawn(async move { execute(&inst, p.change, &p.target, false).await });
+    let task = tokio::spawn(async move { execute(&inst, &p, false).await });
     tokio::time::sleep(Duration::from_millis(300)).await;
     task.abort();
     let _ = task.await;
@@ -360,7 +357,8 @@ async fn env_change_gives_new_pid() {
 /// Verifies: REQ-PROF-003/AC1
 ///
 /// A model-scope value changes (`ctx_size`): only the model reloads. The PID stays, the router
-/// is asked to unload and load, and the preset carries the new value.
+/// is asked to read the preset again (which unloads the changed model) and to load it, and the
+/// preset carries the new value.
 #[tokio::test]
 async fn model_scope_change_keeps_pid() {
     let r = rig();
@@ -383,9 +381,10 @@ async fn model_scope_change_keeps_pid() {
         "a model reload must keep the PID"
     );
     assert_eq!((rep.pid_before, rep.pid_after), (Some(pid1), Some(pid1)));
-    assert_eq!(
-        r.requests("r1", "/models/unload").len(),
-        1,
+    assert!(
+        r.records("r1")
+            .iter()
+            .any(|e| e["kind"] == "request" && e["query"] == "reload=1"),
         "{:?}",
         r.records("r1")
     );
@@ -426,7 +425,7 @@ async fn use_of_the_active_runtime_is_a_no_op() {
     r.up().await;
     let p = prepare_runtime(&r.inst, "r1").await.unwrap();
     assert_eq!(p.change, Change::None);
-    let rep = execute(&r.inst, p.change, &p.target, false).await.unwrap();
+    let rep = execute(&r.inst, &p, false).await.unwrap();
     assert_eq!((rep.pid_before, rep.pid_after), (Some(pid1), Some(pid1)));
     assert_eq!(r.inst.main_pid().await, Some(pid1));
     assert_eq!(r.starts("r1"), 1);
@@ -527,6 +526,11 @@ async fn world(extra: &str) -> World {
 
 /// `world` with extra scenario text (route faults) for the fake runtimes.
 async fn world_with(extra: &str, faults: &str) -> World {
+    world_full("", extra, faults).await
+}
+
+/// `world_with` and top-level scenario keys (`top`), which go before the first table.
+async fn world_full(top: &str, extra: &str, faults: &str) -> World {
     let dir = ShortDir::new("sd");
     let git = dir.0.join("src/.git");
     std::fs::create_dir_all(git.join("refs/heads")).unwrap();
@@ -546,7 +550,7 @@ async fn world_with(extra: &str, faults: &str) -> World {
         servers.push(s);
     }
     let scenario = dir.0.join("scenario.toml");
-    let scenario_text = format!("{MODELS}[[models]]\nid = \"E2\"\n\n{faults}");
+    let scenario_text = format!("{top}{MODELS}[[models]]\nid = \"E2\"\n\n{faults}");
     std::fs::write(&scenario, scenario_text).unwrap();
     let env = |n: &str, help: &str| {
         let rec = dir.0.join(format!("{n}.jsonl"));
@@ -981,6 +985,18 @@ impl World {
         }
     }
 
+    async fn emergency_stop(&self) {
+        let token =
+            std::fs::read_to_string(self.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
+        let r = reqwest::Client::new()
+            .post(self.d.url("/admin/runtime/emergency-stop"))
+            .bearer_auth(token.trim())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    }
+
     /// The CLI on a thread of its own, so the test can watch the daemon while it waits.
     fn cli_bg(&self, args: &[&str]) -> tokio::task::JoinHandle<Output> {
         let cfg = self.d.config_path();
@@ -1074,12 +1090,10 @@ async fn a_change_planned_before_another_switch_is_planned_again() {
     let to_m2 = prepare_profile(&r.inst, "M2").await.unwrap();
     assert_eq!(to_m2.change, Change::ReloadModel);
     let inst = r.inst.clone();
-    let first =
-        tokio::spawn(async move { execute(&inst, to_r2.change, &to_r2.target, false).await });
+    let first = tokio::spawn(async move { execute(&inst, &to_r2, false).await });
     tokio::time::sleep(Duration::from_millis(200)).await;
     let inst = r.inst.clone();
-    let second =
-        tokio::spawn(async move { execute(&inst, to_m2.change, &to_m2.target, false).await });
+    let second = tokio::spawn(async move { execute(&inst, &to_m2, false).await });
     tokio::time::sleep(Duration::from_millis(200)).await;
     drop(stream);
     first.await.unwrap().unwrap();
@@ -1116,16 +1130,12 @@ async fn force_is_not_stuck_behind_a_waiting_switch() {
     let to_r2 = prepare_runtime(&r.inst, "r2").await.unwrap();
     let back = prepare_profile(&r.inst, "M2").await.unwrap();
     let inst = r.inst.clone();
-    let waiting =
-        tokio::spawn(async move { execute(&inst, to_r2.change, &to_r2.target, false).await });
+    let waiting = tokio::spawn(async move { execute(&inst, &to_r2, false).await });
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let forced = tokio::time::timeout(
-        Duration::from_secs(30),
-        execute(&r.inst, back.change, &back.target, true),
-    )
-    .await
-    .expect("the forced change is stuck behind the waiting one")
-    .unwrap();
+    let forced = tokio::time::timeout(Duration::from_secs(30), execute(&r.inst, &back, true))
+        .await
+        .expect("the forced change is stuck behind the waiting one")
+        .unwrap();
     assert_eq!(forced.cancelled, 1);
     waiting.await.unwrap().unwrap();
     stream.await.unwrap();
@@ -1205,4 +1215,461 @@ async fn derive_baseline_refusals_write_nothing() {
         Some(5),
         "an existing id ignoring case is refused"
     );
+}
+
+// ───────────────────────────── fix round 1: the real router ─────────────────────────────
+
+/// The `preset` text the router lists for `id`, and its state.
+async fn listed(r: &Rig, id: &str) -> (String, String) {
+    let listing: Value = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{}/models", r.port))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let m = listing["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == id)
+        .unwrap_or_else(|| panic!("{id} not listed: {listing}"));
+    (
+        m["status"]["preset"].as_str().unwrap_or_default().into(),
+        m["status"]["value"].as_str().unwrap_or_default().into(),
+    )
+}
+
+fn set_ctx(r: &Rig, profile: &str, ctx: i64) {
+    r.mutate(|c| {
+        c.profiles
+            .get_mut(profile)
+            .unwrap()
+            .params
+            .insert("ctx_size".into(), toml::Value::Integer(ctx));
+    });
+}
+
+/// Verifies: REQ-PROF-003/AC1, REQ-PROF-005/AC1
+///
+/// The router reads its preset again only when asked: after an apply the router itself lists
+/// the new value for the model, and the model is ready.
+#[tokio::test]
+async fn reload_applies_new_preset_values() {
+    let r = rig();
+    r.apply("M1").await;
+    set_ctx(&r, "M1", 8192);
+    r.apply("M1").await;
+    let (preset, state) = listed(&r, "M1").await;
+    assert!(preset.contains("ctx-size = 8192"), "stale preset: {preset}");
+    assert_eq!(state, "loaded");
+    let asked = r
+        .records("r1")
+        .iter()
+        .any(|e| e["kind"] == "request" && e["query"] == "reload=1");
+    assert!(asked, "the router was never asked to read the preset again");
+    r.stop().await;
+}
+
+/// Verifies: REQ-PROF-010/AC1 (INV-02: the effect of `?reload=1` is checked, not assumed)
+///
+/// A router that does not read the preset again makes the apply fail with the way out named;
+/// nothing is recorded as applied and no process is restarted behind the operator's back.
+#[tokio::test]
+async fn a_router_that_ignores_reload_is_an_error() {
+    let w = world_full("ignore_reload = true\n", "", "").await;
+    assert_eq!(
+        w.cli(&["profile", "apply", "M1", "--json"]).status.code(),
+        Some(0)
+    );
+    let cfg = w.d.config_path();
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, text.replacen("ctx_size = 4096", "ctx_size = 8192", 1)).unwrap();
+    assert_eq!(w.cli(&["config", "reload"]).status.code(), Some(0));
+    let o = w.cli(&["profile", "apply", "M1", "--json"]);
+    assert_eq!(o.status.code(), Some(5), "{}", self::text(&o));
+    let msg = out_json(&o)["message"].as_str().unwrap().to_string();
+    assert!(
+        msg.contains("service restart") && msg.contains("preset"),
+        "{msg}"
+    );
+    assert_eq!(w.starts1(), 1, "no silent restart");
+}
+
+/// Verifies: REQ-RT-010/AC1 (DEC-03), REQ-PROF-005/AC1
+///
+/// The apply is not done until the router lists the model READY, and the ensure lock stays held
+/// meanwhile. A stop during the load ends it with an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn apply_waits_until_the_model_is_ready() {
+    let h = "[profiles.H]\nruntime = \"r1\"\nmodel = \"@DIR@/models/m1.gguf\"\nctx_size = 512\n\
+             est_vram_gb = 0.1\nest_ram_gb = 0.1\n";
+    let w = world_full("", h, "[[models]]\nid = \"H\"\nnever_loads = true\n").await;
+    let cli = w.cli_bg(&["profile", "apply", "H", "--json"]);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(
+        !cli.is_finished(),
+        "reported done while the model still loads"
+    );
+    let o = w.cli(&["service", "stop", "--yes"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let o = cli.await.unwrap();
+    assert_eq!(o.status.code(), Some(5), "{}", text(&o));
+    assert!(out_json(&o)["message"].as_str().unwrap().contains("stop"));
+}
+
+/// Verifies: REQ-RT-010/AC1
+///
+/// A load that the router reports as failed is an error, not an applied profile.
+#[tokio::test]
+async fn a_failed_load_is_an_error() {
+    let h = "[profiles.F]\nruntime = \"r1\"\nmodel = \"@DIR@/models/m1.gguf\"\nctx_size = 512\n\
+             est_vram_gb = 0.1\nest_ram_gb = 0.1\n";
+    let w = world_full("fail_loads = [\"F\"]\n", h, "[[models]]\nid = \"F\"\n").await;
+    let o = w.cli(&["profile", "apply", "F", "--json"]);
+    assert_eq!(o.status.code(), Some(5), "{}", text(&o));
+    assert!(out_json(&o)["message"].as_str().unwrap().contains("fail"));
+}
+
+/// Verifies: REQ-PROF-003/AC1
+///
+/// Another model became resident without an apply (a proxy request): applying the first profile
+/// again is a reload, not a false "nothing changes".
+#[tokio::test]
+async fn apply_after_another_model_was_loaded_is_not_a_no_op() {
+    let w = world_full("max_loaded = 1\n", "", "").await;
+    assert_eq!(
+        w.cli(&["profile", "apply", "M1", "--json"]).status.code(),
+        Some(0)
+    );
+    let body = serde_json::json!({"model": "M2", "messages": [{"role": "user", "content": "x"}]});
+    let resp = reqwest::Client::new()
+        .post(w.d.url("/v1/chat/completions"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200, "{}", w.d.log());
+    let o = w.cli(&["profile", "apply", "M1", "--json"]);
+    assert_eq!(out_json(&o)["change"], "reload_model", "{}", text(&o));
+}
+
+/// Verifies: REQ-RT-010/AC1
+///
+/// Ctrl+K or `service stop` cancels a switch that waits: it reports so and starts nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_cancels_a_waiting_switch() {
+    for stop in [["service", "stop", "--yes"].as_slice(), &["emergency"]] {
+        let w = world_with("", &slow_chat(100, 500)).await;
+        let stream = start_stream(&w).await;
+        let cli = w.cli_bg(&["runtime", "use", "r2", "--json"]);
+        // the daemon logs this when the switch itself (not its dry run) starts waiting
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !w.d.log().contains(">>> SWITCH:") {
+            assert!(std::time::Instant::now() < deadline, "{}", w.d.log());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!cli.is_finished());
+        if stop == ["emergency"].as_slice() {
+            w.emergency_stop().await;
+        } else {
+            assert_eq!(w.cli(stop).status.code(), Some(0));
+        }
+        let o = tokio::time::timeout(Duration::from_secs(20), cli)
+            .await
+            .expect("the switch still waits after the stop")
+            .unwrap();
+        assert_eq!(
+            o.status.code(),
+            Some(5),
+            "{stop:?}: {}\n{}",
+            text(&o),
+            w.d.log()
+        );
+        assert!(out_json(&o)["message"].as_str().unwrap().contains("stop"));
+        let _ = stream.await;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        let list = out_json(&w.cli(&["runtime", "list", "--json"]));
+        assert!(list["active"].is_null(), "something started again: {list}");
+        assert_eq!(w.starts1(), 1);
+    }
+}
+
+/// Verifies: REQ-PROF-005/AC1
+///
+/// The config changes while a switch waits, so the target is no longer valid: refused before
+/// anything stops.
+#[tokio::test]
+async fn a_target_that_became_invalid_during_the_wait_is_refused() {
+    let r = rig();
+    r.apply("M1").await;
+    let pid1 = r.inst.main_pid().await.unwrap();
+    let stream = r.inst.in_flight().enter();
+    let p = prepare_runtime(&r.inst, "r2").await.unwrap();
+    let inst = r.inst.clone();
+    let task = tokio::spawn(async move { execute(&inst, &p, false).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    r.mutate(|c| {
+        c.profiles
+            .get_mut("X1")
+            .unwrap()
+            .params
+            .insert("n_cpu_moe".into(), toml::Value::Integer(3));
+    });
+    drop(stream);
+    let e = task.await.unwrap().unwrap_err();
+    assert!(matches!(e, SwitchError::Capability(_)), "{e}");
+    assert_eq!(
+        r.inst.main_pid().await,
+        Some(pid1),
+        "the old process was stopped"
+    );
+    assert!(alive(pid1));
+    r.stop().await;
+}
+
+/// Verifies: REQ-PROF-011/AC1
+///
+/// Apply, change `process_env`, reload, look (`runtime list`), restart: the runtime starts again
+/// with the current env.
+#[tokio::test]
+async fn service_restart_after_a_reload_starts_with_the_current_config() {
+    let w = world("").await;
+    assert_eq!(
+        w.cli(&["profile", "apply", "E1", "--json"]).status.code(),
+        Some(0)
+    );
+    w.healthy().await;
+    let cfg = w.d.config_path();
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(
+        &cfg,
+        text.replace("GGML_PROFILE_MARK = \"e\"", "GGML_PROFILE_MARK = \"f\""),
+    )
+    .unwrap();
+    assert_eq!(w.cli(&["config", "reload"]).status.code(), Some(0));
+    assert_eq!(w.cli(&["runtime", "list"]).status.code(), Some(0));
+    let o = w.cli(&["service", "restart"]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}\n{}",
+        self::text(&o),
+        w.d.log()
+    );
+    w.healthy().await;
+    let record = std::fs::read_to_string(&w.record1).unwrap();
+    let env = record
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .rfind(|e| e["kind"] == "env")
+        .unwrap();
+    assert_eq!(env["env"]["GGML_PROFILE_MARK"], "f");
+}
+
+/// Verifies: REQ-RT-010/AC1
+///
+/// A client that stopped reading does not keep a forced switch waiting: the slot and the
+/// upstream are released without the client's help.
+#[tokio::test(flavor = "multi_thread")]
+async fn force_releases_a_client_that_never_reads() {
+    use tokio::io::AsyncWriteExt;
+    let piece = "y".repeat(256 * 1024);
+    let items = vec![format!("\"{piece}\""); 64].join(", ");
+    let route = format!(
+        "[routes.\"POST /v1/chat/completions\"]\nkind = \"chunks\"\nitems = [{items}]\ndelay_ms = 0\n"
+    );
+    let w = world_with("", &route).await;
+    let body = r#"{"model":"M1","stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
+    let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", w.d.control_port))
+        .await
+        .unwrap();
+    let req = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\n\
+         content-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    sock.write_all(req.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert_eq!(w.counts().await["active"], 1);
+    let cli = w.cli_bg(&["runtime", "use", "r2", "--force", "--json"]);
+    let o = tokio::time::timeout(Duration::from_secs(30), cli)
+        .await
+        .expect("the forced switch hangs on a client that does not read")
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(w.counts().await["active"], 0);
+    drop(sock);
+}
+
+/// Verifies: REQ-CLI-001/AC1 (design §15: a refusal exits 5)
+#[tokio::test]
+async fn every_refusal_exits_5() {
+    let w = world("").await;
+    for args in [
+        ["profile", "apply", "NOPE", "--json"].as_slice(),
+        &["profile", "show", "NOPE", "--json"],
+        &["profile", "derive-baseline", "NOPE", "--as", "Z", "--json"],
+        &["runtime", "use", "nope", "--json"],
+    ] {
+        let o = w.cli(args);
+        assert_eq!(o.status.code(), Some(5), "{args:?}: {}", text(&o));
+        let v = out_json(&o);
+        assert!(v["error"].is_string() && v["message"].is_string(), "{v}");
+        assert_ne!(v["error"], "ERROR", "the daemon's code is kept: {v}");
+    }
+}
+
+/// Verifies: REQ-PROF-003/AC2
+///
+/// With `--json` the statement goes to stderr before the change; stdout stays one JSON object.
+#[tokio::test]
+async fn json_apply_states_the_change_on_stderr() {
+    let w = world("").await;
+    let o = w.cli(&["profile", "apply", "E1", "--json"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(out_json(&o)["change"], "restart_process");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("restarted"), "no statement on stderr: {err}");
+}
+
+/// Verifies: REQ-PROF-005/AC1
+///
+/// The oracle says it does not fit: the decision is reported and nothing is stopped or loaded.
+#[tokio::test]
+async fn apply_that_does_not_fit_is_refused_by_the_oracle() {
+    let big = "[profiles.BIG]\nruntime = \"r1\"\nmodel = \"@DIR@/models/m1.gguf\"\n\
+               est_vram_gb = 100000.0\nest_ram_gb = 0.1\n\
+               process_env = { GGML_PROFILE_MARK = \"big\" }\n";
+    let w = world(big).await;
+    let o = w.cli(&["profile", "apply", "BIG", "--json"]);
+    assert_eq!(o.status.code(), Some(5), "{}", text(&o));
+    let v = out_json(&o);
+    assert_eq!(v["error"], "ORACLE_REJECTED", "{v}");
+    assert!(
+        v["message"].as_str().unwrap().contains("100000.0 GB VRAM"),
+        "{v}"
+    );
+    assert_eq!(w.starts1(), 1);
+    assert!(
+        !std::fs::read_to_string(&w.record1)
+            .unwrap()
+            .contains("/models/load"),
+        "something was loaded"
+    );
+}
+
+/// Verifies: REQ-PROF-006/AC1
+///
+/// Concurrent derives lose no profile.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_derives_keep_every_profile() {
+    let w = world(Q_PROFILE).await;
+    let tasks: Vec<_> = (0..8)
+        .map(|n| {
+            let name = format!("Q{n}");
+            w.cli_bg(&["profile", "derive-baseline", "Q", "--as", &name, "--json"])
+        })
+        .collect();
+    for t in tasks {
+        let o = t.await.unwrap();
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    }
+    let doc: toml::Table = std::fs::read_to_string(w.d.config_path())
+        .unwrap()
+        .parse()
+        .unwrap();
+    for n in 0..8 {
+        assert!(
+            doc["profiles"].get(format!("Q{n}")).is_some(),
+            "Q{n} is lost"
+        );
+    }
+}
+
+/// Verifies: REQ-SEC-013/AC1, REQ-RT-010/AC1
+///
+/// With the operator's `router_ini` in charge, `profile apply` is refused before any change and
+/// says what to do; `runtime use` still works and records nothing as applied.
+#[tokio::test]
+async fn apply_is_refused_while_router_ini_is_in_charge() {
+    let dir = ShortDir::new("ri");
+    let model = gguf(&dir.0.join("m.gguf"));
+    let ini = dir.0.join("router.ini");
+    std::fs::write(
+        &ini,
+        format!("[M1]\nmodel = {}\nctx-size = 512\n", model.display()),
+    )
+    .unwrap();
+    let bin = dir.0.join("llama-server");
+    std::fs::copy(fake_bin(), &bin).unwrap();
+    // v1 has no runtime env table: the fake reads its help from a file beside the binary
+    std::fs::copy(
+        fixture("fake-a/help.txt"),
+        dir.0.join("llama-server.help.txt"),
+    )
+    .unwrap();
+    let (control, upstream) = (free_port(), free_port());
+    let cfg = format!(
+        "control_port = {control}\nport = {upstream}\nllama_server = {}\nrouter_ini = {}\n\
+         runtime_process_mode = \"managed\"\n",
+        q(&bin),
+        q(&ini),
+    );
+    let d = DaemonProc::start_config(control, &cfg, &[]);
+    assert_eq!(
+        d.wait_healthz(Duration::from_secs(15)).await,
+        200,
+        "{}",
+        d.log()
+    );
+    let w = World {
+        record1: dir.0.join("none.jsonl"),
+        server1: bin.clone(),
+        server2: bin,
+        _dir: dir,
+        d,
+    };
+    w.healthy().await;
+    let o = w.cli(&["profile", "apply", "M1", "--json"]);
+    assert_eq!(o.status.code(), Some(5), "{}\n{}", text(&o), w.d.log());
+    let msg = out_json(&o)["message"].as_str().unwrap().to_string();
+    assert!(
+        msg.contains("router_ini") && msg.contains("migrate"),
+        "{msg}"
+    );
+}
+
+/// Verifies: REQ-RT-006/AC1
+///
+/// A rebuilt `libllama` or changed `capability_overrides` are seen without a restart.
+#[tokio::test]
+async fn facts_follow_the_libraries_and_the_overrides() {
+    let r = rig();
+    let dir = r.dir.0.join("build");
+    std::fs::create_dir_all(&dir).unwrap();
+    let server = dir.join("llama-server");
+    std::fs::copy(fake_bin(), &server).unwrap();
+    std::fs::write(dir.join("libllama.so"), b"one").unwrap();
+    r.mutate(|c| c.runtimes.get_mut("r2").unwrap().server = server.clone());
+    let a = r.inst.runtime_facts("r2").await.unwrap();
+    std::fs::write(dir.join("libllama.so"), b"three").unwrap();
+    let b = r.inst.runtime_facts("r2").await.unwrap();
+    assert_ne!(
+        a.fingerprint.libs.value, b.fingerprint.libs.value,
+        "stale libs"
+    );
+    assert!(!b.caps.has("cpu_moe"));
+    r.mutate(|c| {
+        c.runtimes
+            .get_mut("r2")
+            .unwrap()
+            .capability_overrides
+            .insert("cpu_moe".into(), true);
+    });
+    let c = r.inst.runtime_facts("r2").await.unwrap();
+    assert!(c.caps.has("cpu_moe"), "stale capabilities");
 }

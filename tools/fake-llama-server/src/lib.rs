@@ -7,6 +7,7 @@
 mod engine;
 pub mod record;
 mod recorder;
+mod router_preset;
 mod scenario;
 
 use std::net::SocketAddr;

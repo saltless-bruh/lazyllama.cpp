@@ -146,6 +146,12 @@ Retire `llama-router.service` only after G3 passes.
 `docs/cli.md`). `service restart`, `service stop`, the TUI hot-swap and the TUI tuner do not
 wait: they interrupt. The TUI therefore asks before each of these (`R`, `X`, Ctrl+K, hot-swap
 Enter, tuner Enter). The prompt shows the active and queued request counts; only `y` proceeds.
+`y` does nothing until the counts are on screen. If they cannot be fetched, the prompt shows
+`n/a` and `y` proceeds.
+
+A forced switch frees each stream's slot and upstream connection at once, also when the client
+stopped reading. A switch without `--force` waits for such a client. `service stop` or Ctrl+K
+cancels the waiting switch.
 
 ## Reloading the config
 

@@ -133,7 +133,13 @@ impl Runtime {
         let Some((i, runtime)) = &self.managed else {
             return self.systemctl("start").await;
         };
-        let unit = match i.last_unit() {
+        // the last unit, built again: its env and hash follow the current config
+        let last = i.last_unit().and_then(|u| {
+            i.unit_for(&u.runtime, u.profile.as_deref())
+                .or_else(|_| i.unit_for(&u.runtime, None))
+                .ok()
+        });
+        let unit = match last {
             Some(u) => u,
             None => i.unit_for(runtime, None).map_err(|e| e.to_string())?,
         };
@@ -149,6 +155,7 @@ impl Runtime {
         let Some((i, _)) = &self.managed else {
             return self.systemctl("stop").await;
         };
+        i.cancel_switches();
         i.stop_main().await.map_err(|e| e.to_string())
     }
 

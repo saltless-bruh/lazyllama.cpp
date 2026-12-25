@@ -25,7 +25,11 @@ pub fn apply_event(app: &mut App, event: Event) {
             );
             app.add_log(format!("API Strike: {ttft} | {pp} | {tg} | {final_msg}"));
         }
-        Event::Requests(counts) => app.requests = Some(counts),
+        Event::Requests { prompt, counts } => {
+            if prompt == app.prompt && app.pending_disruption.is_some() {
+                app.requests = Some(counts);
+            }
+        }
         Event::ModelsFetched(models) => apply_models(app, models),
         Event::PortAudit(status) => {
             app.port_status = status;

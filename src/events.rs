@@ -38,7 +38,11 @@ pub enum Event {
     },
 
     /// The daemon's request counts, asked when a disruptive key is pressed (REQ-TUI-013).
-    Requests(crate::proxy::RequestCounts),
+    /// `prompt` says which confirmation asked; `None` counts: they could not be fetched.
+    Requests {
+        prompt: u64,
+        counts: Option<crate::proxy::RequestCounts>,
+    },
     ModelsFetched(Vec<String>),
     PortAudit(String),
     /// Control API → the currently-resident model changed (reflects headless swaps in the TUI)

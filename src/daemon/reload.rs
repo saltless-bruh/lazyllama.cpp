@@ -5,6 +5,7 @@ use super::server::Shared;
 use crate::config::reload::{ReloadOutcome, apply};
 use crate::config::{self, ConfigError, ConfigV2, ResolvedKey};
 use crate::proxy::keys::KeyStore;
+use crate::runtime::instances::Instances;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
@@ -67,6 +68,10 @@ pub struct ReloadCtx {
     shared: Arc<Shared>,
     /// One reload at a time, so two triggers cannot interleave their compare and swap.
     gate: tokio::sync::Mutex<()>,
+    /// One config edit at a time (read, change, write, reload), so no edit is lost.
+    pub(super) edit: tokio::sync::Mutex<()>,
+    /// The managed runtime, which starts and switches from the running config.
+    instances: std::sync::OnceLock<Arc<Instances>>,
     /// The control API's profile table, swapped on a reload so `serve` and model paths apply.
     catalog: std::sync::OnceLock<crate::proxy::Catalog>,
 }
@@ -86,6 +91,8 @@ impl ReloadCtx {
             keys,
             shared,
             gate: tokio::sync::Mutex::new(()),
+            edit: tokio::sync::Mutex::new(()),
+            instances: std::sync::OnceLock::new(),
             catalog: std::sync::OnceLock::new(),
         })
     }
@@ -94,6 +101,12 @@ impl ReloadCtx {
     pub fn attach_catalog(&self, catalog: crate::proxy::Catalog) {
         // ignored: a second attach would be the same table; the first one stays
         let _ = self.catalog.set(catalog);
+    }
+
+    /// Give the reload the managed runtime (set once).
+    pub fn attach_instances(&self, instances: Arc<Instances>) {
+        // ignored: a second attach would be the same instances; the first one stays
+        let _ = self.instances.set(instances);
     }
 
     /// The key table the proxy checks.
@@ -158,7 +171,11 @@ pub async fn reload_config(ctx: &ReloadCtx) -> Result<Reloaded, String> {
                 let managed = ctx.shared.mode == super::server::RuntimeModeName::Managed;
                 catalog.replace(crate::startup::profile_metas(&cfg, managed));
             }
-            *ctx.current.write().await = Arc::new(cfg);
+            let cfg = Arc::new(cfg);
+            if let Some(i) = ctx.instances.get() {
+                i.set_config(cfg.clone());
+            }
+            *ctx.current.write().await = cfg;
             let revision = ctx.shared.config.applied(pending_restart.clone());
             let pending = if pending_restart.is_empty() {
                 "none".to_string()

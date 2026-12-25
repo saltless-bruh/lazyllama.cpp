@@ -4,24 +4,39 @@
 //! one is not hashed on every call (REQ-RT-006, REQ-RT-003).
 use super::backend::StartError;
 use super::capability::CapabilitySet;
+use super::capability_probe::build_libs;
 use super::fingerprint::Fingerprint;
 use super::instances::Instances;
-use std::path::Path;
+use crate::config::RuntimeDef;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::SystemTime;
 
-/// Size and modification time of the server file when it was probed.
+/// Size and modification time of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp(PathBuf, u64, Option<SystemTime>);
+
+fn file_stamp(file: PathBuf) -> Option<FileStamp> {
+    let m = std::fs::metadata(&file).ok()?;
+    Some(FileStamp(file, m.len(), m.modified().ok()))
+}
+
+/// What a probe depended on: the server file, its shared libraries and the overrides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Stamp {
-    len: u64,
-    modified: Option<SystemTime>,
+    server: FileStamp,
+    libs: Vec<FileStamp>,
+    overrides: BTreeMap<String, bool>,
 }
 
 impl Stamp {
-    fn of(server: &Path) -> Option<Stamp> {
-        let m = std::fs::metadata(server).ok()?;
+    fn of(def: &RuntimeDef) -> Option<Stamp> {
+        let mut libs = build_libs(&def.server).ok()?;
+        libs.sort();
         Some(Stamp {
-            len: m.len(),
-            modified: m.modified().ok(),
+            server: file_stamp(def.server.clone())?,
+            libs: libs.into_iter().filter_map(file_stamp).collect(),
+            overrides: def.capability_overrides.clone(),
         })
     }
 }
@@ -45,11 +60,10 @@ impl Instances {
     pub(super) fn remember_facts(
         &self,
         runtime: &str,
-        server: &Path,
         caps: &CapabilitySet,
         fingerprint: &Fingerprint,
     ) {
-        let Some(stamp) = Stamp::of(server) else {
+        let Some(stamp) = self.config().runtimes.get(runtime).and_then(Stamp::of) else {
             return; // the file is gone: nothing worth keeping
         };
         self.facts.lock().unwrap_or_else(|p| p.into_inner()).insert(
@@ -71,7 +85,7 @@ impl Instances {
             .runtimes
             .get(runtime)
             .ok_or_else(|| StartError::Unit(format!("unknown runtime {runtime:?}")))?;
-        if let Some(stamp) = Stamp::of(&def.server)
+        if let Some(stamp) = Stamp::of(def)
             && let Some(p) = self
                 .facts
                 .lock()

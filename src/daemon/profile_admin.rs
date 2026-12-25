@@ -38,6 +38,8 @@ async fn derive(State(ctx): State<Arc<AdminCtx>>, Json(b): Json<DeriveBody>) -> 
         )
         .into_response();
     };
+    // held to the end: two derives must not write from the same reading
+    let _edit = reload.edit.lock().await;
     let cfg = reload.config().await;
     let Some(source) = cfg.profiles.get(&b.profile) else {
         return ApiError::new(
@@ -134,20 +136,17 @@ async fn show(State(ctx): State<Arc<AdminCtx>>, Path(id): Path<String>) -> Respo
             Value::Null,
             Some("external mode: the runtime is not probed".to_string()),
         ),
-        Some(i) => {
-            i.set_config(cfg.clone());
-            match i.runtime_facts(&p.runtime).await {
+        Some(i) => match i.runtime_facts(&p.runtime).await {
+            Err(e) => (Value::Null, Some(e.to_string())),
+            Ok(f) => match i.resolve_with(&id, &f.caps) {
+                Ok(r) => (
+                    json!({ "args": r.args, "env_hash": crate::runtime::env::hex(&r.env.hash()),
+                            "resolved_hash": r.resolved_hash }),
+                    None,
+                ),
                 Err(e) => (Value::Null, Some(e.to_string())),
-                Ok(f) => match i.resolve_with(&id, &f.caps) {
-                    Ok(r) => (
-                        json!({ "args": r.args, "env_hash": crate::runtime::env::hex(&r.env.hash()),
-                                "resolved_hash": r.resolved_hash }),
-                        None,
-                    ),
-                    Err(e) => (Value::Null, Some(e.to_string())),
-                },
-            }
-        }
+            },
+        },
     };
     Json(json!({
         "id": id,

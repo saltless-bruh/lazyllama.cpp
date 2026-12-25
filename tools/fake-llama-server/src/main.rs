@@ -61,6 +61,9 @@ async fn main() {
     if args.iter().skip(1).any(|a| a == "--no-models-autoload") {
         scenario.no_autoload = true;
     }
+    if let Some(file) = arg_value(&args, "--models-preset") {
+        scenario.models_preset = Some(file.into());
+    }
     if let Some(key) = arg_value(&args, "--api-key") {
         scenario.api_key = Some(key);
     }

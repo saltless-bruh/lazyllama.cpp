@@ -6,12 +6,33 @@ use super::instances::Instances;
 use super::switch::{Change, SwitchError, Target, plan};
 use super::validate::{self, ServeMode};
 use std::sync::Arc;
+use tokio::sync::watch;
+
+/// What was asked for, so it can be prepared again once the wait is over.
+#[derive(Debug, Clone)]
+enum Request {
+    Profile(String),
+    Runtime(String),
+}
 
 /// A planned switch: what it needs and what to run.
 #[derive(Debug, Clone)]
 pub struct Prepared {
+    request: Request,
+    /// Taken before the target is looked at: a stop from then on cancels the switch.
+    pub(super) stop: watch::Receiver<u64>,
     pub change: Change,
     pub target: Target,
+}
+
+impl Prepared {
+    /// The same request against the config and the resident unit as they are now.
+    pub(super) async fn again(&self, i: &Arc<Instances>) -> Result<Prepared, SwitchError> {
+        match &self.request {
+            Request::Profile(id) => prepare_profile(i, id).await,
+            Request::Runtime(id) => prepare_runtime(i, id).await,
+        }
+    }
 }
 
 /// A start error that is a capability refusal keeps its code; any other is a refusal that says why.
@@ -33,6 +54,7 @@ fn mode(router: bool) -> ServeMode {
 /// Plan `profile apply <id>`: validate against the profile's runtime, resolve it, compare it
 /// with what the process holds.
 pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, SwitchError> {
+    let stop = i.stop_signal();
     let cfg = i.config();
     let p = cfg
         .profiles
@@ -40,6 +62,9 @@ pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, S
         .ok_or_else(|| SwitchError::UnknownProfile(id.to_string()))?;
     let facts = i.runtime_facts(&p.runtime).await.map_err(refuse)?;
     let router = facts.caps.has("native_router");
+    if router && i.main_cfg.router_ini.is_some() {
+        return Err(SwitchError::OperatorPreset);
+    }
     validate::profile(p, &facts.caps, mode(router))?;
     let unit = i.unit_for(&p.runtime, Some(id)).map_err(refuse)?;
     i.preflight_unit(&unit, &facts.caps).map_err(refuse)?;
@@ -56,12 +81,18 @@ pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, S
             plan(c, &resolved, hash)
         }
     };
+    // applied, but the router may hold another model by now (a proxy request loads one)
+    if change == Change::None && router && !i.model_ready(id).await {
+        change = Change::ReloadModel;
+    }
     if change == Change::ReloadModel && !router {
         // A single-model server has its model on the command line: only a restart changes it.
         change = Change::RestartProcess;
     }
     let load = router.then(|| (id.to_string(), resolved.resolved_hash.clone()));
     Ok(Prepared {
+        request: Request::Profile(id.to_string()),
+        stop,
         change,
         target: Target { unit, load },
     })
@@ -70,6 +101,7 @@ pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, S
 /// Plan `runtime use <id>`: probe the runtime, validate every profile it would run, and switch
 /// unless it already is the active runtime (a no-op, REQ-RT-010/AC1).
 pub async fn prepare_runtime(i: &Arc<Instances>, runtime: &str) -> Result<Prepared, SwitchError> {
+    let stop = i.stop_signal();
     let cfg = i.config();
     if !cfg.runtimes.contains_key(runtime) {
         return Err(SwitchError::UnknownRuntime(runtime.to_string()));
@@ -92,6 +124,8 @@ pub async fn prepare_runtime(i: &Arc<Instances>, runtime: &str) -> Result<Prepar
     i.preflight_unit(&unit, &facts.caps).map_err(refuse)?;
     let active = i.current_unit().await.is_some_and(|c| c.runtime == runtime);
     Ok(Prepared {
+        request: Request::Runtime(runtime.to_string()),
+        stop,
         change: if active {
             Change::None
         } else {

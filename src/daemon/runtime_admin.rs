@@ -22,6 +22,7 @@ use std::sync::Arc;
 pub(super) fn bind_runtime(
     mut api: crate::proxy::ControlApi,
     rt: &crate::runtime::Runtime,
+    reload: &super::reload::ReloadCtx,
 ) -> crate::proxy::ControlApi {
     if let Some(rx) = rt.ready_rx() {
         api = api.upstream_ready(rx);
@@ -30,6 +31,7 @@ pub(super) fn bind_runtime(
         api = api.loaded_models(l);
     }
     if let Some(i) = rt.instances() {
+        reload.attach_instances(i.clone());
         api = api.gate(i.ensure_lock(), i.in_flight());
     }
     api
@@ -62,7 +64,7 @@ struct ApplyBody {
     dry_run: bool,
 }
 
-/// The instances of a managed daemon, with the latest config; external mode has none.
+/// The instances of a managed daemon; external mode has none. A reload gives them the config.
 pub(super) async fn managed(ctx: &AdminCtx) -> Result<Arc<Instances>, ApiError> {
     let i = ctx
         .runtime
@@ -74,9 +76,6 @@ pub(super) async fn managed(ctx: &AdminCtx) -> Result<Arc<Instances>, ApiError> 
                 "unavailable: external mode (systemd owns the runtime; use `service` commands)",
             )
         })?;
-    if let Some(reload) = &ctx.reload {
-        i.set_config(reload.config().await);
-    }
     Ok(i)
 }
 
@@ -97,9 +96,11 @@ pub(super) fn api_error(e: SwitchError) -> ApiError {
             ApiError::new(code, c.reasons.join("; ")).details(json!({ "params": c.params }))
         }
         SwitchError::Resolve(e) => ApiError::new(ErrorCode::ConfigInvalid, e.to_string()),
-        e @ (SwitchError::Refused(_) | SwitchError::Failed(_) | SwitchError::Load(_)) => {
-            ApiError::new(ErrorCode::RuntimeStartFailed, e.to_string())
-        }
+        e @ SwitchError::OperatorPreset => ApiError::new(ErrorCode::ConfigInvalid, e.to_string()),
+        e @ (SwitchError::Stopped
+        | SwitchError::Refused(_)
+        | SwitchError::Failed(_)
+        | SwitchError::Load(_)) => ApiError::new(ErrorCode::RuntimeStartFailed, e.to_string()),
     }
 }
 
@@ -221,7 +222,7 @@ async fn run(
             .as_deref()
             .map_or(String::new(), |id| format!(", profile {id}"))
     ));
-    match execute(i, p.change, &p.target, force).await {
+    match execute(i, p, force).await {
         Ok(r) => {
             if let Some((id, _)) = &p.target.load {
                 // ignored: the hub owns the receiver for the daemon's lifetime

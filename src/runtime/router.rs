@@ -103,6 +103,18 @@ pub async fn load_via_router(
             Ok(b) => b.json::<Value>().await.ok(),
             Err(_) => None,
         };
+        // a child that died is listed `unloaded` with `failed: true`; the router's `load` sets
+        // a new status before it answers, so the flag is this load's
+        let died = listing
+            .as_ref()
+            .and_then(|l| l["data"].as_array())
+            .is_some_and(|d| {
+                d.iter()
+                    .any(|m| m["id"] == id && m["status"]["failed"] == true)
+            });
+        if died {
+            return Err("the router reports the load failed".into());
+        }
         let state = listing
             .as_ref()
             .map(parse_models)

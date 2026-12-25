@@ -71,7 +71,7 @@ pub fn dispatch(action: Action, app: &mut App, ctx: &DispatchCtx) {
             app.add_log(">>> TACTICAL KILL-SWITCH: emergency stop requested".to_string());
             post(ctx, "/admin/runtime/emergency-stop".into(), Value::Null);
         }
-        Action::AskRequests => ask_requests(ctx),
+        Action::AskRequests(prompt) => ask_requests(ctx, prompt),
         Action::CrashDump => {
             let timestamp = jiff::ZonedDateTime::now()
                 .strftime("%Y%m%d_%H%M%S")
@@ -88,7 +88,7 @@ pub fn dispatch(action: Action, app: &mut App, ctx: &DispatchCtx) {
 
 /// Fetch the request counts for a confirmation prompt; they come back as an event. On failure
 /// the prompt keeps `n/a` and the error is logged.
-fn ask_requests(ctx: &DispatchCtx) {
+fn ask_requests(ctx: &DispatchCtx, prompt: u64) {
     let client = ctx.client.read().ok().and_then(|c| c.clone());
     let tx = ctx.tx.clone();
     tokio::spawn(async move {
@@ -100,13 +100,19 @@ fn ask_requests(ctx: &DispatchCtx) {
                 .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())),
             None => Err("OFFLINE: not asked".to_string()),
         };
-        let event = match result {
-            Ok(counts) => Event::Requests(counts),
-            Err(message) => Event::Error {
-                source: "daemon".into(),
-                message: format!("/admin/requests: {message}"),
-            },
+        let counts = match result {
+            Ok(counts) => Some(counts),
+            Err(message) => {
+                let error = Event::Error {
+                    source: "daemon".into(),
+                    message: format!("/admin/requests: {message}"),
+                };
+                // ignored: the send below finds the same closed channel
+                let _ = tx.send(error).await;
+                None
+            }
         };
+        let event = Event::Requests { prompt, counts };
         // ignored: send fails only when the UI is gone, so there is no one left to tell
         let _ = tx.send(event).await;
     });

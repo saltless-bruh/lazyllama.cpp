@@ -70,7 +70,9 @@ pub struct App {
     /// A disruptive action awaiting `y` (REQ-TUI-013).
     pub pending_disruption: Option<crate::tui::action::Action>,
     /// The daemon's request counts for that prompt; `None` until it answers.
-    pub requests: Option<crate::proxy::RequestCounts>,
+    pub requests: Option<Option<crate::proxy::RequestCounts>>,
+    /// Numbers the confirmation prompts, so a late reply never fills another prompt.
+    pub prompt: u64,
     /// `process.term_grace_ms`: how long SIGTERM is awaited before offering SIGKILL.
     pub term_grace_ms: u64,
 

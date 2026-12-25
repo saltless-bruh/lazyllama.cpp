@@ -14,7 +14,11 @@ use tokio_stream::Stream;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::recorder::Recorder;
+use crate::router_preset::Presets;
 use crate::scenario::{Fault, ModelsShape, Scenario};
+
+/// How long a signalled model stays resident.
+const UNLOAD_DELAY: Duration = Duration::from_millis(300);
 
 /// What a `CrashAfter` fault does once its chunks are sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +34,11 @@ pub(crate) struct Shared {
     pub(crate) loaded: Mutex<Vec<String>>,
     /// Models whose load was accepted and never ends (`ModelSpec::never_loads`).
     pub(crate) loading: Mutex<Vec<String>>,
+    /// Models told to unload that are still resident: the real router only signals the child.
+    unloading: Mutex<Vec<String>>,
+    presets: Presets,
+    /// Models whose load ended in failure (`Scenario::fail_loads`).
+    failed: Mutex<Vec<String>>,
     pub(crate) recorder: Recorder,
     pub(crate) crash: CrashMode,
     /// Raw-chunk streams currently open (decremented when the body is dropped or finishes).
@@ -45,6 +54,9 @@ impl Shared {
             .map(|m| m.id.clone())
             .collect();
         Arc::new(Self {
+            unloading: Mutex::new(Vec::new()),
+            failed: Mutex::new(Vec::new()),
+            presets: Presets::new(scenario.models_preset.clone()),
             scenario,
             loaded: Mutex::new(loaded),
             loading: Mutex::new(Vec::new()),
@@ -69,6 +81,62 @@ impl Shared {
 
     fn unload(&self, id: &str) {
         self.loaded.lock().expect("loaded lock").retain(|m| m != id);
+    }
+
+    fn is_resident(&self, id: &str) -> bool {
+        self.loaded
+            .lock()
+            .expect("loaded lock")
+            .iter()
+            .any(|m| m == id)
+            || self
+                .loading
+                .lock()
+                .expect("loading lock")
+                .iter()
+                .any(|m| m == id)
+    }
+
+    /// Signal `id` to stop; it is gone `UNLOAD_DELAY` later.
+    fn signal_unload(self: &Arc<Self>, id: &str) {
+        self.unloading
+            .lock()
+            .expect("unloading lock")
+            .push(id.to_string());
+        let (st, id) = (self.clone(), id.to_string());
+        tokio::spawn(async move {
+            tokio::time::sleep(UNLOAD_DELAY).await;
+            // a later load of the same id ends the pending unload
+            let mut pending = st.unloading.lock().expect("unloading lock");
+            if let Some(at) = pending.iter().position(|m| *m == id) {
+                pending.remove(at);
+                st.unload(&id);
+                st.loading
+                    .lock()
+                    .expect("loading lock")
+                    .retain(|m| *m != id);
+            }
+        });
+    }
+
+    /// `GET /models?reload=1`: read the preset again and answer only when every running model
+    /// whose section changed is unloaded.
+    async fn reload_presets(self: &Arc<Self>) {
+        if self.scenario.ignore_reload {
+            return;
+        }
+        let changed: Vec<String> = self
+            .presets
+            .reload()
+            .into_iter()
+            .filter(|id| self.is_resident(id))
+            .collect();
+        for id in &changed {
+            self.signal_unload(id);
+        }
+        while changed.iter().any(|id| self.is_resident(id)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     pub(crate) fn known(&self, id: &str) -> bool {
@@ -132,6 +200,12 @@ async fn handle(State(st): State<Arc<Shared>>, req: Request) -> Response {
         && let Some(resp) = replay(&st, &path)
     {
         return resp;
+    }
+    let reload = query
+        .split('&')
+        .any(|q| q.strip_prefix("reload=").is_some_and(|v| !v.is_empty()));
+    if reload && method == "GET" && (path == "/models" || path == "/v1/models") {
+        st.reload_presets().await;
     }
     match (method.as_str(), path.as_str()) {
         ("GET", "/health") => json_resp(200, json!({"status": "ok"})),
@@ -471,17 +545,24 @@ fn models_body(st: &Shared) -> Value {
             } else {
                 "unloaded"
             };
-            let status = match st.scenario.models_shape {
-                ModelsShape::StatusObject => json!({ "value": state }),
+            let mut status = match st.scenario.models_shape {
+                ModelsShape::StatusObject => match st.presets.text(&m.id) {
+                    Some(preset) => json!({ "value": state, "preset": preset }),
+                    None => json!({ "value": state }),
+                },
                 ModelsShape::Legacy => json!(state),
             };
+            if status.is_object() && st.failed.lock().expect("failed lock").contains(&m.id) {
+                status["failed"] = json!(true);
+                status["exit_code"] = json!(1);
+            }
             json!({"id": m.id, "object": "model", "owned_by": "llamacpp", "status": status})
         })
         .collect();
     json!({"object": "list", "data": data})
 }
 
-fn load_unload(st: &Shared, body: &Value, load: bool) -> Response {
+fn load_unload(st: &Arc<Shared>, body: &Value, load: bool) -> Response {
     let Some(id) = body["model"].as_str() else {
         return json_resp(
             400,
@@ -499,13 +580,25 @@ fn load_unload(st: &Shared, body: &Value, load: bool) -> Response {
         .models
         .iter()
         .any(|m| m.id == id && m.never_loads);
-    if load && hung {
+    // the real router: a load while the instance still runs is refused, an unload only signals
+    let real = st.scenario.async_unload;
+    if load && real && st.is_resident(id) {
+        return json_resp(
+            400,
+            error_body(400, "model is already running", "invalid_request_error"),
+        );
+    }
+    if load && st.scenario.fail_loads.iter().any(|m| m == id) {
+        st.failed.lock().expect("failed lock").push(id.to_string());
+    } else if load && hung {
         st.loading
             .lock()
             .expect("loading lock")
             .push(id.to_string());
     } else if load {
         st.load(id)
+    } else if real {
+        st.signal_unload(id)
     } else {
         st.unload(id)
     }

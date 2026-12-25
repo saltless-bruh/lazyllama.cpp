@@ -63,15 +63,15 @@ fn row(r: &Value) -> String {
     )
 }
 
-/// POST `path` as a change of the resident unit. JSON mode sends it and prints the answer. Text
-/// mode first asks what the change is (`dry_run`), says it and the request counts, and only then
-/// makes it (REQ-PROF-003/AC2).
+/// POST `path` as a change of the resident unit: first ask what the change is (`dry_run`), say
+/// it and the request counts, and only then make it (REQ-PROF-003/AC2). With `--json` the
+/// statement goes to stderr, so stdout stays one JSON value.
 pub(super) async fn change(config: Option<&Path>, json: bool, path: &str, body: Value) -> Exit {
     let c = match session::connect(config, json).await {
         Ok(c) => c,
         Err(code) => return code,
     };
-    if !json && let Err(code) = announce(&c, path, &body).await {
+    if let Err(code) = announce(&c, path, &body, json).await {
         return code;
     }
     // No time limit: the daemon waits for the active streams to end (REQ-RT-010/AC1).
@@ -81,25 +81,32 @@ pub(super) async fn change(config: Option<&Path>, json: bool, path: &str, body: 
     }
 }
 
-async fn announce(c: &Client, path: &str, body: &Value) -> Result<(), Exit> {
+async fn announce(c: &Client, path: &str, body: &Value, json: bool) -> Result<(), Exit> {
+    let say = |line: String| {
+        if json {
+            eprintln!("{line}");
+        } else {
+            outln(line);
+        }
+    };
     let mut ask = body.clone();
     ask["dry_run"] = json!(true);
     let plan = c
         .post(path, &ask)
         .await
-        .map_err(|e| session::fail(&e, false))?;
+        .map_err(|e| session::fail(&e, json))?;
     let counts = c
         .get("/admin/requests")
         .await
-        .map_err(|e| session::fail(&e, false))?;
+        .map_err(|e| session::fail(&e, json))?;
     let (active, queued) = (&counts["active"], &counts["queued"]);
-    outln(plan["statement"].as_str().unwrap_or("?"));
-    outln(format!("requests: {active} active, {queued} queued"));
+    say(plan["statement"].as_str().unwrap_or("?").to_string());
+    say(format!("requests: {active} active, {queued} queued"));
     if plan["change"] != "none" && active.as_u64().unwrap_or(0) > 0 {
-        outln(if body["force"] == true {
-            "cancelling the active streams (--force)"
+        say(if body["force"] == true {
+            "cancelling the active streams (--force)".to_string()
         } else {
-            "waiting for the active streams to end (Ctrl-C gives up; --force cancels them)"
+            "waiting for the active streams to end (Ctrl-C gives up; --force cancels them)".into()
         });
     }
     Ok(())

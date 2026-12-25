@@ -63,16 +63,27 @@ These commands work in managed mode only. In external mode they are refused
 `change` is `none` (nothing to do), `reload_model` (the same process, the model is reloaded) or
 `restart_process` (a new process: another runtime, another effective env, a process-scope
 setting, or a runtime without a router). The text form first prints what will happen and the
-number of active and queued requests, then does it. `--json` prints only the final object.
+number of active and queued requests, then does it. With `--json` that statement goes to stderr
+and stdout holds only the final object. Every refusal exits 5; with `--json` it prints
+`{"error","message"}`.
 
 Both `runtime use` and `profile apply` wait, with no time limit, until no request of the main
 runtime is streaming. New requests queue meanwhile. Ctrl-C gives up: nothing has changed.
 `--force` cancels the active streams instead. A cancelled client gets a broken stream, never a
 normal end. Once the streams are over, the change finishes even if the CLI goes away.
 
-A target that cannot run its profiles is refused before anything is stopped (exit 5,
-`{"error","message"}`), and the running process stays. `profile apply` also refuses a profile
+A target that cannot run its profiles is refused before anything is stopped (exit 5), and the
+running process stays. The target is checked again after the wait, so a config reload during the
+wait counts. `service stop`, Ctrl+K and `service restart` cancel a waiting switch. `profile apply` also refuses a profile
 that the memory oracle says does not fit (`ORACLE_REJECTED`); `--force` does not override that.
+
+A model reload makes the router read its preset again (`GET /models?reload=1`), checks that the
+router's model list shows the new values, loads the model and waits until it is ready. If the
+router does not show them, the command fails and nothing is recorded as applied. Run
+`lazyllama service restart` then. A load that fails or does not end in time is also an error.
+
+With `router_ini` set, your INI holds the model settings, so `profile apply` is refused
+(`CONFIG_INVALID`). Remove `router_ini` with `lazyllama config migrate`. `runtime use` still works.
 
 `profile derive-baseline` needs a v2 config. It adds `[profiles.<new>]` at the end of the
 config file, with every optimization off, after a numbered backup, and reloads the config. An

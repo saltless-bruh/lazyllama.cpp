@@ -160,7 +160,15 @@ mod tests {
 
     /// A disruptive key arms the action; `y` carries it out (REQ-TUI-013).
     fn confirmed(app: &mut App, asked: Option<Action>) -> Option<Action> {
-        assert!(matches!(asked, Some(Action::AskRequests)));
+        let Some(Action::AskRequests(prompt)) = asked else {
+            panic!("the action did not ask first");
+        };
+        let counts = Some(crate::proxy::RequestCounts {
+            active: 0,
+            queued: 0,
+        });
+        let reply = crate::events::Event::Requests { prompt, counts };
+        crate::tui::events::apply_event(app, reply);
         press(app, KeyCode::Char('y'))
     }
 

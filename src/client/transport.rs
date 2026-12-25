@@ -23,8 +23,8 @@ pub struct Offline {
 pub enum ClientError {
     Offline(Offline),
     Unauthorized(String),
-    /// The daemon refused or could not do it (HTTP 409, 422, 502, 503, 507). `code` is the
-    /// daemon's error code when it sent one.
+    /// The daemon refused or could not do it: any answer with the daemon's own error code, and
+    /// HTTP 409, 422, 502, 503, 507 without one. `code` is that code when it sent one.
     Rejected {
         code: Option<String>,
         message: String,
@@ -139,11 +139,20 @@ impl Client {
         let message = body["error"]["message"]
             .as_str()
             .map_or_else(|| body.to_string(), str::to_string);
+        // a refusal is one whatever its status (design §15); INTERNAL is a fault, not a refusal
+        let refusal = body["error"]["code"]
+            .as_str()
+            .filter(|c| *c != "INTERNAL")
+            .map(str::to_string);
         match code {
             200..=299 => Ok(body),
             401 | 403 => Err(ClientError::Unauthorized(message)),
+            _ if refusal.is_some() => Err(ClientError::Rejected {
+                code: refusal,
+                message,
+            }),
             409 | 422 | 502 | 503 | 507 => Err(ClientError::Rejected {
-                code: body["error"]["code"].as_str().map(str::to_string),
+                code: None,
                 message,
             }),
             _ => Err(ClientError::Http(code, message)),

@@ -38,7 +38,7 @@ impl Instances {
         // `/v1/status` say why (REQ-PRX-014/AC2).
         self.shared.capabilities.publish(runtime, caps.clone());
         let fp = fingerprint::compute(runtime, d, caps.clone()).await;
-        self.remember_facts(runtime, &d.server, &caps, &fp);
+        self.remember_facts(runtime, &caps, &fp);
         Ok((caps, Some(fp)))
     }
 

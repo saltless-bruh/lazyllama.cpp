@@ -22,7 +22,7 @@ pub enum Action {
     /// Ctrl+D.
     CrashDump,
     /// A disruptive key was held for confirmation: fetch the request counts.
-    AskRequests,
+    AskRequests(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

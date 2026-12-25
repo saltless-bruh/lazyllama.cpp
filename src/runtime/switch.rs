@@ -3,12 +3,14 @@
 //! them with `force`), then restarts the process or reloads only the model. A switch holds the
 //! ensure lock for its whole time, so it serializes with model loads (DEC-03).
 use super::backend::StartError;
-use super::instances::{Instances, LoadError, LoadPath, ResidentUnit};
+use super::instances::{Instances, LoadError, ResidentUnit};
 use super::resolved::ResolvedProfile;
+use super::switch_target::Prepared;
 use super::validate::CapabilityError;
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::watch;
 
 /// What applying a profile or a runtime needs from the running process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -69,6 +71,14 @@ pub enum SwitchError {
     /// The target cannot be probed or checked: refused before anything was stopped.
     #[error("{0}")]
     Refused(StartError),
+    /// `router_ini` is the operator's own file: a profile cannot be written into it.
+    #[error(
+        "the operator's router_ini is in charge of the model settings; remove `router_ini` \
+         (run `lazyllama config migrate`) to apply profiles"
+    )]
+    OperatorPreset,
+    #[error("cancelled: the operator stopped the runtime")]
+    Stopped,
     #[error("{0}")]
     Resolve(#[from] super::resolved::ResolveError),
     /// The change failed after the old process ended (or while it was reloading).
@@ -92,51 +102,68 @@ pub struct SwitchReport {
     pub cancelled: usize,
 }
 
-fn failed(what: &str, e: impl std::fmt::Display) -> SwitchError {
+pub(super) fn failed(what: &str, e: impl std::fmt::Display) -> SwitchError {
     SwitchError::Failed(format!("{what}: {e}"))
 }
 
-/// Carry out `change` for `target`. Takes the ensure lock, plans again against what runs by
-/// then (another change may have gone first), waits for `InFlight == 0` with no timeout (the
-/// caller may drop this future: nothing has changed until the wait is over), then restarts or
-/// reloads in a task that finishes even if the caller is gone. `force` cancels the streams,
-/// before the lock too: a change that waits for them holds it.
+/// Run `work` unless the operator stops the runtime first.
+async fn unless_stopped<T>(
+    stop: &mut watch::Receiver<u64>,
+    work: impl Future<Output = T>,
+) -> Result<T, SwitchError> {
+    tokio::select! {
+        biased;
+        _ = stop.changed() => Err(SwitchError::Stopped),
+        done = work => Ok(done),
+    }
+}
+
+/// Carry out a prepared switch. Takes the ensure lock and prepares the target again from the
+/// current config (another change may have gone first), waits for `InFlight == 0` with no
+/// timeout (the caller may drop this future: nothing has changed until the wait is over),
+/// prepares once more, then restarts or reloads in a task that finishes even if the caller is
+/// gone. A refusal at any of these points leaves the process untouched, and an operator stop
+/// cancels the switch. `force` cancels the streams, before the lock too: a change that waits for
+/// them holds it.
 pub async fn execute(
     i: &Arc<Instances>,
-    change: Change,
-    target: &Target,
+    prepared: &Prepared,
     force: bool,
 ) -> Result<SwitchReport, SwitchError> {
+    let mut stop = prepared.stop.clone();
     let flight = i.in_flight();
     let active_at_start = flight.active();
     let mut cancelled = 0;
-    if force && change != Change::None {
+    if force && prepared.change != Change::None {
         cancelled = flight.cancel_all();
     }
-    let lock = i.ensure_lock().lock_owned().await;
-    let change = replan(i, change, target).await;
+    let lock = unless_stopped(&mut stop, i.ensure_lock().lock_owned()).await?;
+    let mut now = prepared.again(i).await?;
+    if now.change != Change::None {
+        if force {
+            // streams that started while this change waited for the lock; never counted twice
+            cancelled = cancelled.max(flight.cancel_all());
+        }
+        unless_stopped(&mut stop, flight.wait_idle()).await?;
+        now = prepared.again(i).await?;
+    }
     let pid_before = i.main_pid().await;
     let mut report = SwitchReport {
-        change,
-        runtime: target.unit.runtime.clone(),
-        profile: target.unit.profile.clone(),
+        change: now.change,
+        runtime: now.target.unit.runtime.clone(),
+        profile: now.target.unit.profile.clone(),
         pid_before,
         pid_after: pid_before,
         active_at_start,
         cancelled,
     };
-    if change == Change::None {
+    if now.change == Change::None {
         return Ok(report);
     }
-    if force {
-        // streams that started while this change waited for the lock; never counted twice
-        report.cancelled = cancelled.max(flight.cancel_all());
-    }
-    flight.wait_idle().await;
-    let (i2, t2) = (i.clone(), target.clone());
+    let i2 = i.clone();
     let done = tokio::spawn(async move {
         let _held = lock; // the lock lives as long as the change
-        apply(&i2, change, &t2).await
+        apply(&i2, now.change, &now.target, stop).await
     });
     report.pid_after = done
         .await
@@ -144,73 +171,38 @@ pub async fn execute(
     Ok(report)
 }
 
-/// The change as it stands now that the ensure lock is held: `planned` was computed before,
-/// and whatever held the lock may have changed the resident unit.
-async fn replan(i: &Arc<Instances>, planned: Change, target: &Target) -> Change {
-    let Some(now) = i.current_unit().await else {
-        return Change::RestartProcess;
-    };
-    if now.runtime != target.unit.runtime || now.env_hash != target.unit.env_hash {
-        return Change::RestartProcess;
-    }
-    if planned != Change::None {
-        return planned;
-    }
-    match &target.load {
-        Some((id, hash)) if i.applied().await != Some((id.clone(), hash.clone())) => {
-            Change::ReloadModel
-        }
-        // without a router the profile is part of the command line
-        None if target.unit.profile.is_some() && now.profile != target.unit.profile => {
-            Change::RestartProcess
-        }
-        _ => Change::None,
-    }
-}
-
 async fn apply(
     i: &Arc<Instances>,
     change: Change,
     target: &Target,
+    mut stop: watch::Receiver<u64>,
 ) -> Result<Option<u32>, SwitchError> {
     match change {
         Change::None => Ok(i.main_pid().await),
         Change::RestartProcess => {
             let pid = i
-                .restart_main(target.unit.clone())
+                .restart_unless(target.unit.clone(), &stop)
                 .await
-                .map_err(|e| failed("the runtime did not start", e))?;
+                .map_err(|e| failed("the runtime did not start", e))?
+                .ok_or(SwitchError::Stopped)?;
             let budget = Duration::from_millis(crate::config::MODEL_LOAD_MS);
-            i.wait_up(budget).await.map_err(SwitchError::Failed)?;
-            load_target(i, target).await?;
+            unless_stopped(&mut stop, i.wait_up(budget))
+                .await?
+                .map_err(SwitchError::Failed)?;
+            unless_stopped(&mut stop, i.load_target(target)).await??;
             Ok(Some(pid))
         }
         Change::ReloadModel => {
-            reload(i, target).await?;
+            unless_stopped(&mut stop, reload(i, target)).await??;
             Ok(i.main_pid().await)
         }
     }
 }
 
-/// Make the target model resident through the router's own API and record what was applied.
-async fn load_target(i: &Arc<Instances>, target: &Target) -> Result<(), SwitchError> {
-    if let Some((id, hash)) = &target.load {
-        i.load_model(id, LoadPath::NativeApi).await?;
-        i.mark_applied(id, hash.clone()).await;
-    }
-    Ok(())
-}
-
-/// Only the model: write the preset again, unload what the daemon holds, load the target.
+/// Only the model: the router reads the new preset, then the target is loaded.
 async fn reload(i: &Arc<Instances>, target: &Target) -> Result<(), SwitchError> {
-    let facts = i
-        .runtime_facts(&target.unit.runtime)
-        .await
-        .map_err(SwitchError::Refused)?;
-    i.rewrite_preset(&target.unit, &facts.caps)
-        .map_err(|e| failed("cannot write the preset", e))?;
-    for id in i.loaded_models().snapshot() {
-        i.unload_model(&id, LoadPath::NativeApi).await?;
+    if let Some((id, _)) = &target.load {
+        i.reread_preset(&target.unit, id).await?;
     }
-    load_target(i, target).await
+    i.load_target(target).await
 }
