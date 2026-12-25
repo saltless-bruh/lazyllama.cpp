@@ -61,6 +61,13 @@ async fn main() {
     if args.iter().skip(1).any(|a| a == "--no-models-autoload") {
         scenario.no_autoload = true;
     }
+    scenario.help = Some(
+        match env_or_sidecar("FAKE_HELP_FIXTURE", "help.txt").map(std::fs::read_to_string) {
+            Some(Ok(text)) => text,
+            Some(Err(e)) => fail(2, &format!("FAKE_HELP_FIXTURE: {e}")),
+            None => DEFAULT_HELP.to_string(),
+        },
+    );
     if let Some(file) = arg_value(&args, "--models-preset") {
         scenario.models_preset = Some(file.into());
     }

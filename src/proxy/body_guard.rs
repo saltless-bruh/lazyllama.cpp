@@ -19,8 +19,9 @@ type Upstream = Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>;
 /// It holds at most one chunk beside the one in the channel: the client's pace is the upstream's.
 pub(super) struct AbortOnError {
     chunks: mpsc::Receiver<Bytes>,
-    /// Why the body must end with an error, if it must. Set before `chunks` closes.
-    aborted: Option<oneshot::Receiver<()>>,
+    /// The upstream was relayed to its end (or nobody is left to tell). Sent before `chunks`
+    /// closes; anything else, a reader that died included, ends the body with an error.
+    complete: Option<oneshot::Receiver<()>>,
 }
 
 struct Pump {
@@ -59,7 +60,7 @@ impl AbortOnError {
         in_flight: Option<InFlightGuard>,
     ) -> Self {
         let (tx, chunks) = mpsc::channel(1);
-        let (abort, aborted) = oneshot::channel();
+        let (done, complete) = oneshot::channel();
         let request_id = request_id.to_string();
         let pump = Pump {
             upstream,
@@ -88,18 +89,18 @@ impl AbortOnError {
                 _ = cancelled => Err("cancelled by a forced runtime switch"),
                 ended = pump.relay() => ended,
             };
-            if let Err(kind) = ended {
-                log(format!(
+            match ended {
+                // ignored: a client that went away reads no ending
+                Ok(()) => drop(done.send(())),
+                Err(kind) => log(format!(
                     "UPSTREAM_STREAM_ABORTED request_id={request_id} {kind}"
-                ));
-                // ignored: a client that went away needs no error
-                let _ = abort.send(());
+                )),
             }
             drop(keep_open);
         });
         Self {
             chunks,
-            aborted: Some(aborted),
+            complete: Some(complete),
         }
     }
 }
@@ -109,14 +110,52 @@ impl Stream for AbortOnError {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         match self.chunks.poll_recv(cx) {
             Poll::Ready(Some(b)) => Poll::Ready(Some(Ok(b))),
-            Poll::Ready(None) => match self.aborted.take().map(|mut a| a.try_recv()) {
+            Poll::Ready(None) => match self.complete.take().map(|mut c| c.try_recv()) {
+                None | Some(Ok(())) => Poll::Ready(None),
                 // The same ending for every cause: an error on the body, nothing fabricated.
-                Some(Ok(())) => {
+                Some(Err(_)) => {
                     Poll::Ready(Some(Err(std::io::Error::other("upstream stream aborted"))))
                 }
-                _ => Poll::Ready(None),
             },
             Poll::Pending => Poll::Pending,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // a panic is the fault under test
+    use super::*;
+
+    async fn body(upstream: Upstream) -> Vec<Result<Bytes, std::io::Error>> {
+        let log = Box::new(|_| ());
+        AbortOnError::new(upstream, "r", log, Duration::from_secs(5), None)
+            .collect()
+            .await
+    }
+
+    /// Verifies: REQ-PRX-011/AC1
+    ///
+    /// The reading task ends without having seen the upstream end: the body must not look
+    /// complete (INV-01).
+    #[tokio::test]
+    async fn a_reader_that_dies_ends_the_body_with_an_error() {
+        let chunks = tokio_stream::iter([1, 2]).map(|n| {
+            assert_ne!(n, 2, "injected fault");
+            Ok(Bytes::from_static(b"one"))
+        });
+        let got = body(Box::pin(chunks)).await;
+        assert!(got.last().unwrap().is_err(), "{got:?}");
+    }
+
+    /// Verifies: REQ-PRX-002/AC1
+    #[tokio::test]
+    async fn a_finished_upstream_ends_the_body_cleanly() {
+        let got = body(Box::pin(tokio_stream::iter([Ok(Bytes::from_static(
+            b"all",
+        ))])))
+        .await;
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].as_ref().unwrap().as_ref(), b"all");
     }
 }

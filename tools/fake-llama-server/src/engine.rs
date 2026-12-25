@@ -56,7 +56,11 @@ impl Shared {
         Arc::new(Self {
             unloading: Mutex::new(Vec::new()),
             failed: Mutex::new(Vec::new()),
-            presets: Presets::new(scenario.models_preset.clone()),
+            presets: Presets::new(
+                scenario.models_preset.clone(),
+                scenario.help.as_deref(),
+                scenario.listing_override.clone(),
+            ),
             scenario,
             loaded: Mutex::new(loaded),
             loading: Mutex::new(Vec::new()),

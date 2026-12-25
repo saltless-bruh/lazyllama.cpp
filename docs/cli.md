@@ -17,7 +17,7 @@ Global flags: `--json` (print JSON only), `--config <file>`, and the v0.2 overri
 | 2 | usage or invalid config; also a destructive command without `--yes` |
 | 3 | daemon unreachable — stdout says `OFFLINE`, stderr lists the endpoints tried |
 | 4 | unauthorized (for example a stale admin token) |
-| 5 | rejected (`MODEL_BUSY`, `ORACLE_REJECTED`, capability missing) |
+| 5 | the daemon refused or could not do it: every answer with a daemon error code (`MODEL_BUSY`, `ORACLE_REJECTED`, `MODEL_NOT_FOUND`, `RUNTIME_NOT_FOUND`, `CONFIG_INVALID` from the daemon, capability missing), except `INTERNAL` (exit 1) and a bad token (exit 4) |
 | 6 | verification failed |
 
 With `--json`, a failure prints `{"error": "OFFLINE" | "UNAUTHORIZED" | "REJECTED" | "USAGE" | "CONFIG_INVALID" | "ERROR", "message": "…"}`
@@ -79,7 +79,9 @@ that the memory oracle says does not fit (`ORACLE_REJECTED`); `--force` does not
 
 A model reload makes the router read its preset again (`GET /models?reload=1`), checks that the
 router's model list shows the new values, loads the model and waits until it is ready. If the
-router does not show them, the command fails and nothing is recorded as applied. Run
+router does not show them, the command fails. The daemon then writes the old preset again and has
+the router read it. The message says if the router holds the old preset again. If not, nothing
+counts as applied and the next apply reloads the model. The model may be unloaded. Run
 `lazyllama service restart` then. A load that fails or does not end in time is also an error.
 
 With `router_ini` set, your INI holds the model settings, so `profile apply` is refused

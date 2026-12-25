@@ -10,6 +10,7 @@ use super::launch::{router_args, single_model_args};
 use super::preset::{self, PresetEntry, PresetFormat};
 use super::resolved::ResolvedArgs;
 use super::validate::{self, ServeMode};
+use crate::config::ConfigV2;
 use std::ffi::OsString;
 
 impl Instances {
@@ -21,8 +22,8 @@ impl Instances {
         runtime: &str,
         exe: &std::path::Path,
         env: &EffectiveEnv,
+        cfg: &ConfigV2,
     ) -> Result<(CapabilitySet, Option<Fingerprint>), StartError> {
-        let cfg = self.config();
         let def = cfg.runtimes.get(runtime);
         let trace = def.and_then(|d| d.moe_trace.as_deref());
         let bench = def.and_then(|d| d.bench.as_deref());
@@ -47,18 +48,19 @@ impl Instances {
         &self,
         unit: &ResidentUnit,
         env: &EffectiveEnv,
+        cfg: &ConfigV2,
     ) -> Result<(Vec<OsString>, Option<Fingerprint>), StartError> {
         let backend = self
             .backends
             .get(&unit.runtime)
             .ok_or_else(|| StartError::Unit(format!("unknown runtime {:?}", unit.runtime)))?;
         let (caps, fingerprint) = self
-            .capabilities(&unit.runtime, backend.executable(), env)
+            .capabilities(&unit.runtime, backend.executable(), env, cfg)
             .await?;
         let key_file = self.main_cfg.key_file.to_string_lossy().into_owned();
         let port = self.main_cfg.port;
         let argv = if caps.has("native_router") {
-            let ini = self.router_preset(unit, &caps)?;
+            let ini = self.router_preset(cfg, unit, &caps)?;
             router_args(ini.as_deref(), port, &key_file, caps.has("no_autoload"))
         } else {
             self.shared.log(format!(
@@ -71,8 +73,7 @@ impl Instances {
                     unit.runtime
                 ))
             })?;
-            let p = self
-                .config()
+            let p = cfg
                 .profiles
                 .get(id)
                 .cloned()
@@ -94,17 +95,17 @@ impl Instances {
     /// silent drop (REQ-RT-008). Nothing is written or started here.
     fn group_args(
         &self,
+        cfg: &ConfigV2,
         unit: &ResidentUnit,
         caps: &CapabilitySet,
     ) -> Result<Vec<(String, std::path::PathBuf, ResolvedArgs)>, StartError> {
-        let cfg = self.config();
         let mut resolved = Vec::new();
         for (id, p) in &cfg.profiles {
             if p.runtime != unit.runtime {
                 continue;
             }
             let Ok((env, _)) =
-                super::resolved::effective_env(&cfg, &self.daemon_env, &unit.runtime, Some(p))
+                super::resolved::effective_env(cfg, &self.daemon_env, &unit.runtime, Some(p))
             else {
                 continue;
             };
@@ -132,7 +133,7 @@ impl Instances {
     ) -> Result<(), StartError> {
         if caps.has("native_router") {
             if self.main_cfg.router_ini.is_none() {
-                self.group_args(unit, caps)?;
+                self.group_args(&self.config(), unit, caps)?;
             }
             return Ok(());
         }
@@ -162,7 +163,7 @@ impl Instances {
         if self.main_cfg.router_ini.is_some() {
             return Ok(false);
         }
-        Ok(self.router_preset(unit, caps)?.is_some())
+        Ok(self.router_preset(&self.config(), unit, caps)?.is_some())
     }
 
     /// The preset file for router mode. A `router_ini` in the config is the operator's own
@@ -171,13 +172,14 @@ impl Instances {
     /// state dir (DEC-04). `None`: no profile, so the router starts with no preset.
     pub(super) fn router_preset(
         &self,
+        cfg: &ConfigV2,
         unit: &ResidentUnit,
         caps: &CapabilitySet,
     ) -> Result<Option<String>, StartError> {
         if let Some(ini) = &self.main_cfg.router_ini {
             return Ok(Some(ini.clone()));
         }
-        let resolved = self.group_args(unit, caps)?;
+        let resolved = self.group_args(cfg, unit, caps)?;
         if resolved.is_empty() {
             return Ok(None);
         }
@@ -185,8 +187,7 @@ impl Instances {
             .iter()
             .map(|(id, model, args)| PresetEntry { id, model, args })
             .collect();
-        let globals: Vec<(String, String)> = self
-            .config()
+        let globals: Vec<(String, String)> = cfg
             .runtimes
             .get(&unit.runtime)
             .map(|r| r.preset_globals.clone().into_iter().collect())

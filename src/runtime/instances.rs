@@ -176,7 +176,7 @@ impl Instances {
         runtime: &str,
         profile: Option<&str>,
     ) -> Result<ResidentUnit, StartError> {
-        let (_, env_hash) = self.env_of(runtime, profile)?;
+        let (_, env_hash) = self.env_of(&self.config(), runtime, profile)?;
         Ok(ResidentUnit {
             runtime: runtime.into(),
             env_hash,
@@ -184,24 +184,16 @@ impl Instances {
         })
     }
 
-    pub(super) fn env_for(
-        &self,
-        runtime: &str,
-        profile: Option<&str>,
-    ) -> Result<(super::env::EffectiveEnv, [u8; 32]), StartError> {
-        self.env_of(runtime, profile)
-    }
-
     pub(super) fn backend(&self, runtime: &str) -> Option<Arc<dyn Backend>> {
         self.backends.get(runtime).cloned()
     }
 
-    fn env_of(
+    pub(super) fn env_of(
         &self,
+        cfg: &ConfigV2,
         runtime: &str,
         profile: Option<&str>,
     ) -> Result<(super::env::EffectiveEnv, [u8; 32]), StartError> {
-        let cfg = self.config();
         let p = match profile {
             Some(id) => Some(
                 cfg.profiles
@@ -210,7 +202,7 @@ impl Instances {
             ),
             None => None,
         };
-        let (env, warnings) = effective_env(&cfg, &self.daemon_env, runtime, p)
+        let (env, warnings) = effective_env(cfg, &self.daemon_env, runtime, p)
             .map_err(|e| StartError::Unit(e.to_string()))?;
         let mut seen = self.warned.lock().unwrap_or_else(|p| p.into_inner());
         for w in warnings {
@@ -250,15 +242,13 @@ impl Instances {
         {
             return Ok(m.running.pid());
         }
-        self.end_locked(&mut slot).await?;
-        self.spawn_locked(&mut slot, unit).await
+        self.replace_locked(&mut slot, unit).await
     }
 
     /// End the main instance, then start `unit`: a new process even for the same unit.
     pub async fn restart_main(self: &Arc<Self>, unit: ResidentUnit) -> Result<u32, StartError> {
         let mut slot = self.main.lock().await;
-        self.end_locked(&mut slot).await?;
-        self.spawn_locked(&mut slot, unit).await
+        self.replace_locked(&mut slot, unit).await
     }
 
     /// `restart_main` for a switch: `None` when a stop came first. Checked under the slot lock,
@@ -272,8 +262,7 @@ impl Instances {
         if stop.has_changed().unwrap_or(true) {
             return Ok(None);
         }
-        self.end_locked(&mut slot).await?;
-        self.spawn_locked(&mut slot, unit).await.map(Some)
+        self.replace_locked(&mut slot, unit).await.map(Some)
     }
 
     pub async fn stop_main(&self) -> Result<(), StopError> {
@@ -281,23 +270,39 @@ impl Instances {
         self.end_locked(&mut slot).await
     }
 
+    /// End what runs in `slot` and start `unit`, both under one reading of the config taken
+    /// before anything is stopped: a reload during the drain cannot turn the stop into a refusal.
+    async fn replace_locked(
+        self: &Arc<Self>,
+        slot: &mut Option<MainInstance>,
+        unit: ResidentUnit,
+    ) -> Result<u32, StartError> {
+        let cfg = self.config();
+        let (env, hash) = self.env_of(&cfg, &unit.runtime, unit.profile.as_deref())?;
+        if hash != unit.env_hash {
+            let msg =
+                "the unit's env hash does not match the config; build the unit again".to_string();
+            if slot.is_none() {
+                self.start_failed(&msg);
+            }
+            return Err(StartError::Unit(msg));
+        }
+        self.end_locked(slot).await?;
+        self.spawn_locked(slot, unit, env, &cfg).await
+    }
+
     async fn spawn_locked(
         self: &Arc<Self>,
         slot: &mut Option<MainInstance>,
         unit: ResidentUnit,
+        env: super::env::EffectiveEnv,
+        cfg: &ConfigV2,
     ) -> Result<u32, StartError> {
         let backend = self
             .backends
             .get(&unit.runtime)
             .ok_or_else(|| StartError::Unit(format!("unknown runtime {:?}", unit.runtime)))?
             .clone();
-        let (env, hash) = self.env_of(&unit.runtime, unit.profile.as_deref())?;
-        if hash != unit.env_hash {
-            let msg =
-                "the unit's env hash does not match the config; build the unit again".to_string();
-            self.start_failed(&msg);
-            return Err(StartError::Unit(msg));
-        }
         if self.shared.state() == DaemonState::Crashed {
             self.shared.apply(Input::ManualStart);
         }
@@ -310,7 +315,7 @@ impl Instances {
             self.start_failed(&err.to_string());
             return Err(err);
         }
-        let (argv, fingerprint) = match self.plan_argv(&unit, &env).await {
+        let (argv, fingerprint) = match self.plan_argv(&unit, &env, cfg).await {
             Ok(a) => a,
             Err(e) => {
                 self.start_failed(&e.to_string());

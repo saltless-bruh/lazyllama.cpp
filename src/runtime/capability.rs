@@ -42,6 +42,16 @@ pub struct Capability {
     pub evidence: Option<String>,
 }
 
+/// How the router lists a preset key: the last long spelling of the option that takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetKey {
+    pub listed: String,
+    /// A switch: it has a `--no-` spelling.
+    pub boolean: bool,
+    /// This spelling turns the switch off.
+    pub negated: bool,
+}
+
 /// The capabilities of one runtime build, by Appendix C name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CapabilitySet {
@@ -50,6 +60,8 @@ pub struct CapabilitySet {
     live: BTreeSet<String>,
     /// Flag spellings that the help lists only as removed arguments.
     removed: BTreeSet<String>,
+    /// Every preset key the help accepts: spellings without dashes and env names.
+    keys: BTreeMap<String, PresetKey>,
     /// The build line of `--version`, for example `9105 (8cef8201a)`.
     build: Option<String>,
     /// The whole `--version` text: the fingerprint reads the compiler and the like from it.
@@ -125,6 +137,15 @@ impl CapabilitySet {
     /// supported, whatever the registry calls its primary spelling.
     pub fn is_removed(&self, flag: &str) -> bool {
         !self.live.contains(flag) && self.removed.contains(flag)
+    }
+
+    /// The listing form of a preset key, when the help has a line for it.
+    pub fn preset_key(&self, key: &str) -> Option<&PresetKey> {
+        self.keys.get(key)
+    }
+
+    pub(super) fn set_keys(&mut self, keys: BTreeMap<String, PresetKey>) {
+        self.keys = keys;
     }
 
     pub(super) fn insert(&mut self, name: &str, c: Capability) {

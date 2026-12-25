@@ -2,12 +2,13 @@
 //! REQ-PROF-003): it reads its preset again only on `GET /models?reload=1`, `unload` only
 //! signals, and a load while the old instance still runs is refused. `?reload=1` is not in
 //! `--help`, so its effect is checked in the listing and never assumed (INV-02).
+use super::capability::CapabilitySet;
 use super::instances::{Instances, LoadPath, ResidentUnit};
 use super::preset;
+use super::preset_listing::confirm;
 use super::router::{UnitState, load_via_router, parse_models};
 use super::switch::{SwitchError, Target, failed};
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,41 +16,6 @@ const UNLOAD_POLL: Duration = Duration::from_millis(100);
 
 fn budget() -> Duration {
     Duration::from_millis(crate::config::MODEL_LOAD_MS)
-}
-
-/// Keys and values of one model: the `[*]` defaults and then its own section.
-fn section_of(ini: &str, id: &str) -> BTreeMap<String, String> {
-    let (mut globals, mut own) = (BTreeMap::new(), BTreeMap::new());
-    let mut current = "";
-    for line in ini.lines().map(str::trim) {
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            current = name;
-        } else if let Some((k, v)) = line.split_once('=') {
-            let (k, v) = normal(k.trim(), v.trim());
-            if current == "*" {
-                globals.insert(k, v);
-            } else if current == id {
-                own.insert(k, v);
-            }
-        }
-    }
-    globals.extend(own);
-    globals
-}
-
-/// The router lists a switch as `true`/`false`, and `no-x` as `x` inverted.
-fn normal(key: &str, value: &str) -> (String, String) {
-    let truth = match value {
-        "true" | "1" | "on" | "enabled" => Some(true),
-        "false" | "0" | "off" | "disabled" => Some(false),
-        _ => None,
-    };
-    let (key, truth) = match key.strip_prefix("no-") {
-        Some(positive) if truth.is_some() => (positive, truth.map(|t| !t)),
-        _ => (key, truth),
-    };
-    let value = truth.map_or_else(|| value.to_string(), |t| t.to_string());
-    (key.to_string(), value)
 }
 
 impl Instances {
@@ -152,49 +118,55 @@ impl Instances {
         let written =
             std::fs::read_to_string(&file).map_err(|e| failed("cannot read the preset back", e))?;
         let checked = match self.listing("?reload=1", budget()).await {
-            Ok(l) => confirm(&l, id, before.as_deref().unwrap_or_default(), &written),
+            Ok(l) => confirm(
+                &facts.caps,
+                &l,
+                id,
+                before.as_deref().unwrap_or_default(),
+                &written,
+            ),
             Err(e) => Err(e),
         };
-        checked.map_err(|why| {
-            // the file says again what the router holds, so the next try checks the same
-            if let Some(old) = &before
-                && let Err(e) = preset::write(&self.main_cfg.state_dir, &unit.runtime, &hex, old)
-            {
-                self.shared
-                    .log(format!("runtime: preset not restored: {e}"));
-            }
-            failed(
-                "the router did not take the new preset; run `lazyllama service restart`",
-                why,
-            )
-        })
+        let Err(why) = checked else {
+            return Ok(());
+        };
+        let back = match &before {
+            Some(old) => self.put_back(&facts.caps, unit, id, &written, old).await,
+            None => false,
+        };
+        let router = if back {
+            "the old preset is back in the router"
+        } else {
+            self.clear_applied().await;
+            "the router may still hold the new preset"
+        };
+        Err(failed(
+            "the router did not take the new preset; run `lazyllama service restart`",
+            format!("{why}; {router}, and the model may have been unloaded"),
+        ))
     }
-}
 
-/// Does the listing show the preset of `id` as `written`, without the keys that were removed?
-fn confirm(listing: &Value, id: &str, before: &str, written: &str) -> Result<(), String> {
-    let entry = listing["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|m| m["id"] == id)
-        .ok_or_else(|| format!("its listing has no model {id:?}"))?;
-    let shown = entry["status"]["preset"]
-        .as_str()
-        .ok_or("its listing shows no preset, so the change cannot be confirmed")?;
-    let shown = section_of(shown, id);
-    let new = section_of(written, id);
-    for (k, v) in &new {
-        if shown.get(k) != Some(v) {
-            let got = shown.get(k).map_or("nothing", String::as_str);
-            return Err(format!("its preset has {k} = {got}, not {v}"));
+    /// Write `old` again and have the router read it. `true` when its listing shows it.
+    async fn put_back(
+        &self,
+        caps: &CapabilitySet,
+        unit: &ResidentUnit,
+        id: &str,
+        written: &str,
+        old: &str,
+    ) -> bool {
+        let hex = super::env::hex(&unit.env_hash);
+        if let Err(e) = preset::write(&self.main_cfg.state_dir, &unit.runtime, &hex, old) {
+            self.shared
+                .log(format!("runtime: preset not restored: {e}"));
+            return false;
         }
-    }
-    match section_of(before, id)
-        .keys()
-        .find(|k| !new.contains_key(*k) && shown.contains_key(*k))
-    {
-        Some(k) => Err(format!("its preset still has {k}")),
-        None => Ok(()),
+        match self.listing("?reload=1", budget()).await {
+            Ok(l) => confirm(caps, &l, id, written, old).is_ok(),
+            Err(e) => {
+                self.shared.log(format!("runtime: preset not reread: {e}"));
+                false
+            }
+        }
     }
 }

@@ -32,6 +32,13 @@ impl Instances {
         Some((m.unit.profile.clone()?, m.applied.clone()?))
     }
 
+    /// What the router holds is not known any more: nothing counts as applied.
+    pub(super) async fn clear_applied(&self) {
+        if let Some(m) = self.main.lock().await.as_mut() {
+            m.applied = None;
+        }
+    }
+
     /// Record that `profile` (with this resolved hash) is what the running process now holds.
     /// The unit changes with it, so a later start of the same thing keeps the process.
     pub async fn mark_applied(&self, profile: &str, resolved_hash: String) {

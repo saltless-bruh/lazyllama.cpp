@@ -103,9 +103,9 @@ impl Instances {
                 "runtime {runtime:?} was added by a config reload: restart the daemon to use it"
             ))
         })?;
-        let (env, _) = self.env_for(runtime, None)?;
+        let (env, _) = self.env_of(&cfg, runtime, None)?;
         let (caps, fingerprint) = self
-            .capabilities(runtime, backend.executable(), &env)
+            .capabilities(runtime, backend.executable(), &env, &cfg)
             .await?;
         let fingerprint =
             fingerprint.ok_or_else(|| StartError::Unit(format!("unknown runtime {runtime:?}")))?;

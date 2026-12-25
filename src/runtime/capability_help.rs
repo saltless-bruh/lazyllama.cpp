@@ -3,8 +3,8 @@
 //! at the head of an option decides: a flag named in a description, or one that only contains
 //! the searched flag, decides nothing. An option that the build marks as removed is recorded
 //! as removed and never counts as supported.
-use super::capability::{Capability, CapabilitySet, Provenance};
-use std::collections::BTreeSet;
+use super::capability::{Capability, CapabilitySet, PresetKey, Provenance};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A line that starts an option is indented less than this; the runtime indents the
 /// description lines far more.
@@ -65,6 +65,41 @@ fn options(help: &str) -> Vec<HelpOption> {
         }
     }
     out
+}
+
+/// The preset keys the live options take, as the router's option table has them: every flag
+/// without its dashes and the env name. Switches list their negating flags after the positive
+/// ones, and the router also takes `LLAMA_ARG_NO_…` for them.
+fn preset_keys(opts: &[HelpOption]) -> BTreeMap<String, PresetKey> {
+    let mut keys = BTreeMap::new();
+    for o in opts.iter().filter(|o| !o.removed()) {
+        let boolean = o.flags.iter().any(|f| f.starts_with("--no-"));
+        let last = o
+            .flags
+            .iter()
+            .rposition(|f| f.starts_with("--") && !f.starts_with("--no-"))
+            .unwrap_or(o.flags.len().saturating_sub(1));
+        let Some(listed) = o.flags.get(last).map(|f| f.trim_start_matches('-')) else {
+            continue;
+        };
+        let key = |negated| PresetKey {
+            listed: listed.to_string(),
+            boolean,
+            negated,
+        };
+        for (i, f) in o.flags.iter().enumerate() {
+            let negated = boolean && i > last;
+            keys.insert(f.trim_start_matches('-').to_string(), key(negated));
+        }
+        let envs = o.text.split("(env: ").skip(1);
+        for env in envs.filter_map(|rest| rest.split_once(')').map(|(env, _)| env)) {
+            keys.insert(env.to_string(), key(false));
+            if boolean {
+                keys.insert(env.replace("LLAMA_ARG_", "LLAMA_ARG_NO_"), key(false));
+            }
+        }
+    }
+    keys
 }
 
 /// How a capability is decided from the options.
@@ -189,6 +224,7 @@ pub fn from_help(help: &str, version: &str) -> CapabilitySet {
         into.extend(o.flags.iter().cloned());
     }
     set.set_flags(live, removed);
+    set.set_keys(preset_keys(&opts));
     set.set_build(build_line(version));
     set.set_version_text(version);
     set

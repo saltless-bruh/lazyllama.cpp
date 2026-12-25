@@ -9,8 +9,9 @@ use common::runtime_rig::fake_bin;
 use lazyllama::config::{ConfigV2, Env, parse_v2};
 use lazyllama::daemon::server::{HostFacts, RuntimeModeName, Shared};
 use lazyllama::proxy::{InFlight, UpstreamState};
-use lazyllama::runtime::backend::Backend;
+use lazyllama::runtime::backend::{Backend, BoxFuture, Health, Running, StartError, StopError};
 use lazyllama::runtime::instances::{Instances, MainCfg};
+use lazyllama::runtime::launch::LaunchSpec;
 use lazyllama::runtime::llama_cpp::LlamaCpp;
 use lazyllama::runtime::process::Spawner;
 use lazyllama::runtime::switch::{Change, SwitchError, SwitchReport, execute};
@@ -34,6 +35,8 @@ fn q(p: &Path) -> String {
 }
 
 struct Rig {
+    /// The record directory of `rig_upstream`'s runtime.
+    records3: Option<ShortDir>,
     port: u16,
     dir: ShortDir,
     inst: Arc<Instances>,
@@ -94,6 +97,11 @@ fn parse(text: &str) -> ConfigV2 {
 }
 
 fn rig_with(extra: &str) -> Rig {
+    rig_wrapped(extra, |b| b)
+}
+
+/// `rig_with`, each backend passed through `wrap`.
+fn rig_wrapped(extra: &str, wrap: impl Fn(Arc<dyn Backend>) -> Arc<dyn Backend>) -> Rig {
     let dir = ShortDir::new("sw");
     let cfg = parse(&config_text(&dir.0, extra));
     let key_file = dir.0.join("runtime.key");
@@ -109,7 +117,7 @@ fn rig_with(extra: &str) -> Rig {
             200,
         )
         .unwrap();
-        backends.insert(id.clone(), Arc::new(b));
+        backends.insert(id.clone(), wrap(Arc::new(b)));
     }
     let port = free_port();
     let inst = Instances::new(
@@ -126,7 +134,12 @@ fn rig_with(extra: &str) -> Rig {
         shared(),
     )
     .unwrap();
-    Rig { port, dir, inst }
+    Rig {
+        records3: None,
+        port,
+        dir,
+        inst,
+    }
 }
 
 fn rig() -> Rig {
@@ -1672,4 +1685,180 @@ async fn facts_follow_the_libraries_and_the_overrides() {
     });
     let c = r.inst.runtime_facts("r2").await.unwrap();
     assert!(c.caps.has("cpu_moe"), "stale capabilities");
+}
+
+// ───────────────────────────── fix round 2: the router's spellings ─────────────────────────
+
+/// A runtime `r3` with the committed help of a real build and the given preset globals, and the
+/// profile `G1` on it. `top` goes before the scenario's first table.
+fn rig_upstream(globals: &str, profile: &str, top: &str) -> Rig {
+    let help = q(&fixture("upstream/8cef8201a/help.txt"));
+    let version = q(&fixture("upstream/8cef8201a/version.txt"));
+    let dir_token = ShortDir::new("up");
+    let record = dir_token.0.join("r3.jsonl");
+    std::fs::write(&record, "").unwrap();
+    let scenario = dir_token.0.join("r3.toml");
+    let g1 = "\n[[models]]\nid = \"G1\"\n";
+    std::fs::write(&scenario, format!("{top}{MODELS}{g1}")).unwrap();
+    let extra = format!(
+        "[runtimes.r3]\ntype = \"llama.cpp\"\nserver = {s}\n\
+         env = {{ FAKE_SCENARIO = {sc}, FAKE_RECORD = {rec}, FAKE_HELP_FIXTURE = {help}, \
+         FAKE_VERSION_FIXTURE = {version} }}\n\
+         preset_globals = {{ {globals} }}\n\n\
+         [profiles.G1]\nruntime = \"r3\"\nmodel = \"/m/g1.gguf\"\nctx_size = 4096\n{profile}\n",
+        s = q(fake_bin()),
+        sc = q(&scenario),
+        rec = q(&record),
+    );
+    let mut r = rig_with(&extra);
+    r.records3 = Some(dir_token);
+    r
+}
+
+impl Rig {
+    fn reloads(&self) -> usize {
+        let file = self.records3.as_ref().unwrap().0.join("r3.jsonl");
+        std::fs::read_to_string(file)
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains("\"reload=1\""))
+            .count()
+    }
+}
+
+/// Apply `G1`, change its context and apply again: a model reload through the router.
+async fn reload_g1(r: &Rig) -> Result<SwitchReport, SwitchError> {
+    r.apply("G1").await;
+    set_ctx(r, "G1", 8192);
+    let p = prepare_profile(&r.inst, "G1").await.unwrap();
+    assert_eq!(p.change, Change::ReloadModel);
+    execute(&r.inst, &p, false).await
+}
+
+async fn reload_confirms(globals: &str, profile: &str, listed_line: &str) {
+    let r = rig_upstream(globals, profile, "");
+    reload_g1(&r).await.expect("the reload was not confirmed");
+    let (preset, state) = listed(&r, "G1").await;
+    assert!(preset.contains(listed_line), "{preset}");
+    assert!(preset.contains("ctx-size = 8192"), "{preset}");
+    assert_eq!(state, "loaded");
+    r.stop().await;
+}
+
+/// Verifies: REQ-PROF-003/AC1 (INV-02: the spellings come from the runtime's help)
+///
+/// `config migrate` keeps `ngl`; the router lists `n-gpu-layers`.
+#[tokio::test]
+async fn reload_confirms_short_keys_of_preset_globals() {
+    reload_confirms("ngl = \"99\"", "", "n-gpu-layers = 99").await;
+}
+
+/// Verifies: REQ-PROF-003/AC1
+#[tokio::test]
+async fn a_long_model_key_wins_over_a_short_global_key() {
+    let own = "ngl = 50";
+    reload_confirms("ngl = \"99\"", own, "n-gpu-layers = 50").await;
+}
+
+/// Verifies: REQ-PROF-003/AC1
+#[tokio::test]
+async fn reload_confirms_an_env_name_key() {
+    reload_confirms("LLAMA_ARG_CACHE_REUSE = \"256\"", "", "cache-reuse = 256").await;
+}
+
+/// Verifies: REQ-PROF-003/AC1
+#[tokio::test]
+async fn reload_confirms_a_negated_boolean() {
+    reload_confirms("no-mmap = \"true\", nkvo = \"1\"", "", "mmap = false").await;
+}
+
+/// Verifies: REQ-PROF-003/AC1
+///
+/// The router leaves tags and alias out of its listing.
+#[tokio::test]
+async fn reload_does_not_require_the_keys_the_router_strips() {
+    reload_confirms("tags = \"a,b\", alias = \"other\"", "", "ctx-size").await;
+}
+
+/// Verifies: REQ-PROF-003/AC1, REQ-PROF-010/AC1
+///
+/// The router's own command line wins over the preset: the error shows key, shown and expected
+/// value, and the router is given the old preset again.
+#[tokio::test]
+async fn a_refused_preset_is_taken_back_out_of_the_router() {
+    let r = rig_upstream("", "", "listing_override = { ctx-size = \"4096\" }\n");
+    let e = reload_g1(&r).await.unwrap_err().to_string();
+    assert!(e.contains("ctx-size = 4096, not 8192"), "{e}");
+    assert!(e.contains("old preset is back"), "{e}");
+    assert!(e.contains("unloaded"), "{e}");
+    assert_eq!(r.reloads(), 2, "{e}");
+    r.stop().await;
+}
+
+/// Verifies: REQ-PROF-003/AC1 (INV-18: an unknown state is not reported as applied)
+///
+/// The old preset cannot be confirmed either: nothing counts as applied, so the next apply does a
+/// real reload even when the model is READY and the config is back to what was applied.
+#[tokio::test]
+async fn an_unknown_router_state_forgets_what_was_applied() {
+    let r = rig_upstream("", "", "listing_override = { ctx-size = \"1\" }\n");
+    let e = reload_g1(&r).await.unwrap_err().to_string();
+    assert!(e.contains("may still hold the new preset"), "{e}");
+    assert_eq!(listed(&r, "G1").await.1, "loaded");
+    set_ctx(&r, "G1", 4096);
+    let p = prepare_profile(&r.inst, "G1").await.unwrap();
+    assert_eq!(p.change, Change::ReloadModel);
+    r.stop().await;
+}
+
+/// A backend whose stop takes a while, and says when it began.
+struct SlowStop(Arc<dyn Backend>, Arc<std::sync::atomic::AtomicBool>);
+
+impl Backend for SlowStop {
+    fn id(&self) -> &str {
+        self.0.id()
+    }
+    fn executable(&self) -> &Path {
+        self.0.executable()
+    }
+    fn start<'a>(&'a self, spec: &'a LaunchSpec) -> BoxFuture<'a, Result<Running, StartError>> {
+        self.0.start(spec)
+    }
+    fn stop<'a>(&'a self, r: &'a Running) -> BoxFuture<'a, Result<(), StopError>> {
+        Box::pin(async move {
+            self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            self.0.stop(r).await
+        })
+    }
+    fn health<'a>(&'a self, r: &'a Running) -> BoxFuture<'a, Health> {
+        self.0.health(r)
+    }
+}
+
+/// Verifies: REQ-PROF-005/AC1
+///
+/// A reload that changes the env while the old process drains cannot leave nothing running.
+#[tokio::test]
+async fn a_config_reload_during_the_drain_does_not_refuse_the_new_process() {
+    let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = stopping.clone();
+    let r = rig_wrapped("", move |b| Arc::new(SlowStop(b, flag.clone())));
+    r.apply("M1").await;
+    let p = prepare_profile(&r.inst, "E1").await.unwrap();
+    let inst = r.inst.clone();
+    let task = tokio::spawn(async move { execute(&inst, &p, false).await });
+    while !stopping.load(std::sync::atomic::Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    r.mutate(|c| {
+        c.profiles
+            .get_mut("E1")
+            .unwrap()
+            .process_env
+            .insert("GGML_PROFILE_MARK".into(), "f".into());
+    });
+    let report = task.await.unwrap().expect("the new process was refused");
+    assert!(alive(report.pid_after.unwrap()));
+    r.stop().await;
 }

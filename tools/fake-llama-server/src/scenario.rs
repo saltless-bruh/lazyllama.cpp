@@ -1,4 +1,5 @@
 //! Scenario: the data a test (or `FAKE_SCENARIO` TOML) gives the fake runtime.
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +48,13 @@ pub struct Scenario {
     /// default: a scenario asks for it.
     #[serde(default)]
     pub async_unload: bool,
+    /// The `--help` text the fake serves; the preset keys are listed by its spellings. The binary
+    /// sets it.
+    #[serde(default)]
+    pub help: Option<String>,
+    /// Values the router's own command line gives: they win over the preset in the listing.
+    #[serde(default)]
+    pub listing_override: BTreeMap<String, String>,
     /// `?reload=1` is accepted and does nothing (a build without the reread).
     #[serde(default)]
     pub ignore_reload: bool,
