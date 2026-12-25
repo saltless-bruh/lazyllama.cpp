@@ -23,7 +23,7 @@ The daemon must run before the TUI or the CLI can do anything. A TUI without a d
 
 In managed mode the runtime lives under `lazyllama runtime-guard`. If the daemon dies for any
 reason (including `kill -9`), the guard kills the router **and its per-model workers** within
-2 s, so no process keeps holding VRAM. `lazyllama service stop --yes` and Ctrl+K stop it on
+2 s, so no process keeps holding VRAM. `lazyllama service stop --yes` and Ctrl+K (confirmed with `y`) stop it on
 purpose; the emergency stop reports VRAM before and after.
 
 `<preset>` is your `router_ini` when the config sets one (read only: the daemon never writes it).
@@ -139,6 +139,13 @@ which needs the admin token in that directory too). The daemon refuses to run as
 6. Fallback: stop the user unit, `sudo systemctl start llama-router`.
 
 Retire `llama-router.service` only after G3 passes.
+
+## Switching runtimes while requests run
+
+`lazyllama runtime use` and `lazyllama profile apply` wait for the active streams to end (see
+`docs/cli.md`). `service restart`, `service stop`, the TUI hot-swap and the TUI tuner do not
+wait: they interrupt. The TUI therefore asks before each of these (`R`, `X`, Ctrl+K, hot-swap
+Enter, tuner Enter). The prompt shows the active and queued request counts; only `y` proceeds.
 
 ## Reloading the config
 

@@ -16,31 +16,29 @@ impl Instances {
     /// What the runtime of `unit` can do: its probed capabilities, then the runtime's
     /// `capability_overrides`. A runtime that cannot be probed is not started, and the reason
     /// goes into the start error.
-    async fn capabilities(
+    pub(super) async fn capabilities(
         &self,
-        unit: &ResidentUnit,
+        runtime: &str,
         exe: &std::path::Path,
         env: &EffectiveEnv,
     ) -> Result<(CapabilitySet, Option<Fingerprint>), StartError> {
-        let def = self.cfg.runtimes.get(&unit.runtime);
+        let cfg = self.config();
+        let def = cfg.runtimes.get(runtime);
         let trace = def.and_then(|d| d.moe_trace.as_deref());
         let bench = def.and_then(|d| d.bench.as_deref());
         let mut caps = capability::probe(exe, env, bench, trace)
             .await
-            .map_err(|e| {
-                StartError::Unit(format!("runtime {:?} cannot be probed: {e}", unit.runtime))
-            })?;
+            .map_err(|e| StartError::Unit(format!("runtime {runtime:?} cannot be probed: {e}")))?;
         let Some(d) = def else {
             return Ok((caps, None));
         };
         caps.apply_overrides(&d.capability_overrides)
-            .map_err(|e| StartError::Unit(format!("runtime {:?}: {e}", unit.runtime)))?;
+            .map_err(|e| StartError::Unit(format!("runtime {runtime:?}: {e}")))?;
         // Published before validation, so a start that validation refuses still lets
         // `/v1/status` say why (REQ-PRX-014/AC2).
-        self.shared
-            .capabilities
-            .publish(&unit.runtime, caps.clone());
-        let fp = fingerprint::compute(&unit.runtime, d, caps.clone()).await;
+        self.shared.capabilities.publish(runtime, caps.clone());
+        let fp = fingerprint::compute(runtime, d, caps.clone()).await;
+        self.remember_facts(runtime, &d.server, &caps, &fp);
         Ok((caps, Some(fp)))
     }
 
@@ -54,7 +52,9 @@ impl Instances {
             .backends
             .get(&unit.runtime)
             .ok_or_else(|| StartError::Unit(format!("unknown runtime {:?}", unit.runtime)))?;
-        let (caps, fingerprint) = self.capabilities(unit, backend.executable(), env).await?;
+        let (caps, fingerprint) = self
+            .capabilities(&unit.runtime, backend.executable(), env)
+            .await?;
         let key_file = self.main_cfg.key_file.to_string_lossy().into_owned();
         let port = self.main_cfg.port;
         let argv = if caps.has("native_router") {
@@ -72,11 +72,12 @@ impl Instances {
                 ))
             })?;
             let p = self
-                .cfg
+                .config()
                 .profiles
                 .get(id)
+                .cloned()
                 .ok_or_else(|| StartError::Unit(format!("unknown profile {id:?}")))?;
-            let args = validate::profile(p, &caps, ServeMode::Single)?;
+            let args = validate::profile(&p, &caps, ServeMode::Single)?;
             single_model_args(&p.model.to_string_lossy(), id, &args.args, port, &key_file)
         };
         if caps.has("native_router") && !caps.has("no_autoload") {
@@ -88,33 +89,28 @@ impl Instances {
         Ok((argv.into_iter().map(Into::into).collect(), fingerprint))
     }
 
-    /// The preset file for router mode. A `router_ini` in the config is the operator's own
-    /// file until `config migrate` (T4.6) turns it into profiles: it is passed on and never
-    /// written. Otherwise the preset is generated from the profiles of this env group into the
-    /// state dir (DEC-04). `None`: no profile, so the router starts with no preset.
-    fn router_preset(
+    /// The profiles of the unit's env group, each resolved against `caps`. A setting the
+    /// runtime cannot take, or the preset cannot carry, is an error that names it, never a
+    /// silent drop (REQ-RT-008). Nothing is written or started here.
+    fn group_args(
         &self,
         unit: &ResidentUnit,
         caps: &CapabilitySet,
-    ) -> Result<Option<String>, StartError> {
-        if let Some(ini) = &self.main_cfg.router_ini {
-            return Ok(Some(ini.clone()));
-        }
-        let mut resolved: Vec<(String, std::path::PathBuf, ResolvedArgs)> = Vec::new();
-        for (id, p) in &self.cfg.profiles {
+    ) -> Result<Vec<(String, std::path::PathBuf, ResolvedArgs)>, StartError> {
+        let cfg = self.config();
+        let mut resolved = Vec::new();
+        for (id, p) in &cfg.profiles {
             if p.runtime != unit.runtime {
                 continue;
             }
             let Ok((env, _)) =
-                super::resolved::effective_env(&self.cfg, &self.daemon_env, &unit.runtime, Some(p))
+                super::resolved::effective_env(&cfg, &self.daemon_env, &unit.runtime, Some(p))
             else {
                 continue;
             };
             if env.hash() != unit.env_hash {
                 continue; // another env group: it gets its own preset and its own start
             }
-            // A setting the runtime cannot take, or the preset cannot carry, is an error that
-            // names it, never a silent drop (REQ-RT-008). Nothing has been started yet.
             let a = validate::profile(p, caps, ServeMode::Router).map_err(|mut e| {
                 for reason in &mut e.reasons {
                     *reason = format!("profile {id:?}: {reason}");
@@ -123,6 +119,65 @@ impl Instances {
             })?;
             resolved.push((id.clone(), p.model.clone(), a));
         }
+        Ok(resolved)
+    }
+
+    /// Check what a start of `unit` would check, without writing or starting anything: the
+    /// profiles of its env group in router mode, the one profile in single-model mode. A switch
+    /// calls this before it stops the runtime that runs now (REQ-PROF-005/AC1).
+    pub(super) fn preflight_unit(
+        &self,
+        unit: &ResidentUnit,
+        caps: &CapabilitySet,
+    ) -> Result<(), StartError> {
+        if caps.has("native_router") {
+            if self.main_cfg.router_ini.is_none() {
+                self.group_args(unit, caps)?;
+            }
+            return Ok(());
+        }
+        let id = unit.profile.as_deref().ok_or_else(|| {
+            StartError::Unit(format!(
+                "runtime {:?} has no router, so a profile must say which model to serve",
+                unit.runtime
+            ))
+        })?;
+        let p = self
+            .config()
+            .profiles
+            .get(id)
+            .cloned()
+            .ok_or_else(|| StartError::Unit(format!("unknown profile {id:?}")))?;
+        validate::profile(&p, caps, ServeMode::Single)?;
+        Ok(())
+    }
+
+    /// Write the preset of the unit's env group again (a model-scope value changed). Returns
+    /// whether a file was written: the operator's own `router_ini` is never rewritten.
+    pub fn rewrite_preset(
+        &self,
+        unit: &ResidentUnit,
+        caps: &CapabilitySet,
+    ) -> Result<bool, StartError> {
+        if self.main_cfg.router_ini.is_some() {
+            return Ok(false);
+        }
+        Ok(self.router_preset(unit, caps)?.is_some())
+    }
+
+    /// The preset file for router mode. A `router_ini` in the config is the operator's own
+    /// file until `config migrate` (T4.6) turns it into profiles: it is passed on and never
+    /// written. Otherwise the preset is generated from the profiles of this env group into the
+    /// state dir (DEC-04). `None`: no profile, so the router starts with no preset.
+    pub(super) fn router_preset(
+        &self,
+        unit: &ResidentUnit,
+        caps: &CapabilitySet,
+    ) -> Result<Option<String>, StartError> {
+        if let Some(ini) = &self.main_cfg.router_ini {
+            return Ok(Some(ini.clone()));
+        }
+        let resolved = self.group_args(unit, caps)?;
         if resolved.is_empty() {
             return Ok(None);
         }
@@ -131,7 +186,7 @@ impl Instances {
             .map(|(id, model, args)| PresetEntry { id, model, args })
             .collect();
         let globals: Vec<(String, String)> = self
-            .cfg
+            .config()
             .runtimes
             .get(&unit.runtime)
             .map(|r| r.preset_globals.clone().into_iter().collect())

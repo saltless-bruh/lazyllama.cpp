@@ -593,7 +593,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Files:** `src/runtime/validate.rs`, `src/proxy/openai.rs`
   - **Done when:** `moe_cache_capacity` on the upstream fixture → `RUNTIME_CAPABILITY_MISSING` with **no spawn** recorded; a sampler param in router mode → rejected (AC3); a missing model file is absent from `/v1/models` and listed in `/v1/status.unavailable`; a phantom upstream `default` model is not listed; `serve = false` → 404.
 
-- [ ] **T4.10 — Runtime switching and scope-aware apply**
+- [x] **T4.10 — Runtime switching and scope-aware apply**
   - **Reqs:** REQ-RT-010, REQ-PROF-003, REQ-PROF-005, REQ-PROF-011, REQ-TUI-013, REQ-CLI-001, REQ-RT-006, REQ-PROF-006/AC1
   - **Depends:** T4.5, T4.8, T4.9
   - **Do:** `runtime list|use`, `profile show|apply|derive-baseline`; an interim in-flight request counter blocks switching while requests are active (admin force aside) until P6 replaces it with leases; PROCESS-scope change → restart, MODEL-scope → reload; TUI confirmation.

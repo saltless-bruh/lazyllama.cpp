@@ -19,10 +19,10 @@ src/
  ├ cli/               {args, output, session, status, catalog, control, config_check}.rs  exit codes, --json
  ├ client/            {transport, events}.rs  socket → loopback client used by the TUI and the CLI
  ├ daemon/            {state, server, tasks, wire, admin, actions, events, paths, token, lock, shutdown}.rs
- ├ runtime/           {mod, backend, llama_cpp, instances, env, launch, resolved, lifecycle, load, monitor, guard, process, health, logs, capability, capability_help, capability_probe, fingerprint, fingerprint_git, preset, router, plan, reconcile}.rs
+ ├ runtime/           {mod, backend, llama_cpp, instances, env, launch, resolved, lifecycle, load, monitor, guard, process, health, logs, capability, capability_help, capability_probe, fingerprint, fingerprint_git, preset, router, plan, reconcile, facts, resident, switch, switch_target}.rs
  │                    Backend trait, main instance + resident unit, hermetic env, llama-server under runtime-guard
  ├ config/            {mod, schema, loader, validation}.rs
- ├ proxy/             {mod, routes, auth, ensure, envelope, streaming, openai, health}.rs  control API :8765
+ ├ proxy/             {mod, routes, auth, ensure, envelope, streaming, body_guard, inflight, openai, health}.rs  control API :8765
  ├ model/             oracle.rs, hotswap.rs, interrogate.rs, discovery.rs
  ├ telemetry/         {system, gpu, nvidia_smi, hw_poller, port_audit, error}.rs
  ├ service/           {systemd, journal, preflight, tuner_apply, error}.rs

@@ -23,7 +23,12 @@ pub struct Offline {
 pub enum ClientError {
     Offline(Offline),
     Unauthorized(String),
-    Rejected(String),
+    /// The daemon refused or could not do it (HTTP 409, 422, 502, 503, 507). `code` is the
+    /// daemon's error code when it sent one.
+    Rejected {
+        code: Option<String>,
+        message: String,
+    },
     Http(u16, String),
     Decode(String),
 }
@@ -33,7 +38,7 @@ impl std::fmt::Display for ClientError {
         match self {
             ClientError::Offline(o) => write!(f, "OFFLINE: no daemon at {}", o.tried.join(", ")),
             ClientError::Unauthorized(m) => write!(f, "unauthorized: {m}"),
-            ClientError::Rejected(m) => write!(f, "rejected: {m}"),
+            ClientError::Rejected { message, .. } => write!(f, "rejected: {message}"),
             ClientError::Http(c, m) => write!(f, "HTTP {c}: {m}"),
             ClientError::Decode(m) => write!(f, "bad response: {m}"),
         }
@@ -117,6 +122,13 @@ impl Client {
             .await
     }
 
+    /// POST with no time limit: a switch waits for streams to end, and the operator ends the
+    /// wait (Ctrl-C), not a timer (REQ-RT-010/AC1).
+    pub async fn post_unbounded(&self, path: &str, body: &Value) -> Result<Value, ClientError> {
+        let req = self.http.post(format!("{}{path}", self.base)).json(body);
+        self.send(req).await
+    }
+
     async fn send(&self, mut req: reqwest::RequestBuilder) -> Result<Value, ClientError> {
         if let Some(b) = &self.bearer {
             req = req.bearer_auth(b);
@@ -130,7 +142,10 @@ impl Client {
         match code {
             200..=299 => Ok(body),
             401 | 403 => Err(ClientError::Unauthorized(message)),
-            409 | 422 | 503 => Err(ClientError::Rejected(message)),
+            409 | 422 | 502 | 503 | 507 => Err(ClientError::Rejected {
+                code: body["error"]["code"].as_str().map(str::to_string),
+                message,
+            }),
             _ => Err(ClientError::Http(code, message)),
         }
     }

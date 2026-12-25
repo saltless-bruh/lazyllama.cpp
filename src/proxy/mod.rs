@@ -17,10 +17,12 @@ use crate::events::Event;
 
 pub mod auth;
 mod availability;
+mod body_guard;
 mod catalog;
 mod ensure;
 mod envelope;
 mod health;
+pub mod inflight;
 pub mod keys;
 mod openai;
 mod redact;
@@ -31,6 +33,7 @@ mod tests;
 
 pub use catalog::Catalog;
 pub use ensure::{EnsureOutcome, EnsureRequest, EnsureResponse, ProgressSink, Stage, StatusOut};
+pub use inflight::{InFlight, InFlightGuard, RequestCounts};
 pub use routes::{HANDLER_PATHS, app, app_with_admin, router, router_with_admin, serve};
 use streaming::ProxyLimits;
 
@@ -81,7 +84,9 @@ pub struct ControlApi {
     tx: mpsc::Sender<Event>,
     http: reqwest::Client,
     limits: ProxyLimits,
-    ensure_lock: Mutex<()>, // serialize ensures (don't fire two loads at once)
+    ensure_lock: std::sync::Arc<Mutex<()>>, // serialize ensures (don't fire two loads at once)
+    /// Main-runtime requests streaming now; a runtime switch waits for it to reach 0.
+    in_flight: std::sync::Arc<InFlight>,
     /// Set by the daemon: `/v1/status` is then built from daemon state (REQ-PRX-015/AC1).
     status_source: Option<std::sync::Arc<dyn StatusSource>>,
     /// Managed mode: the runtime's state; `ensure` waits while it starts (up to
@@ -136,7 +141,8 @@ impl ControlApi {
             tx,
             http: streaming::upstream_client(&ProxyLimits::default())?,
             limits: ProxyLimits::default(),
-            ensure_lock: Mutex::new(()),
+            ensure_lock: std::sync::Arc::new(Mutex::new(())),
+            in_flight: InFlight::new(),
             status_source: None,
             upstream_ready: None,
             load_budget: std::time::Duration::from_millis(crate::config::MODEL_LOAD_MS),
@@ -148,6 +154,30 @@ impl ControlApi {
     pub fn capability_board(mut self, board: crate::runtime::board::CapabilityBoard) -> Self {
         self.board = board;
         self
+    }
+
+    /// Share the ensure lock and the in-flight counter with the runtime manager, so a switch
+    /// serializes with loads and waits for the streams (REQ-RT-010/AC1, DEC-03).
+    pub fn gate(
+        mut self,
+        lock: std::sync::Arc<Mutex<()>>,
+        in_flight: std::sync::Arc<InFlight>,
+    ) -> Self {
+        self.ensure_lock = lock;
+        self.in_flight = in_flight;
+        self
+    }
+
+    /// The oracle's decision on profile `id`, as `profile apply` reports it. `None`: the
+    /// profile is not in this API's table (a reload has not reached it yet).
+    pub async fn consult_oracle(&self, id: &str) -> Option<crate::model::oracle::OracleVerdict> {
+        let prof = self.profiles.get(id)?;
+        Some(self.verdict(&prof).await)
+    }
+
+    /// The main-runtime requests streaming and waiting now.
+    pub fn request_counts(&self) -> RequestCounts {
+        self.in_flight.counts()
     }
 
     /// The profile table, shared with the config reload.

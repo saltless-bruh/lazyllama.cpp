@@ -17,6 +17,7 @@ pub mod migrate;
 mod migrate_profiles;
 mod migrate_write;
 mod profile_files;
+pub mod profile_write;
 pub mod reload;
 mod schema;
 mod schema_v2;
@@ -48,4 +49,5 @@ pub use v2::{
     Profile, RuntimeDef, SecurityCfg, StorageCfg, UpstreamCfg,
 };
 pub use validation::ConfigError;
+pub(crate) use validation_v2::id_ok;
 pub use validation_v2::validate_v2;

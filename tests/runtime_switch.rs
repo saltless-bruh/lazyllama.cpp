@@ -1,0 +1,1208 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
+//! T4.10: runtime switching and scope-aware apply, driven through the real runtime guard
+//! against `fake-llama-server` (no mocks of our own code). The library half uses `Instances`
+//! directly; the CLI half runs a real daemon and the `lazyllama` binary against it.
+mod common;
+
+use common::daemon_proc::{ShortDir, free_port};
+use common::runtime_rig::fake_bin;
+use lazyllama::config::{ConfigV2, Env, parse_v2};
+use lazyllama::daemon::server::{HostFacts, RuntimeModeName, Shared};
+use lazyllama::proxy::{InFlight, UpstreamState};
+use lazyllama::runtime::backend::Backend;
+use lazyllama::runtime::instances::{Instances, MainCfg};
+use lazyllama::runtime::llama_cpp::LlamaCpp;
+use lazyllama::runtime::process::Spawner;
+use lazyllama::runtime::switch::{Change, SwitchError, SwitchReport, execute};
+use lazyllama::runtime::switch_target::{Prepared, prepare_profile, prepare_runtime};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const KEY: &str = "test-key";
+
+fn fixture(rel: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtimes")
+        .join(rel)
+}
+
+fn q(p: &Path) -> String {
+    format!("{:?}", p.display().to_string())
+}
+
+struct Rig {
+    dir: ShortDir,
+    inst: Arc<Instances>,
+}
+
+fn shared() -> Arc<Shared> {
+    Shared::new(
+        HostFacts {
+            cpu_name: "cpu".into(),
+            cpu_cores: 4,
+            ram_total_gb: 8.0,
+            gpu_name: "none".into(),
+            vram_total_gb: 0.0,
+            has_nvidia: false,
+        },
+        RuntimeModeName::Managed,
+    )
+}
+
+const MODELS: &str = "[[models]]\nid = \"M1\"\n\n[[models]]\nid = \"M2\"\n\n[[models]]\nid = \"E1\"\n\n\
+                      [[models]]\nid = \"X1\"\n\n[[models]]\nid = \"X_MOE\"\n";
+
+/// Two runtimes: `r1` (help with the MoE flags) and `r2` (help without them), each with its
+/// own record file. `extra` adds profiles.
+fn config_text(dir: &Path, extra: &str) -> String {
+    let scenario = dir.join("scenario.toml");
+    std::fs::write(&scenario, MODELS).unwrap();
+    let env = |n: &str, help: &str, more: &str| {
+        let rec = dir.join(format!("{n}.jsonl"));
+        std::fs::write(&rec, "").unwrap();
+        format!(
+            "{{ FAKE_SCENARIO = {}, FAKE_RECORD = {}, FAKE_HELP_FIXTURE = {}, FAKE_VERSION_FIXTURE = {}{more} }}",
+            q(&scenario),
+            q(&rec),
+            q(&fixture(&format!("{help}/help.txt"))),
+            q(&fixture(&format!("{help}/version.txt"))),
+        )
+    };
+    format!(
+        "schema_version = 2\n\n\
+         [runtimes.r1]\ntype = \"llama.cpp\"\nserver = {s}\nenv = {e1}\n\n\
+         [runtimes.r2]\ntype = \"llama.cpp\"\nserver = {s}\nenv = {e2}\n\n\
+         [profiles.M1]\nruntime = \"r1\"\nmodel = \"/m/m1.gguf\"\nctx_size = 4096\n\n\
+         [profiles.M2]\nruntime = \"r1\"\nmodel = \"/m/m2.gguf\"\nctx_size = 2048\n\n\
+         [profiles.E1]\nruntime = \"r1\"\nmodel = \"/m/e1.gguf\"\nctx_size = 4096\n\
+         process_env = {{ GGML_PROFILE_MARK = \"e\" }}\n\n\
+         [profiles.X1]\nruntime = \"r2\"\nmodel = \"/m/x1.gguf\"\nctx_size = 1024\n\n{extra}",
+        s = q(fake_bin()),
+        e1 = env("r1", "fake-a", ""),
+        e2 = env("r2", "fake-b", ", GGML_CUDA_FORCE_MMQ = \"1\""),
+    )
+}
+
+fn parse(text: &str) -> ConfigV2 {
+    let env = |k: &str| (k == "HOME").then(|| "/home/t".to_string());
+    let e: Env = &env;
+    parse_v2(text, Path::new("/cfg/config.toml"), e).unwrap()
+}
+
+fn rig_with(extra: &str) -> Rig {
+    let dir = ShortDir::new("sw");
+    let cfg = parse(&config_text(&dir.0, extra));
+    let key_file = dir.0.join("runtime.key");
+    std::fs::write(&key_file, KEY).unwrap();
+    let spawner = Spawner::start().unwrap();
+    let mut backends: BTreeMap<String, Arc<dyn Backend>> = BTreeMap::new();
+    for (id, def) in &cfg.runtimes {
+        let b = LlamaCpp::new(
+            id,
+            def.server.clone(),
+            PathBuf::from(env!("CARGO_BIN_EXE_lazyllama")),
+            spawner.clone(),
+            200,
+        )
+        .unwrap();
+        backends.insert(id.clone(), Arc::new(b));
+    }
+    let inst = Instances::new(
+        cfg,
+        backends,
+        vec![("PATH".into(), "/usr/bin:/bin".into())],
+        MainCfg {
+            port: free_port(),
+            router_ini: None,
+            state_dir: dir.0.join("state"),
+            key_file,
+            api_key: KEY.into(),
+        },
+        shared(),
+    )
+    .unwrap();
+    Rig { dir, inst }
+}
+
+fn rig() -> Rig {
+    rig_with("")
+}
+
+impl Rig {
+    fn records(&self, runtime: &str) -> Vec<Value> {
+        std::fs::read_to_string(self.dir.0.join(format!("{runtime}.jsonl")))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    }
+
+    fn requests(&self, runtime: &str, path: &str) -> Vec<Value> {
+        self.records(runtime)
+            .into_iter()
+            .filter(|e| e["kind"] == "request" && e["path"] == path)
+            .collect()
+    }
+
+    fn starts(&self, runtime: &str) -> usize {
+        self.records(runtime)
+            .iter()
+            .filter(|e| e["kind"] == "argv")
+            .count()
+    }
+
+    async fn up(&self) {
+        let mut rx = self.inst.ready_rx();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            rx.wait_for(|s| *s == UpstreamState::Up),
+        )
+        .await
+        .expect("the runtime never became healthy")
+        .unwrap();
+    }
+
+    /// Run `p` the way the daemon does: execute, then wait for health.
+    async fn run(&self, p: &Prepared, force: bool) -> SwitchReport {
+        let r = execute(&self.inst, p.change, &p.target, force)
+            .await
+            .unwrap();
+        self.up().await;
+        r
+    }
+
+    /// Put `profile` resident from a stopped runtime.
+    async fn apply(&self, profile: &str) -> SwitchReport {
+        let p = prepare_profile(&self.inst, profile).await.unwrap();
+        self.run(&p, false).await
+    }
+
+    fn mutate(&self, f: impl FnOnce(&mut ConfigV2)) {
+        let mut cfg = (*self.inst.config()).clone();
+        f(&mut cfg);
+        self.inst.set_config(Arc::new(cfg));
+    }
+
+    async fn stop(&self) {
+        self.inst.stop_main().await.unwrap();
+    }
+}
+
+fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|s| !s.rsplit_once(") ").is_some_and(|(_, t)| t.starts_with('Z')))
+}
+
+async fn gone(pid: u32) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while alive(pid) {
+        assert!(Instant::now() < end, "process {pid} is still alive");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Verifies: REQ-RT-010/AC1
+///
+/// A switch to another runtime waits while a main-runtime stream is active: the running process
+/// keeps its PID and the ensure lock is held, so new loads wait behind it. When the stream ends
+/// the switch goes on; the old process is gone and the other runtime runs.
+#[tokio::test]
+async fn switch_waits_for_active_stream() {
+    let r = rig();
+    r.apply("M1").await;
+    let pid1 = r.inst.main_pid().await.unwrap();
+    let flight = r.inst.in_flight();
+    let stream = flight.enter();
+    let p = prepare_runtime(&r.inst, "r2").await.unwrap();
+    assert_eq!(p.change, Change::RestartProcess);
+    let inst = r.inst.clone();
+    let task = tokio::spawn(async move { execute(&inst, p.change, &p.target, false).await });
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(
+        !task.is_finished(),
+        "the switch did not wait for the stream"
+    );
+    assert_eq!(
+        r.inst.main_pid().await,
+        Some(pid1),
+        "PID changed while a stream was active"
+    );
+    assert!(alive(pid1));
+    assert_eq!(
+        r.starts("r2"),
+        0,
+        "the other runtime started during the drain"
+    );
+    assert!(
+        r.inst.ensure_lock().try_lock_owned().is_err(),
+        "the switch must hold the ensure lock while it waits (DEC-03)"
+    );
+    drop(stream);
+    let rep = tokio::time::timeout(Duration::from_secs(30), task)
+        .await
+        .expect("the switch never finished after the stream ended")
+        .unwrap()
+        .unwrap();
+    r.up().await;
+    assert_eq!(rep.pid_before, Some(pid1));
+    assert_eq!(rep.active_at_start, 1);
+    assert_eq!(rep.cancelled, 0);
+    assert_ne!(rep.pid_after, Some(pid1));
+    gone(pid1).await;
+    assert_eq!(r.starts("r2"), 1);
+    assert_eq!(r.inst.current_unit().await.unwrap().runtime, "r2");
+    assert!(
+        r.inst.ensure_lock().try_lock_owned().is_ok(),
+        "the lock is released"
+    );
+    r.stop().await;
+}
+
+/// Verifies: REQ-RT-010/AC1
+///
+/// `force` cancels the active streams: the stream sees its cancel signal, ends, and the switch
+/// goes on without waiting for a stream that would never end.
+#[tokio::test]
+async fn force_cancels_active_streams_and_goes_on() {
+    let r = rig();
+    r.apply("M1").await;
+    let pid1 = r.inst.main_pid().await.unwrap();
+    let guard = r.inst.in_flight().enter();
+    let signal = guard.cancel_signal();
+    let stream = tokio::spawn(async move {
+        signal.await; // a real stream ends its body here and drops the guard
+        drop(guard);
+    });
+    let p = prepare_runtime(&r.inst, "r2").await.unwrap();
+    let rep = tokio::time::timeout(
+        Duration::from_secs(30),
+        execute(&r.inst, p.change, &p.target, true),
+    )
+    .await
+    .expect("a forced switch must not wait for the stream")
+    .unwrap();
+    stream.await.unwrap();
+    r.up().await;
+    assert_eq!(rep.cancelled, 1);
+    assert_eq!(rep.active_at_start, 1);
+    assert_ne!(rep.pid_after, Some(pid1));
+    gone(pid1).await;
+    r.stop().await;
+}
+
+/// Verifies: REQ-RT-010/AC1
+///
+/// The caller going away while the switch waits (the operator pressed Ctrl-C) changes nothing:
+/// the process, its PID and the ensure lock are as they were.
+#[tokio::test]
+async fn a_cancelled_wait_leaves_the_runtime_as_it_was() {
+    let r = rig();
+    r.apply("M1").await;
+    let pid1 = r.inst.main_pid().await.unwrap();
+    let stream = r.inst.in_flight().enter();
+    let p = prepare_runtime(&r.inst, "r2").await.unwrap();
+    let inst = r.inst.clone();
+    let task = tokio::spawn(async move { execute(&inst, p.change, &p.target, false).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    task.abort();
+    let _ = task.await;
+    drop(stream);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(r.inst.main_pid().await, Some(pid1));
+    assert!(alive(pid1));
+    assert_eq!(r.starts("r2"), 0);
+    assert!(
+        r.inst.ensure_lock().try_lock_owned().is_ok(),
+        "the lock is released"
+    );
+    r.stop().await;
+}
+
+/// Verifies: REQ-PROF-011/AC1
+///
+/// `process_env` merges over the runtime env: applying a profile whose effective env differs
+/// restarts the runtime as a new resident unit (new PID, the env on the new process).
+#[tokio::test]
+async fn env_change_gives_new_pid() {
+    let r = rig();
+    r.apply("M1").await;
+    let pid1 = r.inst.main_pid().await.unwrap();
+    let p = prepare_profile(&r.inst, "E1").await.unwrap();
+    assert_eq!(
+        p.change,
+        Change::RestartProcess,
+        "another env needs a new process"
+    );
+    let rep = r.run(&p, false).await;
+    let pid2 = r.inst.main_pid().await.unwrap();
+    assert_ne!(pid2, pid1);
+    assert_eq!(rep.pid_before, Some(pid1));
+    assert_eq!(rep.pid_after, Some(pid2));
+    gone(pid1).await;
+    // the record holds the runtime's own PID, not the guard's: the newest env line is the new process
+    let env = r
+        .records("r1")
+        .into_iter()
+        .rfind(|e| e["kind"] == "env")
+        .expect("the new process recorded its env");
+    assert_eq!(env["env"]["GGML_PROFILE_MARK"], "e", "{env}");
+    let unit = r.inst.current_unit().await.unwrap();
+    assert_eq!(unit.profile.as_deref(), Some("E1"));
+    // the same profile again holds the same env, the same process
+    let again = prepare_profile(&r.inst, "E1").await.unwrap();
+    assert_eq!(again.change, Change::None);
+    r.stop().await;
+}
+
+/// Verifies: REQ-PROF-003/AC1
+///
+/// A model-scope value changes (`ctx_size`): only the model reloads. The PID stays, the router
+/// is asked to unload and load, and the preset carries the new value.
+#[tokio::test]
+async fn model_scope_change_keeps_pid() {
+    let r = rig();
+    r.apply("M1").await;
+    let pid1 = r.inst.main_pid().await.unwrap();
+    assert_eq!(r.requests("r1", "/models/load").len(), 1);
+    r.mutate(|c| {
+        c.profiles
+            .get_mut("M1")
+            .unwrap()
+            .params
+            .insert("ctx_size".into(), toml::Value::Integer(8192));
+    });
+    let p = prepare_profile(&r.inst, "M1").await.unwrap();
+    assert_eq!(p.change, Change::ReloadModel);
+    let rep = r.run(&p, false).await;
+    assert_eq!(
+        r.inst.main_pid().await,
+        Some(pid1),
+        "a model reload must keep the PID"
+    );
+    assert_eq!((rep.pid_before, rep.pid_after), (Some(pid1), Some(pid1)));
+    assert_eq!(
+        r.requests("r1", "/models/unload").len(),
+        1,
+        "{:?}",
+        r.records("r1")
+    );
+    assert_eq!(r.requests("r1", "/models/load").len(), 2);
+    assert_eq!(r.starts("r1"), 1, "no second process started");
+    let presets = r.dir.0.join("state/presets");
+    let text: String = std::fs::read_dir(&presets)
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    assert!(
+        text.contains("8192"),
+        "the preset lacks the new ctx-size:\n{text}"
+    );
+    // another profile in the same env group is a reload too
+    let m2 = prepare_profile(&r.inst, "M2").await.unwrap();
+    assert_eq!(m2.change, Change::ReloadModel);
+    r.run(&m2, false).await;
+    assert_eq!(r.inst.main_pid().await, Some(pid1));
+    assert_eq!(r.inst.applied().await.unwrap().0, "M2");
+    // and applying what the process holds is no change at all
+    assert_eq!(
+        prepare_profile(&r.inst, "M2").await.unwrap().change,
+        Change::None
+    );
+    r.stop().await;
+}
+
+/// Verifies: REQ-RT-010/AC1 (Review Focus 5)
+///
+/// `runtime use` of the runtime that is active is a no-op: no restart, the same PID, no new
+/// start in the runtime's record.
+#[tokio::test]
+async fn use_of_the_active_runtime_is_a_no_op() {
+    let r = rig();
+    let unit = r.inst.unit_for("r1", None).unwrap();
+    let pid1 = r.inst.start_main(unit).await.unwrap();
+    r.up().await;
+    let p = prepare_runtime(&r.inst, "r1").await.unwrap();
+    assert_eq!(p.change, Change::None);
+    let rep = execute(&r.inst, p.change, &p.target, false).await.unwrap();
+    assert_eq!((rep.pid_before, rep.pid_after), (Some(pid1), Some(pid1)));
+    assert_eq!(r.inst.main_pid().await, Some(pid1));
+    assert_eq!(r.starts("r1"), 1);
+    r.stop().await;
+}
+
+/// Verifies: REQ-RT-010/AC1, REQ-PROF-005/AC1
+///
+/// A target that cannot run a served profile is refused before anything stops: the typed error
+/// names the param, the running process keeps its PID, and the target never starts.
+#[tokio::test]
+async fn a_refused_switch_leaves_the_running_process_untouched() {
+    let moe = "[profiles.X_MOE]\nruntime = \"r2\"\nmodel = \"/m/x.gguf\"\nn_cpu_moe = 3\n";
+    let r = rig_with(moe);
+    r.apply("M1").await;
+    let pid1 = r.inst.main_pid().await.unwrap();
+    for refused in [
+        prepare_runtime(&r.inst, "r2").await.unwrap_err(),
+        prepare_profile(&r.inst, "X_MOE").await.unwrap_err(),
+    ] {
+        let SwitchError::Capability(e) = refused else {
+            panic!("expected a capability refusal, got {refused:?}");
+        };
+        assert_eq!(e.code, "RUNTIME_CAPABILITY_MISSING");
+        assert!(e.reasons.join(" ").contains("n_cpu_moe"), "{e}");
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(r.inst.main_pid().await, Some(pid1));
+    assert!(alive(pid1));
+    assert_eq!(r.starts("r2"), 0);
+    assert!(matches!(
+        prepare_profile(&r.inst, "NOPE").await.unwrap_err(),
+        SwitchError::UnknownProfile(_)
+    ));
+    assert!(matches!(
+        prepare_runtime(&r.inst, "nope").await.unwrap_err(),
+        SwitchError::UnknownRuntime(_)
+    ));
+    r.stop().await;
+}
+
+/// Verifies: REQ-RT-010/AC1
+///
+/// While the switch holds the ensure lock a waiting request is counted as queued, not active;
+/// the counters are what the CLI and the TUI show.
+#[tokio::test]
+async fn the_counter_separates_active_from_queued() {
+    let flight = InFlight::new();
+    assert_eq!(flight.counts().active, 0);
+    let a = flight.enter();
+    let b = flight.queue();
+    let c = flight.counts();
+    assert_eq!((c.active, c.queued), (1, 1));
+    let mut seen = flight.watch_counts();
+    assert_eq!(seen.borrow_and_update().queued, 1);
+    drop(b);
+    drop(a);
+    assert_eq!(flight.counts(), Default::default());
+    flight.wait_idle().await;
+}
+
+// ───────────────────────────── the CLI against a real daemon ─────────────────────────────
+
+use common::DaemonProc;
+use sha2::{Digest, Sha256};
+use std::process::Output;
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+struct World {
+    d: DaemonProc,
+    _dir: ShortDir,
+    server1: PathBuf,
+    server2: PathBuf,
+    record1: PathBuf,
+}
+
+fn sha256_hex(p: &Path) -> String {
+    Sha256::digest(std::fs::read(p).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn gguf(p: &Path) -> PathBuf {
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let mut b = b"GGUF".to_vec();
+    b.extend_from_slice(&[0u8; 28]);
+    std::fs::write(p, b).unwrap();
+    p.to_path_buf()
+}
+
+/// A daemon over two fake runtimes (`r1` default, with a git tree for its commit; `r2` with a
+/// different binary), profiles `M1`, `M2` (one env), `E1`, `E2` (another env), and `extra`.
+async fn world(extra: &str) -> World {
+    world_with(extra, "").await
+}
+
+/// `world` with extra scenario text (route faults) for the fake runtimes.
+async fn world_with(extra: &str, faults: &str) -> World {
+    let dir = ShortDir::new("sd");
+    let git = dir.0.join("src/.git");
+    std::fs::create_dir_all(git.join("refs/heads")).unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(git.join("refs/heads/main"), format!("{COMMIT}\n")).unwrap();
+    let mut servers = Vec::new();
+    for (n, pad) in [("rt1", false), ("rt2", true)] {
+        let d = dir.0.join(n);
+        std::fs::create_dir_all(&d).unwrap();
+        let s = d.join("llama-server");
+        std::fs::copy(fake_bin(), &s).unwrap();
+        if pad {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).open(&s).unwrap();
+            f.write_all(b"\nlazyllama-switch-padding\n").unwrap();
+        }
+        servers.push(s);
+    }
+    let scenario = dir.0.join("scenario.toml");
+    let scenario_text = format!("{MODELS}[[models]]\nid = \"E2\"\n\n{faults}");
+    std::fs::write(&scenario, scenario_text).unwrap();
+    let env = |n: &str, help: &str| {
+        let rec = dir.0.join(format!("{n}.jsonl"));
+        std::fs::write(&rec, "").unwrap();
+        format!(
+            "{{ FAKE_SCENARIO = {}, FAKE_RECORD = {}, FAKE_HELP_FIXTURE = {}, FAKE_VERSION_FIXTURE = {} }}",
+            q(&scenario),
+            q(&rec),
+            q(&fixture(&format!("{help}/help.txt"))),
+            q(&fixture(&format!("{help}/version.txt"))),
+        )
+    };
+    let model = |n: &str| q(&gguf(&dir.0.join(format!("models/{n}.gguf"))));
+    let est = "est_vram_gb = 0.1\nest_ram_gb = 0.1\n";
+    let (control, upstream) = (free_port(), free_port());
+    let cfg = format!(
+        "schema_version = 2\n\n[daemon]\nport = {control}\ndefault_runtime = \"r1\"\n\n\
+         [security]\nrequire_auth = false\n\n[upstream]\nport = {upstream}\n\n\
+         [oracle]\nreserve_vram_gb = 0.0\nreserve_ram_gb = 0.0\n\n\
+         [runtimes.r1]\ntype = \"llama.cpp\"\nserver = {s1}\nroot = {root}\nenv = {e1}\n\n\
+         [runtimes.r2]\ntype = \"llama.cpp\"\nserver = {s2}\nenv = {e2}\n\n\
+         [profiles.M1]\nruntime = \"r1\"\nmodel = {m1}\nctx_size = 4096\n{est}\n\
+         [profiles.M2]\nruntime = \"r1\"\nmodel = {m2}\nctx_size = 2048\n{est}\n\
+         [profiles.E1]\nruntime = \"r1\"\nmodel = {me1}\nctx_size = 4096\n{est}\
+         process_env = {{ GGML_PROFILE_MARK = \"e\" }}\n\n\
+         [profiles.E2]\nruntime = \"r1\"\nmodel = {me2}\nctx_size = 2048\n{est}\
+         process_env = {{ GGML_PROFILE_MARK = \"e\" }}\n\n\
+         [profiles.X1]\nruntime = \"r2\"\nmodel = {mx1}\nctx_size = 1024\n{est}\n{extra}",
+        s1 = q(&servers[0]),
+        s2 = q(&servers[1]),
+        root = q(&dir.0.join("src")),
+        e1 = env("r1", "fake-a"),
+        e2 = env("r2", "fake-b"),
+        m1 = model("m1"),
+        m2 = model("m2"),
+        me1 = model("e1"),
+        me2 = model("e2"),
+        mx1 = model("x1"),
+        extra = extra.replace("@DIR@", &q(&dir.0).replace('"', "")),
+    );
+    let d = DaemonProc::start_config(control, &cfg, &[]);
+    assert_eq!(
+        d.wait_healthz(Duration::from_secs(15)).await,
+        200,
+        "{}",
+        d.log()
+    );
+    let w = World {
+        record1: dir.0.join("r1.jsonl"),
+        server1: servers[0].clone(),
+        server2: servers[1].clone(),
+        _dir: dir,
+        d,
+    };
+    w.healthy().await;
+    w
+}
+
+impl World {
+    async fn status(&self) -> Value {
+        reqwest::get(self.d.url("/v1/status"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    async fn healthy(&self) {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            let s = self.status().await;
+            if s["daemon_state"] == "READY" && s["runtime"]["health"] == "healthy" {
+                return;
+            }
+            assert!(Instant::now() < end, "never healthy: {s}\n{}", self.d.log());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn cli(&self, args: &[&str]) -> Output {
+        let cfg = self.d.config_path();
+        let mut full = vec!["--config", cfg.to_str().unwrap()];
+        full.extend_from_slice(args);
+        assert_cmd::Command::cargo_bin("lazyllama")
+            .unwrap()
+            .args(full)
+            .env("HOME", &self.d.home.0)
+            .env("XDG_RUNTIME_DIR", self.d.runtime_dir())
+            .env_remove("XDG_CONFIG_HOME")
+            .timeout(Duration::from_secs(120))
+            .output()
+            .unwrap()
+    }
+
+    fn starts1(&self) -> usize {
+        std::fs::read_to_string(&self.record1)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("\"kind\":\"argv\""))
+            .count()
+    }
+}
+
+fn out_json(o: &Output) -> Value {
+    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not JSON ({e}): {}\nstderr: {}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+    })
+}
+
+fn text(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// Verifies: REQ-RT-006/AC1, REQ-CLI-001/AC1
+///
+/// `runtime list --json` shows each runtime's commit (from its git tree) and the SHA-256 of
+/// its server binary; a commit that cannot be read is `null` with the reason, never a guess.
+/// The text form shows the commit and the first hash characters.
+#[tokio::test]
+async fn runtime_list_json_has_commit_and_binary_hash() {
+    let w = world("").await;
+    let o = w.cli(&["runtime", "list", "--json"]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let v = out_json(&o);
+    let rows = v["runtimes"].as_array().expect("a runtimes array");
+    assert_eq!(rows.len(), 2, "{v}");
+    let row = |id: &str| {
+        rows.iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("{id}: {v}"))
+    };
+    let (r1, r2) = (row("r1"), row("r2"));
+    assert_eq!(r1["active"], true);
+    assert_eq!(r2["active"], false);
+    assert_eq!(r1["available"], true, "{r1}");
+    assert_eq!(r1["fingerprint"]["commit"], COMMIT);
+    assert_eq!(r1["fingerprint"]["binary_sha256"], sha256_hex(&w.server1));
+    assert_eq!(r2["fingerprint"]["binary_sha256"], sha256_hex(&w.server2));
+    assert_ne!(sha256_hex(&w.server1), sha256_hex(&w.server2));
+    assert!(
+        r2["fingerprint"]["commit"].is_null(),
+        "no root: no commit: {r2}"
+    );
+    assert!(
+        r2["fingerprint"]["commit_source"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "a null commit says why: {r2}"
+    );
+    assert_eq!(r1["capabilities"]["cpu_moe"]["present"], true);
+    assert_eq!(r2["capabilities"]["cpu_moe"]["present"], false);
+    let human = text(&w.cli(&["runtime", "list"]));
+    assert!(human.contains(&sha256_hex(&w.server1)[..12]), "{human}");
+    assert!(human.contains(&COMMIT[..12]), "{human}");
+}
+
+/// Verifies: REQ-PROF-003/AC2, REQ-PROF-005/AC1
+///
+/// `profile apply` says first what it will do (reload the model, or restart the runtime), then
+/// applies, and the answer carries the oracle decision and the change that was made.
+#[tokio::test]
+async fn apply_states_reload_or_restart_first() {
+    let w = world("").await;
+    // the daemon started r1 with no profile: a profile of the same env is a model load
+    let o = w.cli(&["profile", "apply", "M1", "--json"]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&o),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let v = out_json(&o);
+    assert_eq!(v["change"], "reload_model", "{v}");
+    assert_eq!(v["profile"], "M1");
+    assert_eq!(
+        v["oracle"]["ok"], true,
+        "the oracle decision is reported: {v}"
+    );
+    assert!(v["oracle"]["need_vram_gb"].is_number(), "{v}");
+    assert_eq!(
+        v["pid_before"], v["pid_after"],
+        "a reload keeps the PID: {v}"
+    );
+    assert_eq!(w.starts1(), 1);
+
+    let o = w.cli(&["profile", "apply", "E1"]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&o),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let t = text(&o);
+    let said = t
+        .find("restarted")
+        .unwrap_or_else(|| panic!("no restart statement:\n{t}"));
+    let done = t
+        .find("applied")
+        .unwrap_or_else(|| panic!("no result line:\n{t}"));
+    assert!(said < done, "the statement must come first:\n{t}");
+    w.healthy().await;
+    assert_eq!(
+        w.starts1(),
+        2,
+        "a process-scope change started a new process"
+    );
+
+    let o = w.cli(&["profile", "apply", "E2"]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&o),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let t = text(&o);
+    let said = t
+        .find("reloaded")
+        .unwrap_or_else(|| panic!("no reload statement:\n{t}"));
+    assert!(said < t.find("applied").unwrap(), "{t}");
+    assert_eq!(w.starts1(), 2, "a model-scope change starts no process");
+}
+
+/// Verifies: REQ-RT-010/AC1 (Review Focus 5), REQ-CLI-001/AC1
+///
+/// `runtime use` of the active runtime exits 0 and starts nothing; a switch to the other runtime
+/// and back works from the CLI and `runtime list` follows.
+#[tokio::test]
+async fn use_by_cli_is_a_no_op_for_the_active_runtime_and_switches_otherwise() {
+    let w = world("").await;
+    let o = w.cli(&["runtime", "use", "r1", "--json"]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let v = out_json(&o);
+    assert_eq!(v["change"], "none", "{v}");
+    assert_eq!(v["pid_before"], v["pid_after"]);
+    assert_eq!(w.starts1(), 1, "no restart");
+    let o = w.cli(&["runtime", "use", "r2", "--json"]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(out_json(&o)["change"], "restart_process");
+    let list = out_json(&w.cli(&["runtime", "list", "--json"]));
+    let active: Vec<&Value> = list["runtimes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["active"] == true)
+        .collect();
+    assert_eq!(active.len(), 1, "{list}");
+    assert_eq!(active[0]["id"], "r2");
+    let o = w.cli(&["runtime", "use", "nope", "--json"]);
+    assert_eq!(o.status.code(), Some(5));
+    assert_eq!(out_json(&o)["error"], "RUNTIME_NOT_FOUND");
+}
+
+/// A profile with the optimizations that a baseline turns off.
+const Q_PROFILE: &str = "[profiles.Q]\nruntime = \"r1\"\nmodel = \"@DIR@/models/m1.gguf\"\nctx_size = 4096\n\
+                     host_register = true\nexpert_prefetch = true\n";
+
+/// Verifies: REQ-PROF-006/AC1, REQ-PROF-006/AC3
+///
+/// `profile derive-baseline Q --as Q_BASE` writes a new profile with every optimization off into
+/// the config file (a backup first, the mode kept), the daemon reloads it, and deriving again
+/// from the baseline gives the same profile.
+#[tokio::test]
+async fn derive_baseline_writes_profile() {
+    let w = world(Q_PROFILE).await;
+    let cfg = w.d.config_path();
+    let before = std::fs::read(&cfg).unwrap();
+    let mode = std::fs::metadata(&cfg).unwrap().permissions();
+    let o = w.cli(&[
+        "profile",
+        "derive-baseline",
+        "Q",
+        "--as",
+        "Q_BASE",
+        "--json",
+    ]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&o),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let v = out_json(&o);
+    assert_eq!(v["derived"], "Q_BASE");
+    let backup = PathBuf::from(v["backup"].as_str().expect("a backup path"));
+    assert_eq!(
+        std::fs::read(&backup).unwrap(),
+        before,
+        "the backup is the old file"
+    );
+    let after = std::fs::read_to_string(&cfg).unwrap();
+    assert!(
+        after.starts_with(&String::from_utf8(before).unwrap()),
+        "the old text is kept"
+    );
+    let doc: toml::Table = after.parse().unwrap();
+    let base = &doc["profiles"]["Q_BASE"];
+    assert_eq!(base["runtime"].as_str(), Some("r1"));
+    assert_eq!(
+        base["ctx_size"].as_integer(),
+        Some(4096),
+        "other settings are kept"
+    );
+    assert!(
+        base.get("host_register").is_none(),
+        "host registration is off: {base}"
+    );
+    assert!(
+        base.get("expert_prefetch").is_none(),
+        "expert prefetch is off: {base}"
+    );
+    assert!(
+        doc["profiles"]["Q"].get("host_register").is_some(),
+        "the source is untouched"
+    );
+    assert_eq!(
+        std::fs::metadata(&cfg).unwrap().permissions(),
+        mode,
+        "the file mode is kept"
+    );
+    // the daemon reloaded it
+    let shown = out_json(&w.cli(&["profile", "show", "Q_BASE", "--json"]));
+    assert_eq!(shown["id"], "Q_BASE", "{shown}");
+    // idempotent: a baseline of the baseline is the same profile
+    let o = w.cli(&[
+        "profile",
+        "derive-baseline",
+        "Q_BASE",
+        "--as",
+        "Q_BASE2",
+        "--json",
+    ]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let doc: toml::Table = std::fs::read_to_string(&cfg).unwrap().parse().unwrap();
+    assert_eq!(
+        doc["profiles"]["Q_BASE"]["ctx_size"],
+        doc["profiles"]["Q_BASE2"]["ctx_size"]
+    );
+    let strip = |t: &toml::Value| {
+        let mut t = t.clone();
+        t.as_table_mut().unwrap().remove("description");
+        t
+    };
+    assert_eq!(
+        strip(&doc["profiles"]["Q_BASE"]),
+        strip(&doc["profiles"]["Q_BASE2"])
+    );
+}
+
+/// A chat reply of `n` pieces, one each `delay_ms`.
+fn slow_chat(n: usize, delay_ms: u64) -> String {
+    let items = vec!["\"x\""; n].join(", ");
+    format!(
+        "[routes.\"POST /v1/chat/completions\"]\nkind = \"chunks\"\nitems = [{items}]\n\
+         delay_ms = {delay_ms}\n"
+    )
+}
+
+/// Start a streaming chat for `M1` through the proxy and read its first piece. The rest of the
+/// body is read by the returned task, which gives (the text, whether the body ended in error).
+async fn start_stream(w: &World) -> tokio::task::JoinHandle<(String, bool)> {
+    let body = serde_json::json!({
+        "model": "M1", "stream": true, "messages": [{"role": "user", "content": "hi"}]
+    });
+    let mut resp = reqwest::Client::new()
+        .post(w.d.url("/v1/chat/completions"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200, "{}", w.d.log());
+    let first = resp.chunk().await.unwrap().expect("a first piece");
+    let mut text = String::from_utf8_lossy(&first).into_owned();
+    tokio::spawn(async move {
+        loop {
+            match resp.chunk().await {
+                Ok(Some(c)) => text.push_str(&String::from_utf8_lossy(&c)),
+                Ok(None) => return (text, false),
+                Err(_) => return (text, true),
+            }
+        }
+    })
+}
+
+impl World {
+    async fn counts(&self) -> Value {
+        let v = reqwest::get(self.d.url("/admin/requests")).await;
+        match v {
+            Ok(r) if r.status() == 200 => r.json().await.unwrap(),
+            _ => {
+                let token =
+                    std::fs::read_to_string(self.d.runtime_dir().join("lazyllama/admin.token"))
+                        .unwrap();
+                reqwest::Client::new()
+                    .get(self.d.url("/admin/requests"))
+                    .bearer_auth(token.trim())
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap()
+            }
+        }
+    }
+
+    /// The CLI on a thread of its own, so the test can watch the daemon while it waits.
+    fn cli_bg(&self, args: &[&str]) -> tokio::task::JoinHandle<Output> {
+        let cfg = self.d.config_path();
+        let mut full = vec!["--config".to_string(), cfg.to_str().unwrap().to_string()];
+        full.extend(args.iter().map(|a| (*a).to_owned()));
+        let (home, rt) = (self.d.home.0.clone(), self.d.runtime_dir().to_path_buf());
+        tokio::task::spawn_blocking(move || {
+            assert_cmd::Command::cargo_bin("lazyllama")
+                .unwrap()
+                .args(full)
+                .env("HOME", home)
+                .env("XDG_RUNTIME_DIR", rt)
+                .env_remove("XDG_CONFIG_HOME")
+                .timeout(Duration::from_secs(90))
+                .output()
+                .unwrap()
+        })
+    }
+}
+
+/// Verifies: REQ-RT-010/AC1
+///
+/// Through the daemon: a chat stream that the proxy forwards is counted, `runtime use` waits for
+/// it to end, and the stream arrives whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cli_switch_waits_for_a_proxy_stream() {
+    let w = world_with("", &slow_chat(8, 600)).await;
+    let stream = start_stream(&w).await;
+    assert_eq!(w.counts().await["active"], 1);
+    let cli = w.cli_bg(&["runtime", "use", "r2"]);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!cli.is_finished(), "the switch did not wait for the stream");
+    let (body, broken) = stream.await.unwrap();
+    assert!(!broken, "the stream was cut: {body}");
+    assert!(body.contains("[DONE]"), "{body}");
+    assert_eq!(body.matches("\"content\":\"x\"").count(), 8, "{body}");
+    let o = cli.await.unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let t = text(&o);
+    assert!(t.contains("1 active"), "the count is stated: {t}");
+    assert!(
+        t.find("restarted").unwrap() < t.find("applied").unwrap(),
+        "{t}"
+    );
+    assert_eq!(w.counts().await["active"], 0);
+}
+
+/// Verifies: REQ-RT-010/AC1
+///
+/// `runtime use --force` cancels the proxy stream: the client gets a broken body, never a
+/// `[DONE]` that would claim a complete answer, and the switch does not wait for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forced_cli_switch_cuts_the_proxy_stream() {
+    let w = world_with("", &slow_chat(100, 500)).await;
+    let stream = start_stream(&w).await;
+    let began = Instant::now();
+    let o = w.cli(&["runtime", "use", "r2", "--force", "--json"]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(
+        began.elapsed() < Duration::from_secs(30),
+        "it waited for the stream"
+    );
+    assert_eq!(out_json(&o)["cancelled"], 1);
+    let (body, broken) = stream.await.unwrap();
+    assert!(broken, "a cancelled stream must not end cleanly: {body}");
+    assert!(!body.contains("[DONE]"), "{body}");
+    assert_eq!(w.counts().await["active"], 0);
+}
+
+/// Verifies: REQ-RT-010/AC1, REQ-PROF-003/AC1
+///
+/// Two changes wait behind the same stream. The second was planned as a model reload of the
+/// runtime that the first replaces: once it gets its turn it must restart the right runtime,
+/// not load its model into the other one.
+#[tokio::test]
+async fn a_change_planned_before_another_switch_is_planned_again() {
+    let r = rig();
+    r.apply("M1").await;
+    let stream = r.inst.in_flight().enter();
+    let to_r2 = prepare_runtime(&r.inst, "r2").await.unwrap();
+    let to_m2 = prepare_profile(&r.inst, "M2").await.unwrap();
+    assert_eq!(to_m2.change, Change::ReloadModel);
+    let inst = r.inst.clone();
+    let first =
+        tokio::spawn(async move { execute(&inst, to_r2.change, &to_r2.target, false).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let inst = r.inst.clone();
+    let second =
+        tokio::spawn(async move { execute(&inst, to_m2.change, &to_m2.target, false).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(stream);
+    first.await.unwrap().unwrap();
+    let rep = second.await.unwrap().unwrap();
+    r.up().await;
+    assert_eq!(rep.change, Change::RestartProcess, "the plan was stale");
+    let unit = r.inst.current_unit().await.unwrap();
+    assert_eq!(
+        (unit.runtime.as_str(), unit.profile.as_deref()),
+        ("r1", Some("M2"))
+    );
+    assert_eq!(r.starts("r1"), 2);
+    assert!(
+        r.requests("r2", "/models/load").is_empty(),
+        "M2 went to the wrong runtime"
+    );
+    r.stop().await;
+}
+
+/// Verifies: REQ-RT-010/AC1
+///
+/// `force` works while another switch already waits for the streams: it cancels them, and
+/// both changes go on, in order.
+#[tokio::test]
+async fn force_is_not_stuck_behind_a_waiting_switch() {
+    let r = rig();
+    r.apply("M1").await;
+    let guard = r.inst.in_flight().enter();
+    let signal = guard.cancel_signal();
+    let stream = tokio::spawn(async move {
+        signal.await;
+        drop(guard);
+    });
+    let to_r2 = prepare_runtime(&r.inst, "r2").await.unwrap();
+    let back = prepare_profile(&r.inst, "M2").await.unwrap();
+    let inst = r.inst.clone();
+    let waiting =
+        tokio::spawn(async move { execute(&inst, to_r2.change, &to_r2.target, false).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let forced = tokio::time::timeout(
+        Duration::from_secs(30),
+        execute(&r.inst, back.change, &back.target, true),
+    )
+    .await
+    .expect("the forced change is stuck behind the waiting one")
+    .unwrap();
+    assert_eq!(forced.cancelled, 1);
+    waiting.await.unwrap().unwrap();
+    stream.await.unwrap();
+    r.up().await;
+    assert_eq!(r.inst.current_unit().await.unwrap().runtime, "r1");
+    r.stop().await;
+}
+
+/// Verifies: REQ-RT-010/AC1
+///
+/// Ctrl-C on a waiting `runtime use` (the CLI process ends, the connection closes) gives the
+/// switch up: nothing changes when the stream ends later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_cli_gives_up_the_waiting_switch() {
+    let w = world_with("", &slow_chat(8, 600)).await;
+    let stream = start_stream(&w).await;
+    let cfg = w.d.config_path();
+    let mut cli = std::process::Command::new(env!("CARGO_BIN_EXE_lazyllama"))
+        .args(["--config", cfg.to_str().unwrap(), "runtime", "use", "r2"])
+        .env("HOME", &w.d.home.0)
+        .env("XDG_RUNTIME_DIR", w.d.runtime_dir())
+        .env_remove("XDG_CONFIG_HOME")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(cli.try_wait().unwrap().is_none(), "the CLI did not wait");
+    cli.kill().unwrap();
+    cli.wait().unwrap();
+    let (_, broken) = stream.await.unwrap();
+    assert!(!broken);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let list = out_json(&w.cli(&["runtime", "list", "--json"]));
+    assert_eq!(list["active"], "r1", "{list}");
+    assert_eq!(w.starts1(), 1);
+}
+
+/// Verifies: REQ-PROF-006/AC1
+///
+/// A name that exists (ignoring case), a bad ID and an unknown source are refused with the
+/// config file untouched.
+#[tokio::test]
+async fn derive_baseline_refusals_write_nothing() {
+    let w = world(Q_PROFILE).await;
+    let cfg = w.d.config_path();
+    let o = w.cli(&[
+        "profile",
+        "derive-baseline",
+        "Q",
+        "--as",
+        "Q_BASE",
+        "--json",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    // refusals leave the file alone
+    let snapshot = std::fs::read(&cfg).unwrap();
+    for (src, new) in [("Q", "q_base"), ("Q", "Q"), ("Q", "bad id!"), ("NOPE", "Z")] {
+        let o = w.cli(&["profile", "derive-baseline", src, "--as", new, "--json"]);
+        assert_ne!(o.status.code(), Some(0), "{src} -> {new}: {}", text(&o));
+        assert!(out_json(&o)["error"].is_string(), "{src} -> {new}");
+        assert_eq!(
+            std::fs::read(&cfg).unwrap(),
+            snapshot,
+            "{src} -> {new} wrote the file"
+        );
+    }
+    let o = w.cli(&[
+        "profile",
+        "derive-baseline",
+        "Q",
+        "--as",
+        "q_base",
+        "--json",
+    ]);
+    assert_eq!(
+        o.status.code(),
+        Some(5),
+        "an existing id ignoring case is refused"
+    );
+}

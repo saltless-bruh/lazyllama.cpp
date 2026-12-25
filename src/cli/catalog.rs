@@ -1,6 +1,7 @@
 //! `lazyllama model list` and `lazyllama profile list` (REQ-CLI-001).
 use super::args::{ModelCmd, ProfileCmd};
-use super::output::{Exit, not_available};
+use super::output::Exit;
+use super::profile_cmd;
 use super::session;
 use serde_json::Value;
 use std::path::Path;
@@ -38,9 +39,11 @@ pub async fn profile(cmd: ProfileCmd, config: Option<&Path>, json: bool) -> Exit
             })
             .await
         }
-        ProfileCmd::Show(_) => not_available("profile show", json),
-        ProfileCmd::Apply(_) => not_available("profile apply", json),
-        ProfileCmd::DeriveBaseline(_) => not_available("profile derive-baseline", json),
+        ProfileCmd::Show { id } => profile_cmd::show(&id, config, json).await,
+        ProfileCmd::Apply { id, force } => profile_cmd::apply(&id, force, config, json).await,
+        ProfileCmd::DeriveBaseline { id, new_id } => {
+            profile_cmd::derive_baseline(&id, &new_id, config, json).await
+        }
     }
 }
 

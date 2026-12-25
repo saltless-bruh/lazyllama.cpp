@@ -1,0 +1,100 @@
+//! What each configured runtime is: its probed capabilities and its fingerprint, kept per
+//! runtime so `runtime list` and a switch can read a runtime that is not the running one. The
+//! entry carries a stamp of the server file, so a rebuilt binary is probed again and a large
+//! one is not hashed on every call (REQ-RT-006, REQ-RT-003).
+use super::backend::StartError;
+use super::capability::CapabilitySet;
+use super::fingerprint::Fingerprint;
+use super::instances::Instances;
+use std::path::Path;
+use std::time::SystemTime;
+
+/// Size and modification time of the server file when it was probed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Stamp {
+    fn of(server: &Path) -> Option<Stamp> {
+        let m = std::fs::metadata(server).ok()?;
+        Some(Stamp {
+            len: m.len(),
+            modified: m.modified().ok(),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Probed {
+    stamp: Stamp,
+    caps: CapabilitySet,
+    fingerprint: Fingerprint,
+}
+
+/// A runtime as last probed.
+#[derive(Debug, Clone)]
+pub struct RuntimeFacts {
+    pub caps: CapabilitySet,
+    pub fingerprint: Fingerprint,
+}
+
+impl Instances {
+    /// Keep what a probe found. Called by every probe, so a start refreshes the entry too.
+    pub(super) fn remember_facts(
+        &self,
+        runtime: &str,
+        server: &Path,
+        caps: &CapabilitySet,
+        fingerprint: &Fingerprint,
+    ) {
+        let Some(stamp) = Stamp::of(server) else {
+            return; // the file is gone: nothing worth keeping
+        };
+        self.facts.lock().unwrap_or_else(|p| p.into_inner()).insert(
+            runtime.to_string(),
+            Probed {
+                stamp,
+                caps: caps.clone(),
+                fingerprint: fingerprint.clone(),
+            },
+        );
+    }
+
+    /// The capabilities and the fingerprint of `runtime`. A stored entry is used while the
+    /// server file is the one that was probed; otherwise the runtime is probed now, with the
+    /// env it would run with. `Err` says why a runtime cannot be probed (INV-18).
+    pub async fn runtime_facts(&self, runtime: &str) -> Result<RuntimeFacts, StartError> {
+        let cfg = self.config();
+        let def = cfg
+            .runtimes
+            .get(runtime)
+            .ok_or_else(|| StartError::Unit(format!("unknown runtime {runtime:?}")))?;
+        if let Some(stamp) = Stamp::of(&def.server)
+            && let Some(p) = self
+                .facts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(runtime)
+                .filter(|p| p.stamp == stamp)
+        {
+            return Ok(RuntimeFacts {
+                caps: p.caps.clone(),
+                fingerprint: p.fingerprint.clone(),
+            });
+        }
+        let backend = self.backend(runtime).ok_or_else(|| {
+            StartError::Unit(format!(
+                "runtime {runtime:?} was added by a config reload: restart the daemon to use it"
+            ))
+        })?;
+        let (env, _) = self.env_for(runtime, None)?;
+        let (caps, fingerprint) = self
+            .capabilities(runtime, backend.executable(), &env)
+            .await?;
+        let fingerprint =
+            fingerprint.ok_or_else(|| StartError::Unit(format!("unknown runtime {runtime:?}")))?;
+        Ok(RuntimeFacts { caps, fingerprint })
+    }
+}

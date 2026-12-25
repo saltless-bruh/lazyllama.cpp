@@ -15,24 +15,47 @@ pub struct OomInfo {
     pub total_ram_gb: f64,
 }
 
+/// The oracle's decision on one profile, with the numbers it used (REQ-PROF-005/AC1).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OracleVerdict {
+    pub ok: bool,
+    pub need_vram_gb: f64,
+    pub total_vram_gb: f64,
+    pub need_ram_gb: f64,
+    pub total_ram_gb: f64,
+    pub reserve_vram_gb: f64,
+    pub reserve_ram_gb: f64,
+}
+
 impl ControlApi {
+    pub(crate) async fn verdict(&self, prof: &ProfileMeta) -> OracleVerdict {
+        let (need_v, need_r) = estimate_footprint(prof);
+        let total_v = vram_total_gb().await;
+        let total_r = total_ram_gb().await;
+        OracleVerdict {
+            ok: need_v + self.reserve_vram_gb <= total_v && need_r + self.reserve_ram_gb <= total_r,
+            need_vram_gb: need_v,
+            total_vram_gb: total_v,
+            need_ram_gb: need_r,
+            total_ram_gb: total_r,
+            reserve_vram_gb: self.reserve_vram_gb,
+            reserve_ram_gb: self.reserve_ram_gb,
+        }
+    }
+
     /// Oracle: does `prof` fit once the incumbent is evicted? With --models-max 1
     /// the router evicts the resident model on load, so we check against TOTAL
     /// capacity minus a reserve — not current free.
     pub(crate) async fn oracle(&self, prof: &ProfileMeta) -> Result<(f64, f64), OomInfo> {
-        let (need_v, need_r) = estimate_footprint(prof);
-        let total_v = vram_total_gb().await;
-        let total_r = total_ram_gb().await;
-        let vram_ok = need_v + self.reserve_vram_gb <= total_v;
-        let ram_ok = need_r + self.reserve_ram_gb <= total_r;
-        if vram_ok && ram_ok {
-            Ok((need_v, need_r))
+        let v = self.verdict(prof).await;
+        if v.ok {
+            Ok((v.need_vram_gb, v.need_ram_gb))
         } else {
             Err(OomInfo {
-                need_vram_gb: need_v,
-                total_vram_gb: total_v,
-                need_ram_gb: need_r,
-                total_ram_gb: total_r,
+                need_vram_gb: v.need_vram_gb,
+                total_vram_gb: v.total_vram_gb,
+                need_ram_gb: v.need_ram_gb,
+                total_ram_gb: v.total_ram_gb,
             })
         }
     }

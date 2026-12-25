@@ -99,7 +99,7 @@ pub async fn config_reload(config: Option<&Path>, json: bool) -> Exit {
             };
             format!("config reloaded (revision {}){tail}\n", v["revision"])
         }),
-        Err(ClientError::Rejected(m)) => {
+        Err(ClientError::Rejected { message: m, .. }) => {
             report(json, "CONFIG_INVALID", &m);
             Exit::Usage
         }

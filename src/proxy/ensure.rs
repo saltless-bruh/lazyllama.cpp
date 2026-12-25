@@ -71,6 +71,43 @@ impl ControlApi {
     /// Ensure `profile` is the resident model. Idempotent. The core entry point
     /// behind Saltcode's `ensure_resident()`.
     pub async fn ensure(&self, req: EnsureRequest, sink: &ProgressSink) -> EnsureOutcome {
+        self.ensure_inner(req, sink, None).await
+    }
+
+    /// `ensure` for a request that goes on to stream from the main runtime. The returned guard
+    /// is taken while the ensure lock is held, so a switch that holds the lock sees either no
+    /// request or a counted one, never a request in between (REQ-RT-010/AC1).
+    pub async fn ensure_streaming(
+        &self,
+        req: EnsureRequest,
+        sink: &ProgressSink,
+    ) -> (EnsureOutcome, Option<super::InFlightGuard>) {
+        let mut guard = None;
+        let outcome = self.ensure_inner(req, sink, Some(&mut guard)).await;
+        (outcome, guard)
+    }
+
+    /// Wait for the upstream and for the ensure lock (one ensure at a time), counted as queued.
+    /// A stream is counted as active from here on, while the lock still keeps a switch out.
+    async fn take_turn(
+        &self,
+        hold: Option<&mut Option<super::InFlightGuard>>,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+        let _queued = self.in_flight.queue();
+        self.wait_upstream().await?;
+        let lock = self.ensure_lock.lock().await;
+        if let Some(slot) = hold {
+            *slot = Some(self.in_flight.enter());
+        }
+        Ok(lock)
+    }
+
+    async fn ensure_inner(
+        &self,
+        req: EnsureRequest,
+        sink: &ProgressSink,
+        hold: Option<&mut Option<super::InFlightGuard>>,
+    ) -> EnsureOutcome {
         let prof = match self.profiles.get(&req.profile) {
             Some(p) => p,
             None => return EnsureOutcome::Bad(format!("unknown profile '{}'", req.profile)),
@@ -82,10 +119,10 @@ impl ControlApi {
         })
         .await;
 
-        if let Err(e) = self.wait_upstream().await {
-            return EnsureOutcome::Err(e);
-        }
-        let _serialize = self.ensure_lock.lock().await; // one ensure at a time
+        let _serialize = match self.take_turn(hold).await {
+            Ok(lock) => lock,
+            Err(e) => return EnsureOutcome::Err(e),
+        };
 
         // idempotency — is this preset already loaded? The router reports SECTION NAMES
         // (A_STD / A_FOCUS / B) as model ids, so compare against the requested profile.

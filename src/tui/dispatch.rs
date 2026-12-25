@@ -71,6 +71,7 @@ pub fn dispatch(action: Action, app: &mut App, ctx: &DispatchCtx) {
             app.add_log(">>> TACTICAL KILL-SWITCH: emergency stop requested".to_string());
             post(ctx, "/admin/runtime/emergency-stop".into(), Value::Null);
         }
+        Action::AskRequests => ask_requests(ctx),
         Action::CrashDump => {
             let timestamp = jiff::ZonedDateTime::now()
                 .strftime("%Y%m%d_%H%M%S")
@@ -83,6 +84,32 @@ pub fn dispatch(action: Action, app: &mut App, ctx: &DispatchCtx) {
             );
         }
     }
+}
+
+/// Fetch the request counts for a confirmation prompt; they come back as an event. On failure
+/// the prompt keeps `n/a` and the error is logged.
+fn ask_requests(ctx: &DispatchCtx) {
+    let client = ctx.client.read().ok().and_then(|c| c.clone());
+    let tx = ctx.tx.clone();
+    tokio::spawn(async move {
+        let result = match client {
+            Some(c) => c
+                .get("/admin/requests")
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())),
+            None => Err("OFFLINE: not asked".to_string()),
+        };
+        let event = match result {
+            Ok(counts) => Event::Requests(counts),
+            Err(message) => Event::Error {
+                source: "daemon".into(),
+                message: format!("/admin/requests: {message}"),
+            },
+        };
+        // ignored: send fails only when the UI is gone, so there is no one left to tell
+        let _ = tx.send(event).await;
+    });
 }
 
 /// Send one admin call on a task; a failure (or being offline) comes back as an error line.

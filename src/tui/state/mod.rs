@@ -67,6 +67,10 @@ pub struct App {
     pub pending_kill: Option<Target>,
     /// Bottom-line prompt shown while `pending_kill` is set.
     pub confirm_line: Option<String>,
+    /// A disruptive action awaiting `y` (REQ-TUI-013).
+    pub pending_disruption: Option<crate::tui::action::Action>,
+    /// The daemon's request counts for that prompt; `None` until it answers.
+    pub requests: Option<crate::proxy::RequestCounts>,
     /// `process.term_grace_ms`: how long SIGTERM is awaited before offering SIGKILL.
     pub term_grace_ms: u64,
 

@@ -2,6 +2,7 @@
 //! pending kill confirm, inspectors, tuner, console (hot-swap deck vs input line), help,
 //! search, dashboard.
 use super::action::Action;
+use super::disruption;
 use super::modes::{console, dashboard, help, hotswap, inspectors, search, tuner};
 use super::state::{App, Screen};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -16,6 +17,9 @@ pub fn route_key(app: &mut App, key: &KeyEvent) -> Option<Action> {
             app.should_quit = true;
         }
         return None;
+    }
+    if let Some(held) = app.pending_disruption.take() {
+        return disruption::answer(app, held, key);
     }
     if app.pending_kill.is_none() {
         match key.code {
@@ -51,7 +55,7 @@ pub fn route_key(app: &mut App, key: &KeyEvent) -> Option<Action> {
     if app.screen == Screen::Processes && !app.show_gpu_inspector && !app.show_sys_inspector {
         app.screen = Screen::Overview;
     }
-    action
+    action.map(|a| disruption::hold(app, a))
 }
 
 fn route_v02(app: &mut App, key: &KeyEvent) -> Option<Action> {
@@ -154,12 +158,19 @@ mod tests {
         assert!(app.should_quit);
     }
 
+    /// A disruptive key arms the action; `y` carries it out (REQ-TUI-013).
+    fn confirmed(app: &mut App, asked: Option<Action>) -> Option<Action> {
+        assert!(matches!(asked, Some(Action::AskRequests)));
+        press(app, KeyCode::Char('y'))
+    }
+
     /// Verifies: REQ-ARCH-007/AC1 — 5a04cbe main.rs:627 (`X` with nothing open stops the service)
     #[test]
     fn route_key_dashboard_upper_x_stops_service() {
         let mut app = app();
+        let asked = press(&mut app, KeyCode::Char('X'));
         assert!(matches!(
-            press(&mut app, KeyCode::Char('X')),
+            confirmed(&mut app, asked),
             Some(Action::Service(ServiceVerb::Stop))
         ));
     }
@@ -239,7 +250,8 @@ mod tests {
         let mut app = app();
         app.show_tuner = true;
         app.router_ini = Some("/tmp/router-test.ini".into());
-        match press(&mut app, KeyCode::Enter) {
+        let asked = press(&mut app, KeyCode::Enter);
+        match confirmed(&mut app, asked) {
             Some(Action::ApplyTuner { section, kv }) => {
                 assert_eq!(section, "A_STD");
                 assert_eq!(kv.len(), 14);
@@ -287,7 +299,8 @@ mod tests {
         app.console_focused = true;
         app.bottom_tab_mode = 1;
         press(&mut app, KeyCode::Down);
-        match press(&mut app, KeyCode::Enter) {
+        let asked = press(&mut app, KeyCode::Enter);
+        match confirmed(&mut app, asked) {
             Some(Action::HotSwap(m)) => assert_eq!(m, "A_FOCUS"),
             _ => panic!("expected HotSwap"),
         }
@@ -314,7 +327,11 @@ mod tests {
     #[test]
     fn route_key_ctrl_k_is_kill_switch_and_ctrl_d_is_crash_dump() {
         let mut app = app();
-        assert!(matches!(ctrl(&mut app, 'k'), Some(Action::KillSwitch)));
+        let asked = ctrl(&mut app, 'k');
+        assert!(matches!(
+            confirmed(&mut app, asked),
+            Some(Action::KillSwitch)
+        ));
         assert!(matches!(ctrl(&mut app, 'd'), Some(Action::CrashDump)));
     }
 }

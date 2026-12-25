@@ -1,0 +1,102 @@
+//! What a switch will do, decided before anything is stopped: the target is probed, every
+//! profile that the target would run is validated against it, and the change is planned
+//! (REQ-PROF-005/AC1, REQ-RT-010/AC1). A refusal here leaves the running process untouched.
+use super::backend::StartError;
+use super::instances::Instances;
+use super::switch::{Change, SwitchError, Target, plan};
+use super::validate::{self, ServeMode};
+use std::sync::Arc;
+
+/// A planned switch: what it needs and what to run.
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    pub change: Change,
+    pub target: Target,
+}
+
+/// A start error that is a capability refusal keeps its code; any other is a refusal that says why.
+fn refuse(e: StartError) -> SwitchError {
+    match e {
+        StartError::Capability(c) => SwitchError::Capability(c),
+        other => SwitchError::Refused(other),
+    }
+}
+
+fn mode(router: bool) -> ServeMode {
+    if router {
+        ServeMode::Router
+    } else {
+        ServeMode::Single
+    }
+}
+
+/// Plan `profile apply <id>`: validate against the profile's runtime, resolve it, compare it
+/// with what the process holds.
+pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, SwitchError> {
+    let cfg = i.config();
+    let p = cfg
+        .profiles
+        .get(id)
+        .ok_or_else(|| SwitchError::UnknownProfile(id.to_string()))?;
+    let facts = i.runtime_facts(&p.runtime).await.map_err(refuse)?;
+    let router = facts.caps.has("native_router");
+    validate::profile(p, &facts.caps, mode(router))?;
+    let unit = i.unit_for(&p.runtime, Some(id)).map_err(refuse)?;
+    i.preflight_unit(&unit, &facts.caps).map_err(refuse)?;
+    let resolved = i.resolve_with(id, &facts.caps)?;
+    let current = i.current_unit().await;
+    let applied = i.applied().await;
+    let mut change = match &current {
+        None => Change::RestartProcess,
+        Some(c) => {
+            let hash = applied
+                .as_ref()
+                .filter(|(profile, _)| profile == id)
+                .map(|(_, h)| h.as_str());
+            plan(c, &resolved, hash)
+        }
+    };
+    if change == Change::ReloadModel && !router {
+        // A single-model server has its model on the command line: only a restart changes it.
+        change = Change::RestartProcess;
+    }
+    let load = router.then(|| (id.to_string(), resolved.resolved_hash.clone()));
+    Ok(Prepared {
+        change,
+        target: Target { unit, load },
+    })
+}
+
+/// Plan `runtime use <id>`: probe the runtime, validate every profile it would run, and switch
+/// unless it already is the active runtime (a no-op, REQ-RT-010/AC1).
+pub async fn prepare_runtime(i: &Arc<Instances>, runtime: &str) -> Result<Prepared, SwitchError> {
+    let cfg = i.config();
+    if !cfg.runtimes.contains_key(runtime) {
+        return Err(SwitchError::UnknownRuntime(runtime.to_string()));
+    }
+    let facts = i.runtime_facts(runtime).await.map_err(refuse)?;
+    let router = facts.caps.has("native_router");
+    for (id, p) in cfg
+        .profiles
+        .iter()
+        .filter(|(_, p)| p.runtime == runtime && p.serve)
+    {
+        validate::profile(p, &facts.caps, mode(router)).map_err(|mut e| {
+            for r in &mut e.reasons {
+                *r = format!("profile {id:?}: {r}");
+            }
+            e
+        })?;
+    }
+    let unit = i.unit_for(runtime, None).map_err(refuse)?;
+    i.preflight_unit(&unit, &facts.caps).map_err(refuse)?;
+    let active = i.current_unit().await.is_some_and(|c| c.runtime == runtime);
+    Ok(Prepared {
+        change: if active {
+            Change::None
+        } else {
+            Change::RestartProcess
+        },
+        target: Target { unit, load: None },
+    })
+}

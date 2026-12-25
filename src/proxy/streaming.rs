@@ -2,6 +2,8 @@
 //! INV-08). Bytes in, bytes out: the body is never parsed into a value, never re-serialized, and
 //! never buffered (no whole-body read helper of the HTTP client is called in this file —
 //! REQ-PRX-002/AC3, mechanised by `tests/proxy_streaming.rs`).
+use super::body_guard::AbortOnError;
+use super::inflight::InFlightGuard;
 use crate::config::{DEFAULT_MAX_BODY_BYTES, Timeouts};
 use crate::error::{ApiError, ErrorCode};
 use axum::body::{Body, Bytes};
@@ -10,12 +12,8 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::LazyLock;
-use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio_stream::Stream;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ProxyLimits {
@@ -192,74 +190,6 @@ pub fn content_length(h: &HeaderMap) -> Option<u64> {
         .and_then(|s| s.parse().ok())
 }
 
-/// Ends the downstream body with an error (hyper aborts the connection) the moment the upstream
-/// body fails or stalls longer than `idle`: no synthetic `[DONE]`, nothing fabricated
-/// (REQ-PRX-011/AC1). The idle deadline is re-armed on every chunk (REQ-PRX-010/AC1).
-struct AbortOnError {
-    inner: Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>,
-    request_id: String,
-    log: Box<dyn Fn(String) + Send + Sync>,
-    idle: Duration,
-    deadline: Pin<Box<tokio::time::Sleep>>,
-    failed: bool,
-}
-impl AbortOnError {
-    fn new(
-        inner: Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>,
-        request_id: &str,
-        log: Box<dyn Fn(String) + Send + Sync>,
-        idle: Duration,
-    ) -> Self {
-        Self {
-            inner,
-            request_id: request_id.to_string(),
-            log,
-            idle,
-            deadline: Box::pin(tokio::time::sleep(idle)),
-            failed: false,
-        }
-    }
-    fn rearm(&mut self) {
-        let now = tokio::time::Instant::now();
-        // An absurdly large configured idle must not overflow the clock: treat it as "never".
-        let at = now
-            .checked_add(self.idle)
-            .unwrap_or_else(|| now + Duration::from_secs(86_400 * 365));
-        self.deadline.as_mut().reset(at);
-    }
-    fn abort(&mut self, kind: &str) -> Poll<Option<Result<Bytes, std::io::Error>>> {
-        self.failed = true;
-        (self.log)(format!(
-            "UPSTREAM_STREAM_ABORTED request_id={} {kind}",
-            self.request_id
-        ));
-        Poll::Ready(Some(Err(std::io::Error::other("upstream stream aborted"))))
-    }
-}
-impl Stream for AbortOnError {
-    type Item = Result<Bytes, std::io::Error>;
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if self.failed {
-            return Poll::Ready(None);
-        }
-        match self.inner.as_mut().poll_next(cx) {
-            Poll::Ready(Some(Ok(b))) => {
-                self.rearm();
-                Poll::Ready(Some(Ok(b)))
-            }
-            Poll::Ready(Some(Err(_))) => self.abort("upstream failed mid-stream"),
-            Poll::Ready(None) => Poll::Ready(None),
-            Poll::Pending => {
-                if self.deadline.as_mut().poll(cx).is_ready() {
-                    self.abort("idle timeout between chunks")
-                } else {
-                    Poll::Pending
-                }
-            }
-        }
-    }
-}
-
 /// Forward `body` to `url` and stream the reply back (REQ-PRX-002/003/004/005/008/010).
 #[expect(
     clippy::too_many_arguments,
@@ -273,6 +203,7 @@ pub async fn forward(
     body: Bytes,
     request_id: &str,
     limits: &ProxyLimits,
+    in_flight: Option<InFlightGuard>,
     log: impl Fn(String) + Send + Sync + 'static,
 ) -> Response {
     let mut rb = client
@@ -285,7 +216,26 @@ pub async fn forward(
     if let Some(b) = upstream_bearer {
         rb = rb.header(header::AUTHORIZATION, format!("Bearer {b}"));
     }
-    let upstream = match tokio::time::timeout(limits.first_byte, rb.send()).await {
+    let sent = async {
+        match in_flight.as_ref() {
+            Some(g) => {
+                tokio::select! {
+                    r = tokio::time::timeout(limits.first_byte, rb.send()) => Some(r),
+                    () = g.cancel_signal() => None,
+                }
+            }
+            None => Some(tokio::time::timeout(limits.first_byte, rb.send()).await),
+        }
+    };
+    let Some(sent) = sent.await else {
+        return ApiError::new(
+            ErrorCode::RuntimeUnhealthy,
+            "the request was cancelled by a forced runtime switch",
+        )
+        .request_id(request_id)
+        .into_response();
+    };
+    let upstream = match sent {
         Err(_) => {
             return ApiError::new(
                 ErrorCode::UpstreamTimeout,
@@ -327,6 +277,7 @@ pub async fn forward(
         request_id,
         Box::new(log),
         limits.idle,
+        in_flight,
     );
     b.body(Body::from_stream(stream)).unwrap_or_else(|e| {
         ApiError::new(

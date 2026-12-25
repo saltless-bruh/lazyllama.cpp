@@ -135,7 +135,8 @@ impl WireEvent {
             | Event::LoadStarted { .. }
             | Event::LoadFinished { .. }
             | Event::Offline(_)
-            | Event::Online(_) => return None,
+            | Event::Online(_)
+            | Event::Requests(_) => return None,
         })
     }
 }

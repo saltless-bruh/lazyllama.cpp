@@ -2,6 +2,7 @@
 pub mod action;
 pub mod bridge;
 pub mod dispatch;
+pub mod disruption;
 pub mod events;
 pub mod input;
 pub mod keys;
@@ -101,4 +102,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.show_help {
         help::panel::render(f, f.area(), app);
     }
+
+    // 8. Confirmation of a disruptive action (REQ-TUI-013)
+    disruption::render(f, app);
 }

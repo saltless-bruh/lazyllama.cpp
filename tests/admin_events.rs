@@ -23,6 +23,7 @@ async fn serve(shared: Arc<Shared>) -> String {
     let ctx = Arc::new(AdminCtx {
         shared,
         runtime: None,
+        api: None,
         events_tx: tokio::sync::mpsc::channel(1).0,
         upstream: lazyllama::daemon::actions::Upstream {
             host: "127.0.0.1".into(),

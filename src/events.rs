@@ -37,6 +37,8 @@ pub enum Event {
         status: String,
     },
 
+    /// The daemon's request counts, asked when a disruptive key is pressed (REQ-TUI-013).
+    Requests(crate::proxy::RequestCounts),
     ModelsFetched(Vec<String>),
     PortAudit(String),
     /// Control API → the currently-resident model changed (reflects headless swaps in the TUI)

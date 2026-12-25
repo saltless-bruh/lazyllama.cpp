@@ -21,6 +21,8 @@ pub enum Action {
     KillSwitch,
     /// Ctrl+D.
     CrashDump,
+    /// A disruptive key was held for confirmation: fetch the request counts.
+    AskRequests,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

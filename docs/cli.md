@@ -38,6 +38,11 @@ command stops quietly with exit 0. Any other write error (for example a full dis
 | `lazyllama status` | `GET /v1/status` | the status object: `daemon_state`, `version`, `api_version`, `runtime{id, mode, commit, binary_hash_prefix, unknown_reason, health}`, `resident{profile, unit_state, since}`, `telemetry{vram_used_mb, vram_total_mb, ram_used_gb, ram_total_gb, gpu_util_pct}`, `startup_residency`, `tasks[{name, state, restarts, last_error}]`, `unavailable[{id, code, reason}]` (profiles that cannot be used: `MODEL_NOT_FOUND`, `RUNTIME_NOT_FOUND`; an empty list when all are usable), plus `config{revision, pending_restart, last_error}` and the v0.2 fields |
 | `lazyllama model list` | `GET /v1/models` | `{"object":"list","data":[{"id",…}]}`: the profiles with `serve = true` whose runtime binary and model file (GGUF magic) are available. An unavailable profile is in `lazyllama status` under `unavailable`; a request for a profile with `serve = false` gets 404 `MODEL_NOT_FOUND` |
 | `lazyllama profile list` | `GET /admin/profiles` | `[{"id","model","offload","est_vram_gb","est_ram_gb"}]` |
+| `lazyllama profile show <id>` | `GET /admin/profile/<id>` | `{"id","runtime","model","serve","description","est_vram_gb","est_ram_gb","params","extra_args","process_env","resolved":{"args","env_hash","resolved_hash"},"resolved_note"}`; secret-looking env values are `"<withheld>"` |
+| `lazyllama profile apply <id> [--force]` | `POST /admin/profile/apply` | `{"change","statement","runtime","profile","pid_before","pid_after","active_at_start","cancelled","dry_run","forced","oracle":{"ok","need_vram_gb","total_vram_gb","need_ram_gb","total_ram_gb","reserve_vram_gb","reserve_ram_gb"},"oracle_note"}` |
+| `lazyllama profile derive-baseline <id> --as <new>` | `POST /admin/profile/derive-baseline` | `{"profile","derived","file","backup","reloaded","reload_error"}` |
+| `lazyllama runtime list` | `GET /admin/runtimes` | `{"active", "runtimes":[{"id","type","server","active","available","reason","fingerprint":{"commit","commit_source","branch","branch_source","binary_sha256","binary_sha256_source","build"},"capabilities":{"<name>":{"present","variant","provenance","evidence"}}}]}`; a value that was not measured is `null` and its `_source` says why |
+| `lazyllama runtime use <id> [--force]` | `POST /admin/runtime/use` | as `profile apply`, without `oracle` |
 | `lazyllama service start\|restart` | `POST /admin/runtime/{verb}` | `{"ok", "verb", "mode"}` |
 | `lazyllama service stop --yes` | `POST /admin/runtime/stop` | as above |
 | `lazyllama process list` | `GET /admin/processes` | `[{"pid","name","memory_bytes","gpu_memory_bytes","gpu_memory_reason","command","start_time_ticks","uid"}]` |
@@ -48,8 +53,30 @@ command stops quietly with exit 0. Any other write error (for example a full dis
 the systemd unit in external mode. `process term|kill` send the start time and UID from the
 daemon's own table; the daemon re-checks them and signals the exact PID.
 
-Not available in this version (exit 1): `runtime …`, `bench …`, `trace`, `tune …`,
-`profile show|apply|derive-baseline`.
+Not available in this version (exit 1): `runtime validate|promote`, `bench …`, `trace`, `tune …`.
+
+## Switching runtimes and applying profiles
+
+These commands work in managed mode only. In external mode they are refused
+(`ENDPOINT_NOT_SUPPORTED`).
+
+`change` is `none` (nothing to do), `reload_model` (the same process, the model is reloaded) or
+`restart_process` (a new process: another runtime, another effective env, a process-scope
+setting, or a runtime without a router). The text form first prints what will happen and the
+number of active and queued requests, then does it. `--json` prints only the final object.
+
+Both `runtime use` and `profile apply` wait, with no time limit, until no request of the main
+runtime is streaming. New requests queue meanwhile. Ctrl-C gives up: nothing has changed.
+`--force` cancels the active streams instead. A cancelled client gets a broken stream, never a
+normal end. Once the streams are over, the change finishes even if the CLI goes away.
+
+A target that cannot run its profiles is refused before anything is stopped (exit 5,
+`{"error","message"}`), and the running process stays. `profile apply` also refuses a profile
+that the memory oracle says does not fit (`ORACLE_REJECTED`); `--force` does not override that.
+
+`profile derive-baseline` needs a v2 config. It adds `[profiles.<new>]` at the end of the
+config file, with every optimization off, after a numbered backup, and reloads the config. An
+ID in use (ignoring case) and a profile with a secret-looking `process_env` name are refused.
 
 ## config migrate
 

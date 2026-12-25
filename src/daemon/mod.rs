@@ -7,7 +7,9 @@ pub mod lock;
 pub mod logging;
 pub mod paths;
 mod preload;
+mod profile_admin;
 pub mod reload;
+pub mod runtime_admin;
 pub mod server;
 pub mod shutdown;
 pub mod state;
@@ -297,19 +299,15 @@ fn admin_side(
         .capability_board(shared.capabilities.clone())
         .key_store(reload.keys());
     reload.attach_catalog(api.catalog());
-    if let Some(rx) = rt.ready_rx() {
-        api = api.upstream_ready(rx);
-    }
-    if let Some(l) = rt.loaded_models() {
-        api = api.loaded_models(l);
-    }
+    api = runtime_admin::bind_runtime(api, rt);
     if let Some(w) = startup::query_token_warning(settings) {
         shared.log(w.to_string());
     }
+    let api = Arc::new(api);
     let mut ctx = admin_ctx(settings, shared, rt, tx);
     ctx.reload = Some(reload.clone());
+    ctx.api = Some(api.clone());
     let ctx = Arc::new(ctx);
-    let api = Arc::new(api);
     let app =
         crate::proxy::app_with_admin(api.clone(), admin::routes(ctx), token.secret().to_string())?;
     Ok((app, admin::PeerCheckedUds::new(uds, uid), api))
@@ -325,6 +323,7 @@ fn admin_ctx(
     let managed = matches!(rt.mode, runtime::Mode::Managed { .. });
     admin::AdminCtx {
         reload: None,
+        api: None,
         shared: shared.clone(),
         runtime: Some(rt.clone()),
         events_tx: tx.clone(),

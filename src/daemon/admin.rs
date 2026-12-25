@@ -134,6 +134,8 @@ pub struct AdminCtx {
     pub profiles: Vec<ProfileInfo>,
     /// `None` only in tests that serve the admin routes without a config.
     pub reload: Option<Arc<super::reload::ReloadCtx>>,
+    /// The control API, for the oracle decision `profile apply` reports.
+    pub api: Option<Arc<crate::proxy::ControlApi>>,
 }
 
 /// The `/admin/*` routes, with their state applied (merged into the proxy router).
@@ -145,6 +147,7 @@ pub fn routes(ctx: Arc<AdminCtx>) -> Router {
         .route("/admin/runtime/{verb}", axum::routing::post(runtime_verb))
         .route("/admin/config/reload", axum::routing::post(config_reload))
         .merge(super::actions::routes())
+        .merge(super::runtime_admin::routes())
         .with_state(ctx)
 }
 

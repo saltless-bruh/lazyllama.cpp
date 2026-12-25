@@ -96,6 +96,11 @@ impl Runtime {
         }))
     }
 
+    /// Managed mode: the instances a switch drives. `None` in external mode.
+    pub fn instances(&self) -> Option<Arc<Instances>> {
+        self.managed.as_ref().map(|(i, _)| i.clone())
+    }
+
     /// Managed mode: `true` while the runtime answers `/health`. The proxy waits on it, so a
     /// request that arrives while the runtime starts waits instead of failing.
     pub fn ready_rx(&self) -> Option<watch::Receiver<UpstreamState>> {

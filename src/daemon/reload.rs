@@ -101,6 +101,11 @@ impl ReloadCtx {
         self.keys.clone()
     }
 
+    /// The file the config was read from: the same resolution the loader used.
+    pub fn config_path(&self) -> PathBuf {
+        config::resolve_path(self.flag.as_deref(), &|k| std::env::var(k).ok()).0
+    }
+
     /// The running config.
     pub async fn config(&self) -> Arc<ConfigV2> {
         self.current.read().await.clone()

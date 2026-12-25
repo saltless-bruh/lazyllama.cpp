@@ -47,7 +47,9 @@ pub fn fail(e: &ClientError, json: bool) -> Exit {
     let (code, label) = match e {
         ClientError::Offline(_) => (Exit::Offline, "OFFLINE"),
         ClientError::Unauthorized(_) => (Exit::Unauthorized, "UNAUTHORIZED"),
-        ClientError::Rejected(_) => (Exit::Rejected, "REJECTED"),
+        ClientError::Rejected { code, .. } => {
+            (Exit::Rejected, code.as_deref().unwrap_or("REJECTED"))
+        }
         ClientError::Http(..) | ClientError::Decode(_) => (Exit::Error, "ERROR"),
     };
     if !json && code == Exit::Offline {

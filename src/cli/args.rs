@@ -62,7 +62,8 @@ pub enum Command {
     #[command(subcommand)]
     Process(ProcessCmd),
     /// Runtime channels.
-    Runtime(Later),
+    #[command(subcommand)]
+    Runtime(RuntimeCmd),
     /// Benchmarks.
     Bench(Later),
     /// Trace a profile.
@@ -101,9 +102,37 @@ pub enum ModelCmd {
 pub enum ProfileCmd {
     /// Configured profiles.
     List,
-    Show(Later),
-    Apply(Later),
-    DeriveBaseline(Later),
+    /// One profile as configured, with its resolved arguments.
+    Show { id: String },
+    /// Apply a profile: a model reload or a runtime restart, stated first.
+    Apply {
+        id: String,
+        /// Cancel the active streams instead of waiting for them.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Add a copy of a profile with every optimization off to the config.
+    DeriveBaseline {
+        id: String,
+        /// The ID of the new profile.
+        #[arg(long = "as", value_name = "NEW_ID")]
+        new_id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RuntimeCmd {
+    /// Configured runtimes with their commit, binary hash and capabilities.
+    List,
+    /// Switch to another runtime, after the active streams end.
+    Use {
+        id: String,
+        /// Cancel the active streams instead of waiting for them.
+        #[arg(long)]
+        force: bool,
+    },
+    Validate(Later),
+    Promote(Later),
 }
 
 #[derive(Subcommand, Debug)]

@@ -175,7 +175,7 @@ Set one agent/model to `fast` and another to `deep`, and **switching agents swit
 | `x` / `X` (in an inspector) | Terminate (SIGTERM, then escalate) / Kill (SIGKILL, `y/N` confirm) the selected PID |
 | `Shift + S/X/R` | Daemon Start / Stop / Restart (outside an inspector) |
 | `Ctrl+D` | Tactical Crash Dump (save state to `$HOME/lazyllama_crash_*.txt`) |
-| `Ctrl+K` | Tactical Kill-Switch (`systemctl stop llama-router`) |
+| `Ctrl+K` | Tactical Kill-Switch (`systemctl stop llama-router`); asks first, `y` confirms |
 
 ## ⚠️ Important Notes
 - **Permission model**: LazyLlama uses `sudo -n` only for the three `systemctl` actions on the configured service (`llama-router` by default). The recommended setup is the **sudoers drop-in** above, which lets you run the TUI as your normal user with no password prompts. Running the whole TUI with `sudo` also works but isn't necessary, and the service itself should run as your user (`User=<you>`), not root.

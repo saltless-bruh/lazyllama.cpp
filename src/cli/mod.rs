@@ -5,6 +5,8 @@ pub mod config_check;
 pub mod config_migrate;
 pub mod control;
 pub mod output;
+pub mod profile_cmd;
+pub mod runtime_cmd;
 pub mod session;
 pub mod status;
 
@@ -33,7 +35,7 @@ pub async fn run(mut cli: Cli) -> Exit {
         Command::Profile(c) => catalog::profile(c, cli.config.as_deref(), cli.json).await,
         Command::Service(c) => control::service(c, cli.config.as_deref(), cli.json).await,
         Command::Process(c) => control::process(c, cli.config.as_deref(), cli.json).await,
-        Command::Runtime(_) => output::not_available("runtime", cli.json),
+        Command::Runtime(c) => runtime_cmd::run(c, cli.config.as_deref(), cli.json).await,
         Command::Bench(_) => output::not_available("bench", cli.json),
         Command::Trace(_) => output::not_available("trace", cli.json),
         Command::Tune(_) => output::not_available("tune", cli.json),

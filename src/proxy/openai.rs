@@ -66,16 +66,16 @@ pub(super) async fn h_chat(
     }
 
     // make it resident before forwarding. Idempotent: AlreadyResident is the fast path.
-    match api
-        .ensure(
+    let (outcome, in_flight) = api
+        .ensure_streaming(
             EnsureRequest {
                 profile: model.clone(),
                 ..Default::default()
             },
             &ProgressSink::None,
         )
-        .await
-    {
+        .await;
+    match outcome {
         EnsureOutcome::Bad(e) => {
             return ApiError::new(
                 ErrorCode::ModelNotFound,
@@ -113,6 +113,7 @@ pub(super) async fn h_chat(
         body,
         &rid,
         &api.limits,
+        in_flight,
         move |l| {
             // ignored: a full or closed log channel drops the line; logging must never block or fail the caller
             let _ = tx.try_send(Event::LogLine(l));

@@ -2,7 +2,7 @@
 //! (runtime id, effective-env hash, profile id). At most one main process tree is alive: a
 //! start with another unit ends the old tree first. The main instance keeps feeding the
 //! proxy's `UpstreamState`, the `Shared` daemon state and the log ring, as P3's `Managed` did.
-use super::backend::{Backend, Health, Running, StartError, StopError};
+use super::backend::{Backend, Running, StartError, StopError};
 use super::fingerprint::Fingerprint;
 use super::launch::LaunchSpec;
 use super::logs::{LOG_RING_LINES, LogRing};
@@ -11,12 +11,11 @@ use super::router::LoadedModels;
 use crate::config::ConfigV2;
 use crate::daemon::server::Shared;
 use crate::daemon::state::{DaemonState, Input};
-use crate::proxy::UpstreamState;
+use crate::proxy::{InFlight, UpstreamState};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use tokio::sync::{Mutex, watch};
 
 /// What the daemon runs as the main instance (REQ-RT-020/AC1). `profile` is `None` while the
@@ -68,10 +67,14 @@ pub(super) struct MainInstance {
     pub(super) running: Running,
     /// Set before the daemon ends the tree on purpose, so the exit is not reported as a crash.
     pub(super) stopping: Arc<AtomicBool>,
+    /// The resolved hash of the profile that was last applied to this process (`profile
+    /// apply`), so applying the same thing again is a no-op. `None` after a plain start.
+    pub(super) applied: Option<String>,
 }
 
 pub struct Instances {
-    pub(super) cfg: ConfigV2,
+    /// The config profiles are read from; a config reload swaps it (`set_config`).
+    cfg: StdRwLock<Arc<ConfigV2>>,
     pub(super) backends: BTreeMap<String, Arc<dyn Backend>>,
     pub(super) daemon_env: Vec<(String, String)>,
     pub(super) main_cfg: MainCfg,
@@ -82,12 +85,19 @@ pub struct Instances {
     warned: StdMutex<BTreeSet<String>>,
     /// The unit that started last, and the fingerprint of its runtime computed at that start
     /// (REQ-RT-007/AC1). Both change together, only when a start has succeeded.
-    last_unit: StdMutex<Option<(ResidentUnit, Option<Fingerprint>)>>,
+    pub(super) last_unit: StdMutex<Option<(ResidentUnit, Option<Fingerprint>)>>,
     /// The models the daemon itself loaded (REQ-RT-022/AC3); any other loaded model is foreign.
     pub(super) loaded_by_us: LoadedModels,
     /// Set at each start: the models the runtime holds at its first health answer are its own.
     pub(super) baseline_pending: AtomicBool,
     pub(super) http: reqwest::Client,
+    /// One lock for the proxy's ensures and the switch (DEC-03); the proxy shares it.
+    ensure_lock: Arc<Mutex<()>>,
+    /// Streams of the main runtime; a switch waits for them (REQ-RT-010/AC1).
+    in_flight: Arc<InFlight>,
+    /// The fingerprint and capabilities of each runtime as last probed, with a stamp of its
+    /// server file, so `runtime list` does not hash a large binary on every call.
+    pub(super) facts: StdMutex<BTreeMap<String, super::facts::Probed>>,
 }
 
 impl Instances {
@@ -99,7 +109,7 @@ impl Instances {
         shared: Arc<Shared>,
     ) -> Result<Arc<Instances>, reqwest::Error> {
         Ok(Arc::new(Instances {
-            cfg,
+            cfg: StdRwLock::new(Arc::new(cfg)),
             backends,
             daemon_env,
             main_cfg,
@@ -113,7 +123,28 @@ impl Instances {
             loaded_by_us: LoadedModels::default(),
             baseline_pending: AtomicBool::new(false),
             http: super::health::loopback_client()?,
+            ensure_lock: Arc::new(Mutex::new(())),
+            in_flight: InFlight::new(),
+            facts: StdMutex::new(BTreeMap::new()),
         }))
+    }
+
+    /// The config the instances run from.
+    pub fn config(&self) -> Arc<ConfigV2> {
+        self.cfg.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Take the reloaded config: profiles apply at once, runtimes need a restart of the daemon.
+    pub fn set_config(&self, cfg: Arc<ConfigV2>) {
+        *self.cfg.write().unwrap_or_else(|p| p.into_inner()) = cfg;
+    }
+
+    pub fn ensure_lock(&self) -> Arc<Mutex<()>> {
+        self.ensure_lock.clone()
+    }
+
+    pub fn in_flight(&self) -> Arc<InFlight> {
+        self.in_flight.clone()
     }
 
     /// The proxy waits on this: `Up` while the runtime answers `/health`.
@@ -140,21 +171,33 @@ impl Instances {
         })
     }
 
+    pub(super) fn env_for(
+        &self,
+        runtime: &str,
+        profile: Option<&str>,
+    ) -> Result<(super::env::EffectiveEnv, [u8; 32]), StartError> {
+        self.env_of(runtime, profile)
+    }
+
+    pub(super) fn backend(&self, runtime: &str) -> Option<Arc<dyn Backend>> {
+        self.backends.get(runtime).cloned()
+    }
+
     fn env_of(
         &self,
         runtime: &str,
         profile: Option<&str>,
     ) -> Result<(super::env::EffectiveEnv, [u8; 32]), StartError> {
+        let cfg = self.config();
         let p = match profile {
             Some(id) => Some(
-                self.cfg
-                    .profiles
+                cfg.profiles
                     .get(id)
                     .ok_or_else(|| StartError::Unit(format!("unknown profile {id:?}")))?,
             ),
             None => None,
         };
-        let (env, warnings) = effective_env(&self.cfg, &self.daemon_env, runtime, p)
+        let (env, warnings) = effective_env(&cfg, &self.daemon_env, runtime, p)
             .map_err(|e| StartError::Unit(e.to_string()))?;
         let mut seen = self.warned.lock().unwrap_or_else(|p| p.into_inner());
         for w in warnings {
@@ -164,54 +207,6 @@ impl Instances {
         }
         let hash = env.hash();
         Ok((env, hash))
-    }
-
-    /// The unit last started (also after it stopped): what a restart runs again.
-    pub fn last_unit(&self) -> Option<ResidentUnit> {
-        self.last_unit
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(|(u, _)| u.clone())
-    }
-
-    /// The fingerprint of the unit that started last, also after it stopped or crashed. `None`
-    /// before the first start, or when the runtime has no definition to fingerprint.
-    pub fn last_fingerprint(&self) -> Option<Fingerprint> {
-        self.last_unit
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .and_then(|(_, f)| f.clone())
-    }
-
-    pub async fn current_unit(&self) -> Option<ResidentUnit> {
-        self.main.lock().await.as_ref().map(|m| m.unit.clone())
-    }
-
-    pub async fn main_pid(&self) -> Option<u32> {
-        self.main.lock().await.as_ref().map(|m| m.running.pid())
-    }
-
-    pub async fn started_at(&self) -> Option<SystemTime> {
-        self.main
-            .lock()
-            .await
-            .as_ref()
-            .map(|m| m.running.started_at())
-    }
-
-    /// Health of the main instance; `None` when none runs (REQ-RT-016/AC1).
-    pub async fn main_health(&self) -> Option<Health> {
-        let (backend, running) = {
-            let g = self.main.lock().await;
-            let m = g.as_ref()?;
-            (
-                self.backends.get(&m.unit.runtime)?.clone(),
-                m.running.clone(),
-            )
-        };
-        Some(backend.health(&running).await)
     }
 
     /// A start that did not happen: CRASHED from STARTING (after a manual start), else DEGRADED.
@@ -323,6 +318,7 @@ impl Instances {
             unit,
             running,
             stopping,
+            applied: None,
         });
         Ok(pid)
     }

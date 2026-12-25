@@ -256,6 +256,17 @@ pub fn resolve_profile(
     daemon_env: &[(String, String)],
     id: &str,
 ) -> Result<(ResolvedProfile, Vec<String>), ResolveError> {
+    resolve_profile_with(cfg, daemon_env, id, None)
+}
+
+/// As `resolve_profile`, with the flag spellings that the probed `caps` list. A switch resolves
+/// this way, so a variant param (the MoE cache) has its flag (REQ-RT-003).
+pub fn resolve_profile_with(
+    cfg: &ConfigV2,
+    daemon_env: &[(String, String)],
+    id: &str,
+    caps: Option<&CapabilitySet>,
+) -> Result<(ResolvedProfile, Vec<String>), ResolveError> {
     let p = cfg
         .profiles
         .get(id)
@@ -267,7 +278,7 @@ pub fn resolve_profile(
         });
     }
     let (env, warnings) = effective_env(cfg, daemon_env, &p.runtime, Some(p))?;
-    let ResolvedArgs { args, preset } = resolve_args(p)?;
+    let ResolvedArgs { args, preset } = resolve(p, caps)?;
     let model_sha256 = None;
     let snap = Snapshot {
         runtime: &p.runtime,
