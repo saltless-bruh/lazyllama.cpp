@@ -1,0 +1,26 @@
+# qwen36-agent: the 32K coding-agent profile. UNTESTED on the reference host.
+# Copy to ~/.config/lazyllama/profiles/qwen36-agent.toml (the file name is the profile ID) and
+# define [runtimes.codacus-stable] in config.toml. Keys: docs/configuration.md.
+# TP = the technical proposal in docs/specs/vnext/sources/.
+
+runtime = "codacus-stable"                 # TP §10
+# TP §10 and §12 (Qwen3.6-35B-A3B, UD-Q4_K_M). Change the path to your file.
+model = "~/ai-models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+description = "32K coding agent (untested, expert cache not yet enabled)"
+
+ctx_size = 32768                           # TP §10
+flash_attention = "on"                     # TP §10; a string: "on", "off" or "auto"
+
+# TP §10 gives 99 together with the expert cache below, which is not enabled here. Without the
+# cache this puts the experts of every layer on the CPU. TP §9 and §13 use 26. Choose by
+# measurement (TP §24).
+n_cpu_moe = 99
+
+# The rest of TP §10 waits for the capture of the Codacus runtime (T4.13). No probe reports
+# these capabilities yet, and the daemon refuses to start a runtime with a profile whose
+# capability it does not have (capability_overrides: docs/configuration.md).
+# moe_cache_capacity = 88                  # TP §10 (moe_cache_slots). Do not set it: this
+#                                          # version has no flag for it and refuses the start.
+# moe_cache_profile = "/path/to/qwen36-agent.csv"   # TP §10; needs moe_cache_profile
+# spec_type = "draft-mtp"                  # TP §10 (mtp) and §19; needs mtp
+# async_cpu = true                         # TP §10; needs async_cpu_split

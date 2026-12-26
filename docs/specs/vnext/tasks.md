@@ -635,7 +635,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Depends:** T4.13
   - **Done when:** the allowlist covers only `src/runtime/codacus.rs`, the registry data, tests/fixtures, examples, and docs; CI is green.
 
-- [ ] **T4.17 — Docs and examples (v0.4)** `[P]`
+- [x] **T4.17 — Docs and examples (v0.4)** `[P]`
   - **Reqs:** REQ-DOC-002, REQ-DOC-004, REQ-PROF-004
   - **Depends:** T4.14
   - **Files:** `docs/configuration.md`, `docs/runtimes.md`, `docs/upgrade.md`, `examples/profiles/{qwen36-safe,qwen36-agent,qwen36-long}.toml`

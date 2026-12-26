@@ -279,12 +279,12 @@ mod tests {
     /// Verifies: REQ-CFG-003/AC2
     #[test]
     fn type_error_reports_file_line_col_key_expected_found() {
-        let text = "port = 8080\n[profiles.qwen36]\nmodel = \"m.gguf\"\nest_vram_gb = \"9gb\"\n";
+        let text = "port = 8080\n[profiles.big-moe]\nmodel = \"m.gguf\"\nest_vram_gb = \"9gb\"\n";
         let e = parse(text, Path::new("config.toml"), &env(&[])).unwrap_err();
         let s = e.to_string();
         assert!(s.starts_with("config.toml:4:"), "line is required: {s}");
         assert!(
-            s.ends_with(": profiles.qwen36.est_vram_gb: expected float, found string \"9gb\""),
+            s.ends_with(": profiles.big-moe.est_vram_gb: expected float, found string \"9gb\""),
             "{s}"
         );
         assert!(e.col.is_some(), "column is required (REQ-CFG-003/AC2)");

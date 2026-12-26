@@ -1,15 +1,46 @@
 # Upgrading
 
+## Config v1 to v2 (v0.4)
+
+A v1 config (no `schema_version`, or `1`) still loads. It is converted in memory with the same
+mapping as `config migrate`, nothing is written, and the daemon logs a deprecation note. Its
+`router_ini` is read for its sections (they become profiles) and is still handed to the router
+unchanged. Every v2 key is in [configuration](configuration.md).
+
+```
+v1 config.toml + router.ini ──config migrate──▶ v2 config.toml ──daemon──▶ preset in the state dir
+        │                                       (profiles)
+        └──▶ config.toml.v1.bak + a copy of the INI
+```
+
+**Steps** (the mapping and the refusals are in [cli](cli.md#config-migrate)):
+
+1. Run `lazyllama config migrate`. Add `--router-ini <path>` to name another INI.
+2. Read the notes that it prints. They name the v1 keys that v2 has no place for.
+3. Run `lazyllama config check`.
+4. Restart the daemon.
+
+The migrated file says `security.require_auth = false`, because v1 never required a key. A new v2
+file defaults to `true`. To require keys, add `[[security.keys]]` and set it to `true`.
+
+`config migrate` refuses a v1 file with router sections but no `llama_server`, so an external-mode
+install with sections stays on v1. It also refuses a literal `control_token` (use
+`control_token_env` or `control_token_file`) and a literal `infer_bearer`. Its message names
+`upstream.api_key_env`, but this version does not read that key. In managed mode the daemon makes
+its own key, so remove `infer_bearer`. If your external router needs a key, stay on v1.
+
 ## The tuner no longer edits router.ini (v0.4)
 
-The tuner now changes profiles, not the router preset. Nothing writes your `router.ini`.
+The tuner now changes profiles, not the router preset. Nothing writes your `router.ini` (the
+baseline defect BD-06, a hard-coded INI path that was rewritten in place, is gone).
 
-- With a v1 config the tuner is read-only. Run `lazyllama config migrate` (managed mode).
+- With a v1 config the tuner is read-only. Run `lazyllama config migrate`.
+- With your own `router_ini` in the config the tuner is read-only.
 - In external mode the tuner is read-only: edit the arguments of your systemd unit or your
   `router.ini` yourself.
 - The fields `defrag-thold`, `metrics` and the API Key toggle are gone. Put a flag that has no
-  control in the profile's `extra_args`. The hot-swap's warm-up call now always sends
-  `infer_bearer` to a loopback router.
+  control in the profile's `extra_args`. The hot-swap's warm-up call now always sends the v1
+  `infer_bearer`, when there is one, to a loopback router.
 
 ## Saltnitor → LazyLlama (after v0.3.0)
 

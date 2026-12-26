@@ -58,7 +58,8 @@ Designed for developers running `llama.cpp` on Linux, LazyLlama provides hardwar
 4. **Run LazyLlama** (as your normal user once the sudoers drop-in below is in place). Since
    v0.3 the daemon serves and owns everything; the TUI and the CLI are clients you can open and
    close at will (see [docs/operations.md](docs/operations.md) for the systemd user unit and
-   [docs/cli.md](docs/cli.md) for the commands):
+   [docs/cli.md](docs/cli.md) for the commands, [docs/configuration.md](docs/configuration.md)
+   for every config key):
     ```bash
     ./target/release/lazyllama daemon &   # or: systemctl --user start lazyllama
     ./target/release/lazyllama            # the TUI; F1-F4 screens, F6 processes, F7 logs

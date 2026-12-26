@@ -38,6 +38,39 @@ marks a finished directory and does not build it again. It prints the `server`, 
 `moe_trace` and `root` lines for the testing runtime; `server` in the example above is then
 `~/ai-runtimes/codacus-testing/build-<commit>/bin/llama-server`.
 
+## Capabilities
+
+Before each start the daemon reads the runtime's `--help` and `--version`, looks for the
+`moe_trace` executable and scans the binary and its libraries for two environment names. The
+result is the capability set. `lazyllama runtime list` shows each capability with where it came
+from and the evidence. LazyLlama does not take a capability from the name of a runtime.
+
+A profile that needs a capability that its runtime does not have stops the start with
+`RUNTIME_CAPABILITY_MISSING`, and nothing is spawned. No probe reports `moe_cache`,
+`moe_cache_profile`, `mtp`, `async_cpu_split` or `turboquant_kv` yet (T4.13).
+`capability_overrides` sets one by hand, see [configuration](configuration.md#runtimesid). Details
+of the probe are in [operations](operations.md).
+
+## Switching
+
+```
+lazyllama runtime list
+lazyllama runtime use codacus-stable
+lazyllama profile apply <id>
+```
+
+`runtime use` switches to another runtime, and `profile apply` to another profile, which can be of
+another runtime. Both need managed mode. Both check the target first, wait for the active streams
+(`--force` cancels them) and say what they will do. See
+[cli](cli.md#switching-runtimes-and-applying-profiles). `daemon.default_runtime` names the runtime
+of the next daemon start.
+
+## Helpers
+
+`[helpers.<id>]` describes an embedding or rerank model that is meant to run on the CPU beside the
+main runtime. This version checks the keys and **does not start helpers**, and no helper route
+answers. See [configuration](configuration.md#helpersid).
+
 ## Validate, then promote
 
 ```

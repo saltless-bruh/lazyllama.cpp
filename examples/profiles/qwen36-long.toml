@@ -1,0 +1,23 @@
+# qwen36-long: the 64K long-context profile. UNTESTED on the reference host.
+# Copy to ~/.config/lazyllama/profiles/qwen36-long.toml (the file name is the profile ID) and
+# define [runtimes.codacus-stable] in config.toml. Keys: docs/configuration.md.
+# TP = the technical proposal in docs/specs/vnext/sources/.
+
+runtime = "codacus-stable"                 # TP §10
+# TP §10 names no model for this profile; this is the reference model of TP §12.
+model = "~/ai-models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+description = "64K long context (untested)"
+
+ctx_size = 65536                           # TP §10
+
+# You must choose these. The sources give no value for this profile, and TP §24 says to find
+# them by measurement: ngl, n_cpu_moe, flash_attention, batch, ubatch, and the KV types
+# (cache_type_k, cache_type_v). TP §10 writes `kv_quantization = true`, which is not a profile
+# param: the KV types are what you set.
+
+# These wait for the capture of the Codacus runtime (T4.13). No probe reports the capabilities
+# yet, and the daemon refuses a profile whose capability the runtime does not have.
+# moe_cache_capacity = 64                  # TP §10 (moe_cache_slots). Do not set it: this
+#                                          # version has no flag for it and refuses the start.
+# spec_type = "draft-mtp"                  # TP §10 (mtp) and §19; needs mtp
+# A KV compression of the fork (turboquant_kv) has no profile param in this version.

@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Documentation
+- v0.4 docs and examples (T4.17, REQ-DOC-002, -004, REQ-PROF-004): `docs/configuration.md` lists
+  every v2 key (a test compares it with the schema and the parameter registry);
+  `docs/runtimes.md` adds capabilities, switching and helpers; `docs/upgrade.md` covers v1 to v2.
+  `examples/profiles/` holds `qwen36-safe`, `qwen36-agent` and `qwen36-long` as untested data.
+
 ### Changed
 - Tuner rework and new screens (T4.15, REQ-TUI-003, -004, REQ-CFG-012, REQ-PROF-006). `F2`
   Runtime, `F3` Models and `F4` Tuner are new; `t` opens the tuner screen (it was a popup).

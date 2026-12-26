@@ -145,4 +145,5 @@ written atomically with the old file's mode. The INI itself is only read. Keys v
 (`default_ngl`, `default_ctx`, `router_base`, `offload`) are listed as notes. It refuses, and
 writes nothing, for a literal `infer_bearer` or `control_token` (set `upstream.api_key_env` or
 `control_token_env`), a non-loopback `host`, an INI line it cannot map exactly, router sections
-that differ only by case, and a v1 file with sections but no `llama_server`.
+that differ only by case, and a v1 file with sections but no `llama_server`. This
+version does not read `upstream.api_key_env` (see [upgrade](upgrade.md#config-v1-to-v2-v04)).

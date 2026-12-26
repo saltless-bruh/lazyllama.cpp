@@ -1,0 +1,19 @@
+# qwen36-safe: 16K context, every optimization off. UNTESTED on the reference host.
+# Copy to ~/.config/lazyllama/profiles/qwen36-safe.toml (the file name is the profile ID) and
+# define [runtimes.codacus-stable] in config.toml. Keys: docs/configuration.md.
+# TP = the technical proposal in docs/specs/vnext/sources/.
+
+runtime = "codacus-stable"                 # TP §10
+# TP §10 and §12 (Qwen3.6-35B-A3B, UD-Q4_K_M). Change the path to your file.
+model = "~/ai-models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+description = "16K, optimizations off (untested)"
+
+ctx_size = 16384                           # TP §10
+ngl = 99                                   # TP §13, the baseline
+n_cpu_moe = 26                             # TP §10 and §13
+flash_attention = "on"                     # TP §10 and §13; a string: "on", "off" or "auto"
+
+# TP §10 writes `moe_cache = false` and `mtp = false`. They are not profile params: a feature is
+# off when its key is absent.
+# The fork can have async CPU overlap on by default. `async_cpu = false` turns it off, but only
+# when the runtime has the async_cpu_split capability, which no probe reports yet (T4.13).
