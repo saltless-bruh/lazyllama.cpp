@@ -64,12 +64,19 @@ pub fn effective_mode(cfg: &ConfigV2, unit: &str) -> (Mode, String) {
             },
             format!("runtime: managed mode; the daemon starts {}", bin.display()),
         ),
-        (None, _) => (
-            Mode::External { unit: unit.into() },
-            format!(
-                "runtime: external mode (no llama_server in the config); systemd unit {unit} owns llama-server"
-            ),
-        ),
+        (None, asked) => {
+            let why = if asked == Some(ProcessMode::External) {
+                "external mode (runtime_process_mode = \"external\")"
+            } else if cfg.runtimes.is_empty() {
+                "external mode (no llama_server in the config)"
+            } else {
+                external::NO_DEFAULT
+            };
+            (
+                Mode::External { unit: unit.into() },
+                format!("runtime: {why}; systemd unit {unit} owns llama-server"),
+            )
+        }
     }
 }
 
@@ -117,5 +124,40 @@ mod tests {
         );
         c.daemon.runtime_process_mode = Some(ProcessMode::External);
         assert!(matches!(effective_mode(&c, "u").0, Mode::External { .. }));
+    }
+
+    /// Verifies: REQ-SVC-001/AC2
+    ///
+    /// The start-up line names the real cause.
+    #[test]
+    fn the_mode_reason_is_true_in_each_external_case() {
+        let mut c = ConfigV2::default();
+        c.daemon.runtime_process_mode = Some(ProcessMode::External);
+        let why = effective_mode(&c, "u").1;
+        assert!(why.contains("runtime_process_mode = \"external\""), "{why}");
+        for id in ["a", "b"] {
+            let def = crate::config::RuntimeDef {
+                kind: "llama.cpp".into(),
+                server: PathBuf::from("/opt/llama-server"),
+                bench: None,
+                moe_trace: None,
+                root: None,
+                branch: None,
+                repository: None,
+                env: Default::default(),
+                capability_overrides: Default::default(),
+                channel: crate::config::Channel::Stable,
+                preset_globals: Default::default(),
+            };
+            c.runtimes.insert(id.into(), def);
+        }
+        let why = effective_mode(&c, "u").1;
+        assert!(why.contains("runtime_process_mode = \"external\""), "{why}");
+        assert!(!why.contains("no llama_server"), "{why}");
+        c.daemon.runtime_process_mode = None;
+        let (mode, why) = effective_mode(&c, "u");
+        assert!(matches!(mode, Mode::External { .. }), "{why}");
+        assert!(why.contains("no daemon.default_runtime"), "{why}");
+        assert!(!why.contains("no llama_server"), "{why}");
     }
 }

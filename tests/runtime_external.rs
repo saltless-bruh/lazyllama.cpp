@@ -616,3 +616,115 @@ async fn a_reload_of_env_or_git_settings_probes_again() {
         assert_eq!(w.calls().len(), 4 + 2 * n, "cached after {line}");
     }
 }
+
+// ───────────────────────────── fix round 2 ─────────────────────────────
+
+async fn runtime_status(d: &DaemonProc) -> Value {
+    let v: Value = reqwest::get(d.url("/v1/status"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    v["runtime"].clone()
+}
+
+/// Poll `status.runtime` until `ready` accepts it.
+async fn runtime_status_until(d: &DaemonProc, ready: impl Fn(&Value) -> bool) -> Value {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let rt = runtime_status(d).await;
+        if ready(&rt) {
+            return rt;
+        }
+        assert!(Instant::now() < end, "{rt}\n{}", d.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn post_service(d: &DaemonProc, verb: &str) {
+    let token = std::fs::read_to_string(d.runtime_dir().join("lazyllama/admin.token")).unwrap();
+    let r = reqwest::Client::new()
+        .post(d.url(&format!("/admin/runtime/{verb}")))
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200, "{verb}: {}", d.log());
+}
+
+fn stale(rt: &Value) -> bool {
+    rt["note"]
+        .as_str()
+        .is_some_and(|n| n.contains("last started") && n.contains("does not run"))
+}
+
+/// Verifies: REQ-PRX-015/AC1
+///
+/// The identity of a runtime that does not run says so, after a stop and after a crash.
+#[tokio::test]
+async fn status_marks_the_identity_of_a_runtime_that_does_not_run() {
+    let m = common::runtime_rig::start_managed("", &[]);
+    assert_eq!(m.d.wait_healthz(Duration::from_secs(10)).await, 200);
+    let healthy = |r: &Value| r["health"] == "healthy";
+    let rt = runtime_status_until(&m.d, healthy).await;
+    assert!(rt.get("note").is_none(), "it runs: {rt}");
+
+    post_service(&m.d, "stop").await;
+    let rt = runtime_status(&m.d).await;
+    assert!(rt["binary_hash_prefix"].is_string(), "{rt}");
+    assert!(stale(&rt), "after a stop: {rt}");
+
+    post_service(&m.d, "start").await;
+    let rt = runtime_status_until(&m.d, healthy).await;
+    assert!(rt.get("note").is_none(), "it runs again: {rt}");
+
+    // crash: SIGKILL the fake runtime of this test's own daemon, by exact PID
+    let runtime = common::runtime_rig::live_with_marker(&m.marker)
+        .into_iter()
+        .find(|p| !cmdline(p.pid).contains("runtime-guard"))
+        .expect("the fake runtime");
+    rustix::process::kill_process(
+        rustix::process::Pid::from_raw(runtime.pid as i32).unwrap(),
+        rustix::process::Signal::KILL,
+    )
+    .unwrap();
+    let exited = |r: &Value| {
+        r["health"]
+            .as_str()
+            .is_some_and(|h| h.starts_with("exited"))
+    };
+    let rt = runtime_status_until(&m.d, exited).await;
+    assert!(stale(&rt), "after a crash: {rt}");
+}
+
+/// Verifies: REQ-PRX-015/AC1
+///
+/// `/v1/status` is inference scope: no host path, the detail is in `runtime list` (admin).
+#[tokio::test]
+async fn status_reasons_carry_no_host_path() {
+    let w = world(true, false).await;
+    let dir = w.server.parent().unwrap().display().to_string();
+    let server = format!("server = \"{}\"\n", w.server.display());
+    // a root without a git tree: the reason of the unknown commit names the path
+    w.edit_config(&server, &format!("{server}root = \"{dir}\"\n"))
+        .await;
+    let row = w.runtime_row();
+    let detail = row["fingerprint"]["commit_source"].as_str().unwrap();
+    assert!(detail.contains(&dir), "the detail for admin: {detail}");
+    let rt = runtime_status(&w.d).await;
+    assert!(rt["commit"].is_null(), "{rt}");
+    let why = rt["unknown_reason"].as_str().unwrap();
+    assert!(!why.contains('/'), "a path in status: {why}");
+    assert!(
+        why.contains("commit") && why.contains("runtime list"),
+        "{why}"
+    );
+    // a failed probe, whose error names the binary
+    std::fs::remove_file(&w.server).unwrap();
+    let row = w.runtime_row();
+    assert!(row["reason"].as_str().unwrap().contains(&dir), "{row}");
+    let rt = runtime_status(&w.d).await;
+    let why = rt["unknown_reason"].as_str().unwrap();
+    assert!(!why.contains('/') && why.contains("runtime list"), "{why}");
+}

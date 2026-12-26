@@ -17,7 +17,7 @@ const UNAVAILABLE: &str = "unavailable: external mode";
 pub const NO_BINARY: &str =
     "external mode: no runtime binary is configured ([runtimes.<id>] server)";
 /// Binaries are configured, but the config does not say which one is meant.
-const NO_DEFAULT: &str = "external mode: more than one runtime and no daemon.default_runtime; \
+pub(super) const NO_DEFAULT: &str = "external mode: more than one runtime and no daemon.default_runtime; \
      set it to say which configured binary is meant";
 const NOT_PROBED: &str = "external mode: no successful probe of the configured binary yet \
      (`runtime list` runs one)";
