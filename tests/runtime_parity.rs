@@ -24,8 +24,6 @@ const PROFILES: [(&str, f64); 3] = [("A", 1.0), ("B", 1.0), ("BIG", 1000.0)];
 struct World {
     d: DaemonProc,
     server: PathBuf,
-    _dir: ShortDir,
-    _smi: ShortDir,
 }
 
 fn beside(server: &Path, suffix: &str) -> PathBuf {
@@ -93,19 +91,16 @@ async fn world(schema: Schema) -> World {
     );
     let (control, upstream) = (free_control_port(), free_control_port());
     let text = config(schema, &dir.0, &server, control, upstream);
-    let d = DaemonProc::start_config(control, &text, &[("PATH", &path)]);
+    let mut d = DaemonProc::start_config(control, &text, &[("PATH", &path)]);
+    // removed when the daemon is dropped, after its processes have ended
+    d.rig_dirs.extend([dir, smi]);
     assert_eq!(
         d.wait_healthz(Duration::from_secs(15)).await,
         200,
         "{}",
         d.log()
     );
-    let w = World {
-        d,
-        server,
-        _dir: dir,
-        _smi: smi,
-    };
+    let w = World { d, server };
     w.ready().await;
     w.assert_started_by_the_backend();
     w
@@ -228,25 +223,29 @@ async fn ensure_reports_loaded_resident_or_a_rejection(schema: Schema) {
     assert_eq!(w.loads(), ["A"], "one load, none for a rejected profile");
 }
 
+/// The only RT-014 evidence a single test gives: the hot-swap by model id, a P0-P3 behavior,
+/// holds with a v1 config on backend 1. It does not show that every P0-P3 characterization and
+/// protocol test passes through that backend; the T4.12 run record does (PROGRESS.md).
+///
 /// Verifies: REQ-MIG-007/AC1, REQ-RT-014/AC1
 #[tokio::test]
 async fn v1_chat_by_profile_name_makes_it_resident_through_llama_cpp() {
     chat_by_profile_name_makes_it_resident(Schema::V1).await;
 }
 
-/// Verifies: REQ-MIG-007/AC1, REQ-RT-014/AC1
+/// Verifies: REQ-MIG-007/AC1
 #[tokio::test]
 async fn v2_chat_by_profile_name_makes_it_resident_through_llama_cpp() {
     chat_by_profile_name_makes_it_resident(Schema::V2).await;
 }
 
-/// Verifies: REQ-MIG-007/AC2, REQ-RT-014/AC1
+/// Verifies: REQ-MIG-007/AC2
 #[tokio::test]
 async fn v1_ensure_reports_loaded_resident_or_a_rejection_through_llama_cpp() {
     ensure_reports_loaded_resident_or_a_rejection(Schema::V1).await;
 }
 
-/// Verifies: REQ-MIG-007/AC2, REQ-RT-014/AC1
+/// Verifies: REQ-MIG-007/AC2
 #[tokio::test]
 async fn v2_ensure_reports_loaded_resident_or_a_rejection_through_llama_cpp() {
     ensure_reports_loaded_resident_or_a_rejection(Schema::V2).await;

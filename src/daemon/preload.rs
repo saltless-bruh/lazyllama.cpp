@@ -46,3 +46,7 @@ pub(super) async fn preload(
     // ignored: as above
     let _ = events.send(Event::StartupResidency(result)).await;
 }
+
+#[cfg(test)]
+#[path = "preload_tests.rs"]
+mod tests;

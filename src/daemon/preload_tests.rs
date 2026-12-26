@@ -54,7 +54,7 @@ async fn preload_then_drain(loaded: bool, est_vram_gb: f64) -> Value {
     let profiles = HashMap::from([("A".to_string(), profile(est_vram_gb))]);
     let api = ControlApi::new(profiles, fake.base_url(), None, None, 0.0, 0.0, tx).unwrap();
     let shared = shared();
-    preload::preload(Arc::new(api), "A".into(), shared.clone()).await;
+    preload(Arc::new(api), "A".into(), shared.clone()).await;
     let early = status(&shared);
     assert!(
         early["startup_residency"] != "preloaded" || early["resident"]["profile"] == "A",

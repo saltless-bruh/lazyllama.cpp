@@ -7,8 +7,6 @@ pub mod lock;
 pub mod logging;
 pub mod paths;
 mod preload;
-#[cfg(test)]
-mod preload_tests;
 mod profile_admin;
 pub mod reload;
 pub mod runtime_admin;

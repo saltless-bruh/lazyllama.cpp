@@ -247,8 +247,14 @@ impl Drop for DaemonProc {
 fn remove_when_unused(dir: ShortDir) {
     let marker = format!("{}/", dir.0.display());
     let end = Instant::now() + Duration::from_secs(5);
-    while !super::runtime_rig::live_with_marker(&marker).is_empty() {
+    loop {
+        let left = super::runtime_rig::live_with_marker(&marker);
+        if left.is_empty() {
+            return;
+        }
         if Instant::now() >= end {
+            let pids: Vec<u32> = left.iter().map(|p| p.pid).collect();
+            eprintln!("test rig: {marker} stays, still in use by PIDs {pids:?}");
             std::mem::forget(dir);
             return;
         }
