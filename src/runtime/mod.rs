@@ -38,6 +38,7 @@ pub mod smoke;
 mod spawn;
 pub mod switch;
 pub mod switch_target;
+pub mod tuner_controls;
 mod unit_env;
 pub mod validate;
 mod validation_prepare;

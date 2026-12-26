@@ -97,8 +97,9 @@ fn cycle(choices: &[String], value: Option<&Value>, up: bool) -> Option<Value> {
 
 fn step_int(step: Option<Step>, value: Option<i64>, up: bool, min: i64, max: i64) -> Option<Value> {
     let next = match (step?, value) {
-        (Step::Add(by) | Step::Double(by), None) if up => Some(by.clamp(min, max)),
-        (_, None) => Some(min),
+        // Left on an unset number keeps "default": a limit is not a value anybody chose
+        (Step::Add(by) | Step::Double(by), None) => up.then(|| by.clamp(min, max)),
+        (Step::AddFloat(_), None) => None,
         (Step::Add(by), Some(v)) if up => Some(v.saturating_add(by).min(max)),
         (Step::Add(by), Some(v)) => (v > min).then(|| v.saturating_sub(by).max(min)),
         (Step::Double(by), Some(v)) if up => {

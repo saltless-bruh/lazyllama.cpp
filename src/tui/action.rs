@@ -13,8 +13,11 @@ pub enum Action {
     ApplyTuner {
         profile: String,
         params: BTreeMap<String, Option<Value>>,
-        /// Whether the runtime holds the profile's model now, as the daemon last said.
-        resident: bool,
+        /// Whether the runtime holds the profile's model now, as the daemon last said; `None`:
+        /// the daemon could not tell.
+        resident: Option<bool>,
+        /// Applying these params restarts the runtime, not only the model.
+        restart: bool,
     },
     /// The tuner's `b`: derive the baseline profile under a new ID.
     DeriveBaseline { profile: String, new_id: String },

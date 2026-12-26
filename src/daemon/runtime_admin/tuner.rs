@@ -10,12 +10,12 @@ use crate::config::Profile;
 use crate::config::param_write::Edit;
 use crate::error::{ApiError, ErrorCode};
 use crate::events::Event;
-use crate::model::params::Scope;
 use crate::runtime::capability::CapabilitySet;
 use crate::runtime::edit_apply::NextLoad;
 use crate::runtime::instances::Instances;
 use crate::runtime::switch::{Change, execute};
 use crate::runtime::switch_target::prepare_profile;
+use crate::runtime::tuner_controls::scope_name;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, routing::post};
@@ -52,15 +52,26 @@ pub(super) async fn read_only(
     ctx: &AdminCtx,
     reload: &ReloadCtx,
     cfg: &ConfigV2,
-) -> Option<&'static str> {
+) -> Option<String> {
     let path = reload.config_path();
-    let v2 = tokio::fs::read_to_string(&path).await.is_ok_and(|text| {
-        text.parse::<toml::Table>()
-            .is_ok_and(|t| t.get("schema_version").and_then(toml::Value::as_integer) == Some(2))
-    });
+    let read = tokio::fs::read_to_string(&path)
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|text| {
+            text.parse::<toml::Table>()
+                .map_err(|e| e.message().to_string())
+        });
+    let table = match read {
+        Ok(t) => t,
+        Err(e) => return Some(format!("read-only: cannot read the config: {e}")),
+    };
+    let v2 = table
+        .get("schema_version")
+        .and_then(toml::Value::as_integer)
+        == Some(2);
     let external = ctx.runtime.as_ref().and_then(|r| r.instances()).is_none();
     let operator_ini = cfg.legacy.router_ini.is_some() || ctx.upstream.router_ini.is_some();
-    read_only_reason(!v2, external, operator_ini)
+    read_only_reason(!v2, external, operator_ini).map(str::to_string)
 }
 
 pub(super) fn reloader(ctx: &AdminCtx) -> Result<Arc<ReloadCtx>, ApiError> {
@@ -81,13 +92,6 @@ pub(super) async fn caps_of(
     match ctx.runtime.as_ref().and_then(|r| r.instances()) {
         Some(i) => i.profile_caps(&p.runtime, id).await.map_err(api_error),
         None => Ok(source_facts(ctx, &p.runtime).await?.caps),
-    }
-}
-
-pub(super) fn scope_name(scope: Scope) -> &'static str {
-    match scope {
-        Scope::Model => "model_reload",
-        Scope::Process => "runtime_restart",
     }
 }
 
@@ -151,8 +155,7 @@ struct Applied {
     cancelled: usize,
 }
 
-/// Make the written profile take effect. Runs in its own task: once the file is written, a
-/// client that goes away must not leave the runtime behind it.
+/// Make the written profile take effect.
 async fn apply(
     ctx: Arc<AdminCtx>,
     i: Arc<Instances>,
@@ -189,19 +192,23 @@ async fn apply(
     })
 }
 
-/// The file holds the new values but the runtime was not brought to them.
-fn not_applied(e: ApiError, file: &std::path::Path, backup: &std::path::Path) -> ApiError {
+/// The file holds the values but the runtime was not brought to them.
+fn not_applied(e: ApiError, file: &std::path::Path, backup: Option<&std::path::Path>) -> ApiError {
     let reason = e.message;
+    let held = match backup {
+        Some(b) => format!(
+            "the profile was written to {} (backup {})",
+            file.display(),
+            b.display()
+        ),
+        None => format!("{} already holds these values", file.display()),
+    };
     ApiError::new(
         e.code,
-        format!(
-            "the profile was written to {} (backup {}) but was NOT applied: {reason}",
-            file.display(),
-            backup.display()
-        ),
+        format!("{held} but they were NOT applied: {reason}"),
     )
     .details(json!({
-        "written": true,
+        "written": backup.is_some(),
         "applied": false,
         "reason": reason,
         "file": file,
@@ -209,19 +216,27 @@ fn not_applied(e: ApiError, file: &std::path::Path, backup: &std::path::Path) ->
     }))
 }
 
-/// Write the file and reload it, then release the edit lock.
-async fn write(reload: &ReloadCtx, edit: Edit) -> Result<(PathBuf, PathBuf), ApiError> {
+/// Write the file, when it does not hold the values yet, and reload the config. The result
+/// names the file and, when it was written, the backup.
+async fn write(reload: &ReloadCtx, edit: Edit) -> Result<(PathBuf, Option<PathBuf>), ApiError> {
     let file = edit.path.clone();
-    let backup = tokio::task::spawn_blocking(move || edit.commit())
-        .await
-        .map_err(|e| ApiError::new(ErrorCode::Internal, format!("the write task failed: {e}")))?
-        .map_err(write_error)?;
+    let backup = if edit.changes() {
+        let backup = tokio::task::spawn_blocking(move || edit.commit())
+            .await
+            .map_err(|e| ApiError::new(ErrorCode::Internal, format!("the write task failed: {e}")))?
+            .map_err(write_error)?;
+        Some(backup)
+    } else {
+        None
+    };
     reload::reload_config(reload)
         .await
-        .map_err(|e| not_applied(invalid(e), &file, &backup))?;
+        .map_err(|e| not_applied(invalid(e), &file, backup.as_deref()))?;
     Ok((file, backup))
 }
 
+/// The whole change: check, write under the edit lock, reload, apply. It runs in its own task,
+/// so a client that goes away cannot leave it half done.
 async fn change_params(
     ctx: Arc<AdminCtx>,
     id: String,
@@ -244,28 +259,19 @@ async fn change_params(
     if body.dry_run {
         return preview(&ctx, &i, &id, &c).await;
     }
-    let (scope, resident, oracle) = (scope_name(c.scope), c.resident, c.oracle);
-    if !c.edit.changes() {
-        return Ok(json!({
-            "profile": id, "dry_run": false, "written": false, "applied": false,
-            "resident": resident, "change": Change::None, "scope": scope, "oracle": oracle,
-            "statement": "nothing changes: the file already holds these values",
-        }));
-    }
+    let (scope, oracle) = (scope_name(c.scope), c.oracle);
     let (file, backup) = write(&reload, c.edit).await?;
     drop(edit_lock);
-    ctx.shared.log(format!(
-        ">>> TUNER: {id} written to {} (backup {})",
-        file.display(),
-        backup.display()
-    ));
-    let task = tokio::spawn(apply(ctx.clone(), i, id.clone(), body.force));
-    let done = task
-        .await
-        .map_err(|e| ApiError::new(ErrorCode::Internal, format!("the apply ended early: {e}")))
-        .and_then(|r| r);
+    if let Some(backup) = &backup {
+        ctx.shared.log(format!(
+            ">>> TUNER: {id} written to {} (backup {})",
+            file.display(),
+            backup.display()
+        ));
+    }
+    let done = apply(ctx.clone(), i, id.clone(), body.force).await;
     let a = done.map_err(|e| {
-        let e = not_applied(e, &file, &backup);
+        let e = not_applied(e, &file, backup.as_deref());
         ctx.shared.log(format!(">>> TUNER ERROR: {}", e.message));
         e
     })?;
@@ -273,7 +279,7 @@ async fn change_params(
     Ok(json!({
         "profile": id,
         "dry_run": false,
-        "written": true,
+        "written": backup.is_some(),
         "applied": a.applied,
         "resident": a.applied,
         "change": a.change,
@@ -293,7 +299,12 @@ async fn params_route(
     Path(id): Path<String>,
     Json(body): Json<ParamsBody>,
 ) -> Response {
-    match change_params(ctx, id, body).await {
+    let task = tokio::spawn(change_params(ctx, id, body));
+    let done = task
+        .await
+        .map_err(|e| ApiError::new(ErrorCode::Internal, format!("the change ended early: {e}")))
+        .and_then(|r| r);
+    match done {
         Ok(v) => Json(v).into_response(),
         Err(e) => e.into_response(),
     }

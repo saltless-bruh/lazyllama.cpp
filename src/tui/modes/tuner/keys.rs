@@ -27,15 +27,22 @@ pub fn on_key(app: &mut App, key: &KeyEvent) -> Option<Action> {
         KeyCode::Delete | KeyCode::Backspace => change(app, None),
         KeyCode::Enter => return apply(app),
         KeyCode::Char('b') => match blocked(app) {
-            Some(why) => app.panels.tuner.messages = vec![why],
+            Some(why) => app.panels.tuner.say(vec![why]),
             None => app.panels.tuner.naming = Some(String::new()),
         },
         KeyCode::Char('p') => return next_profile(app),
+        KeyCode::PageDown => {
+            tuner.message_scroll = tuner.message_scroll.saturating_add(MESSAGE_PAGE)
+        }
+        KeyCode::PageUp => tuner.message_scroll = tuner.message_scroll.saturating_sub(MESSAGE_PAGE),
         KeyCode::Char('r') => return Some(Action::Fetch(Fetch::Tuner(tuner.wanted.clone()))),
         _ => {}
     }
     None
 }
+
+/// Lines one PgUp or PgDn moves the messages.
+const MESSAGE_PAGE: usize = 2;
 
 /// Why nothing can be changed now.
 fn blocked(app: &App) -> Option<String> {
@@ -63,7 +70,7 @@ fn kind_of(c: &ControlView) -> Kind {
 /// One step of the selected control; `None` sets it back to the default.
 fn change(app: &mut App, up: Option<bool>) {
     if let Some(why) = blocked(app) {
-        app.panels.tuner.messages = vec![why];
+        app.panels.tuner.say(vec![why]);
         return;
     }
     let tuner = &mut app.panels.tuner;
@@ -72,7 +79,7 @@ fn change(app: &mut App, up: Option<bool>) {
     };
     if !c.enabled {
         let why = c.reason.unwrap_or_else(|| "not supported".into());
-        tuner.messages = vec![format!("{}: {why}", c.param)];
+        tuner.say(vec![format!("{}: {why}", c.param)]);
         return;
     }
     let range = Range {
@@ -88,19 +95,32 @@ fn change(app: &mut App, up: Option<bool>) {
 /// Enter: ask to apply the unsaved edits. The confirmation and the call are not made here.
 fn apply(app: &mut App) -> Option<Action> {
     if let Some(why) = blocked(app) {
-        app.panels.tuner.messages = vec![why];
+        app.panels.tuner.say(vec![why]);
         return None;
     }
     let tuner = &mut app.panels.tuner;
-    if tuner.edits.is_empty() {
-        tuner.messages = vec!["nothing changed".into()];
+    if let Some(profile) = &tuner.waiting {
+        let why = format!(
+            "an apply of {profile} still waits for the daemon; press Enter again after its answer"
+        );
+        tuner.say(vec![why]);
+        return None;
+    }
+    let params = tuner.to_send();
+    if params.is_empty() {
+        tuner.say(vec!["nothing changed".into()]);
         return None;
     }
     let view = tuner.view()?;
+    let restart = view
+        .controls
+        .iter()
+        .any(|c| params.contains_key(&c.param) && c.scope == "runtime_restart");
     Some(Action::ApplyTuner {
         profile: view.profile.clone()?,
-        resident: view.resident == Some(true),
-        params: tuner.edits.clone(),
+        resident: view.resident,
+        restart,
+        params,
     })
 }
 

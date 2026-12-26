@@ -87,8 +87,12 @@ pub enum ViewReply {
         asked: Option<String>,
         result: Result<serde_json::Value, String>,
     },
-    /// `POST /admin/profile/{id}/params`.
-    Applied(Result<serde_json::Value, String>),
+    /// `POST /admin/profile/{id}/params`, with what was asked: the answer may come long after.
+    Applied {
+        profile: String,
+        sent: std::collections::BTreeMap<String, Option<serde_json::Value>>,
+        result: Result<serde_json::Value, String>,
+    },
     /// `POST /admin/profile/derive-baseline`.
     Derived(Result<serde_json::Value, String>),
 }

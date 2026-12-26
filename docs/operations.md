@@ -193,8 +193,9 @@ file as `<file>.bak`. Then:
   waits for active streams;
 - for any other profile no running model changes: the values take effect at its next load;
 - if the runtime cannot be brought to the new values, the answer says `written` and `NOT applied`,
-  with the reason and the backup path. Copy the backup over the file and run
-  `lazyllama config reload` to go back.
+  with the reason and the backup path. Press `Enter` again to retry, or copy the backup over
+  the file and run `lazyllama config reload` to go back;
+- on a runtime with no router every change restarts the process.
 
 The tuner is read-only for a v1 config (run `lazyllama config migrate` first), in external mode,
 and when the config names your own `router_ini`.

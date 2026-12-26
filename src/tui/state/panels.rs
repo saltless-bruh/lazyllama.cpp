@@ -8,6 +8,9 @@ use crate::tui::action::{Action, Fetch};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// Params by name as they are sent; `None` removes one.
+pub type Params = BTreeMap<String, Option<Value>>;
+
 #[derive(Debug, Default)]
 pub struct Panels {
     /// `GET /admin/runtimes`; `None` until the daemon answered.
@@ -29,9 +32,17 @@ pub struct TunerState {
     pub page: usize,
     pub selected: usize,
     /// Unsaved values by param; `None` removes the param.
-    pub edits: BTreeMap<String, Option<Value>>,
+    pub edits: Params,
     /// The ID being typed for a derived baseline.
     pub naming: Option<String>,
+    /// The profile whose apply waits for the daemon's answer.
+    pub waiting: Option<String>,
+    /// The profile the unsaved edits belong to.
+    pub edits_of: Option<String>,
+    /// What an apply that failed had sent, and for which profile.
+    pub unapplied: Option<(String, Params)>,
+    /// The first line of the messages that the screen shows.
+    pub message_scroll: usize,
     /// What the last action said.
     pub messages: Vec<String>,
 }
@@ -74,11 +85,48 @@ impl TunerState {
         }
     }
 
+    /// What Enter sends: the edits, and the params of a failed apply that the file holds now
+    /// but the runtime may not.
+    pub fn to_send(&self) -> Params {
+        let Some(view) = self.view() else {
+            return Params::new();
+        };
+        let held = |name: &str, value: &Option<Value>| {
+            view.controls
+                .iter()
+                .any(|c| c.param == name && &c.value == value)
+        };
+        let mut out: Params = self
+            .unapplied
+            .iter()
+            .filter(|(profile, _)| view.profile.as_ref() == Some(profile))
+            .flat_map(|(_, sent)| sent.iter())
+            .filter(|(name, value)| held(name, value))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        out.extend(self.edits.clone());
+        out
+    }
+
+    /// Say something new; the screen starts at its first line.
+    pub fn say(&mut self, lines: Vec<String>) {
+        self.messages = lines;
+        self.message_scroll = 0;
+    }
+
     fn take_view(&mut self, result: Result<Value, String>) {
         let view =
             result.and_then(|v| serde_json::from_value::<TunerView>(v).map_err(|e| e.to_string()));
         if let Ok(v) = &view {
             self.wanted.clone_from(&v.profile);
+            // edits never move to another profile
+            if self.edits_of != v.profile {
+                if let (Some(old), false) = (&self.edits_of, self.edits.is_empty()) {
+                    self.say(vec![format!("unsaved edits of {old} were dropped")]);
+                }
+                self.edits.clear();
+                self.edits_of.clone_from(&v.profile);
+            }
             // an edit that the file now holds is saved
             self.edits.retain(|param, edit| {
                 v.controls
@@ -92,21 +140,38 @@ impl TunerState {
             .min(self.page_controls().len().saturating_sub(1));
     }
 
-    fn applied(&mut self, result: Result<Value, String>) -> Option<String> {
+    /// The answer to the apply of `profile` that sent `sent`; it may come long after, so only
+    /// that profile's edits of those values are done with.
+    fn applied(
+        &mut self,
+        profile: String,
+        sent: Params,
+        result: Result<Value, String>,
+    ) -> Option<String> {
+        if self.waiting.as_ref() == Some(&profile) {
+            self.waiting = None;
+        }
         match result {
             Ok(v) => {
                 let text = |k: &str| v[k].as_str().map(str::to_string);
-                self.messages = text("statement").into_iter().collect();
-                if let Some(file) = text("file") {
-                    let backup = text("backup").unwrap_or_else(|| "n/a".into());
-                    self.messages
-                        .push(format!("written: {file} (backup {backup})"));
+                let mut said: Vec<String> = text("statement")
+                    .map(|s| format!("{profile}: {s}"))
+                    .into_iter()
+                    .collect();
+                if let (Some(file), Some(backup)) = (text("file"), text("backup")) {
+                    said.push(format!("written: {file} (backup {backup})"));
                 }
-                self.edits.clear();
+                self.say(said);
+                if self.edits_of.as_ref() == Some(&profile) {
+                    self.edits.retain(|k, v| sent.get(k) != Some(v));
+                }
+                self.unapplied = None;
                 None
             }
             Err(message) => {
-                self.messages = vec![message.clone()];
+                let message = format!("{profile}: {message}");
+                self.say(vec![message.clone()]);
+                self.unapplied = Some((profile, sent));
                 Some(message)
             }
         }
@@ -116,12 +181,13 @@ impl TunerState {
         let v = match result {
             Ok(v) => v,
             Err(message) => {
-                self.messages = vec![message.clone()];
+                self.say(vec![message.clone()]);
                 return Some(message);
             }
         };
         let text = |v: &Value| v.as_str().unwrap_or("n/a").to_string();
         let gaps = v["not_expressed"].as_array().cloned().unwrap_or_default();
+        self.message_scroll = 0;
         self.messages = vec![format!(
             "baseline {} derived from {}{}",
             text(&v["derived"]),
@@ -196,9 +262,13 @@ impl App {
                 }
                 None
             }
-            ViewReply::Applied(r) => {
+            ViewReply::Applied {
+                profile,
+                sent,
+                result,
+            } => {
                 self.panels.stale = true;
-                self.panels.tuner.applied(r)
+                self.panels.tuner.applied(profile, sent, result)
             }
             ViewReply::Derived(r) => {
                 self.panels.stale = true;

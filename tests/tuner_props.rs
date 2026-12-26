@@ -4,9 +4,9 @@
 use lazyllama::config::param_write::{Changes, splice};
 use lazyllama::config::v2::Profile;
 use lazyllama::model::controls::{CONTROLS, Control, PAGES, Page, Range, step_value};
-use lazyllama::model::params::{self, Kind};
-use lazyllama::runtime::capability::CapabilitySet;
+use lazyllama::model::params::{self, Kind, baseline_gaps};
 use lazyllama::runtime::capability::from_help;
+use lazyllama::runtime::capability::{Capability, CapabilitySet, Provenance};
 use lazyllama::runtime::resolved::resolve_args_with;
 use lazyllama::runtime::validate::param_support;
 use proptest::prelude::*;
@@ -290,16 +290,26 @@ proptest! {
         };
         prop_assert_eq!(comments(&new), comments(&old), "{}\n---\n{}", old, new);
 
-        // lines that name no changed key are byte for byte the same, in the same order
+        // lines that set no changed key are byte for byte the same, in the same order
+        let key_of = |l: &str| {
+            let name = l.split('=').next().unwrap_or_default().trim();
+            name.rsplit('.').next().unwrap_or_default().to_string()
+        };
         let untouched = |t: &str| -> Vec<String> {
             t.split_inclusive('\n')
                 .filter(|l| !l.trim_start().starts_with('#'))
-                .filter(|l| !changes.keys().any(|k| l.contains(k.as_str())))
-                .filter(|l| !l.starts_with("A = {"))
+                .filter(|l| !changes.contains_key(&key_of(l)) && !l.starts_with("A = {"))
                 .map(str::to_string)
                 .collect()
         };
         prop_assert_eq!(untouched(&new), untouched(&old), "{}\n---\n{}", old, new);
+
+        // in an inline table the entries that did not change keep their bytes
+        for (k, l) in KEYS.iter().zip(&have) {
+            if let (Some((v, _)), false, Style::Inline) = (l, changes.contains_key(*k), style) {
+                prop_assert!(new.contains(&format!(", {k} = {v}")), "{k}: {new}");
+            }
+        }
 
         // a value that is only replaced keeps its line's spacing and comment
         for (k, v) in &changes {
@@ -346,4 +356,68 @@ fn the_writer_keeps_the_edge_layouts() {
         assert_eq!(edit(old, "A", &set(key, 2)).unwrap(), new, "{old:?}");
     }
     assert!(edit("[profiles.A]\nk = 1\n", "Z", &set("k", 2)).is_err());
+}
+
+/// Every way a derived baseline can leave an optimization on is listed with why.
+///
+/// Verifies: REQ-PROF-006/AC1, REQ-PROF-006/AC2
+#[test]
+fn baseline_gaps_names_each_optimization_that_stays_on() {
+    let none = BTreeMap::new();
+    let profile = |extra: &str| -> Profile { toml::from_str(&format!("{BASE}{extra}")).unwrap() };
+    let async_cpu = |variant: Option<&str>| {
+        CapabilitySet::from_entries([(
+            "async_cpu_split".to_string(),
+            Capability {
+                present: true,
+                variant: variant.map(String::from),
+                provenance: Provenance::Override,
+                evidence: None,
+            },
+        )])
+    };
+    let names = |gaps: &[(&'static str, String)]| -> Vec<&'static str> {
+        gaps.iter().map(|g| g.0).collect()
+    };
+    let caps = from_help("-c, --ctx-size N   context\n", "version: 1 (abc)");
+    let env = BTreeMap::from([("GGML_CUDA_REGISTER_HOST".to_string(), "1".to_string())]);
+    let gaps = baseline_gaps(&profile(""), &caps, &env);
+    assert_eq!(names(&gaps), ["host_register"], "{gaps:?}");
+    assert!(gaps[0].1.contains("GGML_CUDA_REGISTER_HOST"), "{gaps:?}");
+
+    let gaps = baseline_gaps(&profile("cache_type_k = \"f16\"\n"), &caps, &none);
+    assert_eq!(names(&gaps), ["cache_type_k"], "{gaps:?}");
+    assert!(
+        gaps[0].1.contains("does not list --cache-type-k"),
+        "{gaps:?}"
+    );
+
+    let gaps = baseline_gaps(&profile(""), &async_cpu(None), &none);
+    assert_eq!(names(&gaps), ["async_cpu"], "{gaps:?}");
+    assert!(gaps[0].1.contains("not known"), "{gaps:?}");
+
+    let gaps = baseline_gaps(&profile(""), &async_cpu(Some("default-on")), &none);
+    assert_eq!(names(&gaps), ["async_cpu"], "{gaps:?}");
+    assert!(gaps[0].1.contains("does not list it"), "{gaps:?}");
+
+    assert!(baseline_gaps(&profile(""), &async_cpu(Some("default-off")), &none).is_empty());
+    assert!(baseline_gaps(&profile(""), &full_caps(), &none).is_empty());
+}
+
+/// A number that is not set stays at the default on Left: a limit is not a value to write.
+///
+/// Verifies: REQ-TUI-004/AC1, INV-18
+#[test]
+fn left_on_an_unset_number_keeps_the_default() {
+    for c in CONTROLS {
+        let spec = params::lookup(c.param).unwrap();
+        if matches!(spec.kind, Kind::Int { .. } | Kind::Float) {
+            let range = Range {
+                kind: spec.kind,
+                step: c.step,
+                choices: &[],
+            };
+            assert_eq!(step_value(range, None, false), None, "{}", c.param);
+        }
+    }
 }

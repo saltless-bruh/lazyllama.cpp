@@ -10,11 +10,12 @@ pub(crate) mod tests {
 
     use super::{draw, process_bottom_line, process_row};
     use crate::app::App;
+    use crate::config::v2::Profile;
     use crate::events::ViewReply;
-    use crate::model::controls::CONTROLS;
-    use crate::model::params::{Kind, lookup};
-    use crate::model::views::{ControlView, TunerView, ValueKind};
+    use crate::model::views::TunerView;
     use crate::process::ProcessInfo;
+    use crate::runtime::capability::from_help;
+    use crate::runtime::tuner_controls::controls_of;
     use crate::tui::state::Screen;
     use ratatui::widgets::ListState;
     use ratatui::{Terminal, backend::TestBackend};
@@ -120,57 +121,47 @@ pub(crate) mod tests {
         insta::assert_snapshot!("deck_hot_swap", render(&mut app, 100, 30));
     }
 
-    /// The daemon's tuner answer for `fixture()`'s first profile: every control of the table,
-    /// some set, `draft_model` and `rope_freq_base` not supported.
+    /// What the runtime of the fixture lists: no draft model, no MTP, no rope frequency base.
+    const HELP: &str = "
+-c,    --ctx-size N                     context
+-ngl,  --n-gpu-layers N                 layers
+-ot,   --override-tensor <pattern>      override
+-t,    --threads N                      threads
+-tb,   --threads-batch N                batch threads
+-b,    --batch-size N                   batch
+-ub,   --ubatch-size N                  ubatch
+       --mlock                          keep in RAM
+       --no-mmap                        do not map
+-fa,   --flash-attn [on|off|auto]       flash attention
+-ctk,  --cache-type-k TYPE              allowed values: f16, q8_0
+-ctv,  --cache-type-v TYPE              allowed values: f16, q8_0
+       --context-shift                  context shift
+       --rope-freq-scale N              frequency scale
+-np,   --parallel N                     slots
+-cb,   --cont-batching                  continuous batching
+       --no-cont-batching               one batch at a time
+       --jinja                          jinja
+       --models-preset PATH             preset
+       --models-max N                   models
+";
+
+    /// The daemon's tuner answer for `fixture()`'s first profile, made by the daemon's own
+    /// view code from `HELP`, so that it is a state the daemon can report.
     pub(crate) fn tuner_view(read_only: Option<&str>) -> serde_json::Value {
-        let controls: Vec<ControlView> = CONTROLS
-            .iter()
-            .filter_map(|c| {
-                let spec = lookup(c.param)?;
-                let (kind, choices): (ValueKind, &[&str]) = match spec.kind {
-                    Kind::Int { .. } => (ValueKind::Int, &[]),
-                    Kind::Float => (ValueKind::Float, &[]),
-                    Kind::Bool => (ValueKind::Bool, &[]),
-                    Kind::Enum => (ValueKind::Enum, &["f16", "q8_0"]),
-                    Kind::Path => (ValueKind::Path, &["/m/a.gguf"]),
-                    Kind::List => (ValueKind::List, &[]),
-                };
-                let reason = match c.param {
-                    "draft_model" => Some("needs the draft_model capability, not detected"),
-                    "rope_freq_base" => Some("--rope-freq-base is not listed by --help"),
-                    "override_tensor" => Some("a list: edit in the config file"),
-                    _ => None,
-                };
-                let value = match c.param {
-                    "ngl" => Some(json!(33)),
-                    "override_tensor" => Some(json!(["exps=CPU"])),
-                    "ctx_size" => Some(json!(8192)),
-                    "cache_type_k" => Some(json!("q8_0")),
-                    "jinja" => Some(json!(true)),
-                    _ => None,
-                };
-                Some(ControlView {
-                    param: c.param.into(),
-                    page: c.page,
-                    kind,
-                    step: c.step,
-                    min: matches!(spec.kind, Kind::Int { .. }).then_some(0),
-                    max: matches!(spec.kind, Kind::Int { .. }).then_some(i64::MAX),
-                    scope: "model_reload".into(),
-                    value,
-                    enabled: reason.is_none(),
-                    reason: reason.map(str::to_string),
-                    choices: choices.iter().map(|c| c.to_string()).collect(),
-                })
-            })
-            .collect();
+        let profile: Profile = toml::from_str(
+            "runtime = \"main\"\nmodel = \"/m/a.gguf\"\nngl = 33\nctx_size = 8192\n\
+             override_tensor = [\"exps=CPU\"]\ncache_type_k = \"q8_0\"\njinja = true\n",
+        )
+        .unwrap();
+        let caps = Ok(from_help(HELP, "version: 1 (abc)"));
         json!(TunerView {
             profile: Some("A_STD".into()),
             profiles: vec!["A_STD".into(), "B".into()],
             runtime: Some("main".into()),
             read_only: read_only.map(str::to_string),
             resident: Some(true),
-            controls,
+            resident_reason: None,
+            controls: controls_of(&profile, &caps, &["/m/a.gguf".to_string()]),
         })
     }
 
@@ -228,6 +219,7 @@ pub(crate) mod tests {
                 "running_build": {
                     "server": "/opt/llama/old/llama-server", "binary_sha256": "aa01",
                     "commit": null, "differs_from_configured": true,
+                    "binary_sha256_source": "file", "commit_source": "no git tree",
                 },
             }, {
                 "id": "next", "type": "llama.cpp", "server": "/nope/llama-server",

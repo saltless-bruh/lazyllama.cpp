@@ -2,15 +2,16 @@
 //! whether the running build is the configured one. A value that the daemon does not have is
 //! `n/a` with the reason (INV-18).
 use crate::tui::state::App;
+use crate::tui::widgets::wrap::wrap;
 use ratatui::{
     Frame,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Paragraph},
 };
 use serde_json::Value;
 
-pub fn render(f: &mut Frame, app: &App) {
+pub fn render(f: &mut Frame, app: &mut App) {
     let lines = match &app.panels.runtimes {
         None => vec![Line::from("asking the daemon...")],
         Some(Err(e)) => vec![Line::from(e.clone())],
@@ -21,11 +22,28 @@ pub fn render(f: &mut Frame, app: &App) {
         .title_bottom(" [Up/Dn] scroll  [r] refresh  [Esc] back ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Cyan));
+    let width = usize::from(f.area().width.saturating_sub(2));
+    let height = usize::from(f.area().height.saturating_sub(2));
+    let lines = wrapped(lines, width);
+    let last = u16::try_from(lines.len().saturating_sub(height)).unwrap_or(u16::MAX);
+    app.panels.runtime_scroll = app.panels.runtime_scroll.min(last);
     let text = Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
         .scroll((app.panels.runtime_scroll, 0))
         .block(block);
     f.render_widget(text, f.area());
+}
+
+/// The lines as the screen will show them, so that the scroll has an end.
+fn wrapped(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
+    lines
+        .into_iter()
+        .flat_map(|line| {
+            let style = line.spans.first().map(|s| s.style).unwrap_or_default();
+            wrap(&line.to_string(), width)
+                .into_iter()
+                .map(move |l| Line::from(Span::styled(l, style)))
+        })
+        .collect()
 }
 
 fn field(name: &str, value: String) -> Line<'static> {
@@ -71,8 +89,9 @@ fn runtime(r: &Value) -> Vec<Line<'static>> {
         format!("{} ({active})", text(&r["id"])),
         style,
     ))];
-    out.push(field("backend", text(&r["type"])));
-    out.push(field("binary", text(&r["server"])));
+    let config = Value::from("not reported by the daemon");
+    out.push(field("backend", measured(&r["type"], &config)));
+    out.push(field("binary", measured(&r["server"], &config)));
     let f = &r["fingerprint"];
     if f.is_null() {
         let why = r["reason"].as_str().unwrap_or("not probed");
@@ -106,11 +125,14 @@ fn running(live: &Value) -> String {
     match live["differs_from_configured"].as_bool() {
         None => "n/a: no process of this runtime is running".to_string(),
         Some(false) => "the configured build".to_string(),
-        Some(true) => format!(
-            "DIFFERS from the configured build: {} (sha256 {}, commit {})",
-            live["server"].as_str().unwrap_or("n/a"),
-            live["binary_sha256"].as_str().unwrap_or("n/a"),
-            live["commit"].as_str().unwrap_or("n/a"),
-        ),
+        Some(true) => {
+            let of = |key: &str| measured(&live[key], &live[&format!("{key}_source")]);
+            format!(
+                "DIFFERS from the configured build: {} (sha256 {}, commit {})",
+                measured(&live["server"], &Value::from("not reported by the daemon")),
+                of("binary_sha256"),
+                of("commit"),
+            )
+        }
     }
 }

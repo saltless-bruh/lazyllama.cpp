@@ -1,14 +1,10 @@
 //! The tuner's read routes (REQ-TUI-003, -004): `GET /admin/tuner` (the controls of one
 //! profile) and `GET /admin/models` (F3).
 use super::super::admin::AdminCtx;
-use super::tuner::{caps_of, read_only, reloader, scope_name};
-use crate::config::Profile;
+use super::tuner::{caps_of, read_only, reloader};
 use crate::error::{ApiError, ErrorCode};
-use crate::model::controls::{CONTROLS, Control};
-use crate::model::params::{self, Kind};
-use crate::model::views::{ControlView, ModelRow, TunerView, ValueKind};
-use crate::runtime::capability::CapabilitySet;
-use crate::runtime::validate;
+use crate::model::views::{ModelRow, TunerView};
+use crate::runtime::tuner_controls::controls_of;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, routing::get};
@@ -19,67 +15,6 @@ pub(super) fn routes() -> axum::Router<Arc<AdminCtx>> {
     axum::Router::new()
         .route("/admin/tuner", get(view))
         .route("/admin/models", get(models))
-}
-
-/// The values a control offers, or why it offers none.
-fn choices(
-    kind: Kind,
-    flag: Option<&str>,
-    caps: &CapabilitySet,
-    models: &[String],
-) -> Result<Vec<String>, String> {
-    match kind {
-        Kind::Enum => flag
-            .and_then(|f| caps.choices(f))
-            .map(<[String]>::to_vec)
-            .ok_or_else(|| {
-                format!(
-                    "the runtime's help lists no values for {}",
-                    flag.unwrap_or("this setting")
-                )
-            }),
-        Kind::Path if models.is_empty() => Err("no model file is known".into()),
-        Kind::Path => Ok(models.to_vec()),
-        Kind::List => Err("a list: edit in the config file".into()),
-        Kind::Int { .. } | Kind::Float | Kind::Bool => Ok(Vec::new()),
-    }
-}
-
-fn control_view(
-    c: &Control,
-    p: &Profile,
-    caps: &Result<CapabilitySet, String>,
-    models: &[String],
-) -> Option<ControlView> {
-    let spec = params::lookup(c.param)?;
-    let offered = caps.as_ref().map_err(Clone::clone).and_then(|caps| {
-        let flag = validate::param_support(spec, caps)?;
-        choices(spec.kind, flag, caps, models)
-    });
-    let (kind, min, max) = match spec.kind {
-        Kind::Int { min, max } => (ValueKind::Int, Some(min), Some(max)),
-        Kind::Float => (ValueKind::Float, None, None),
-        Kind::Bool => (ValueKind::Bool, None, None),
-        Kind::Enum => (ValueKind::Enum, None, None),
-        Kind::Path => (ValueKind::Path, None, None),
-        Kind::List => (ValueKind::List, None, None),
-    };
-    Some(ControlView {
-        param: c.param.to_string(),
-        page: c.page,
-        kind,
-        step: c.step,
-        min,
-        max,
-        scope: scope_name(spec.scope).to_string(),
-        value: p
-            .params
-            .get(c.param)
-            .and_then(|v| serde_json::to_value(v).ok()),
-        enabled: offered.is_ok(),
-        reason: offered.as_ref().err().cloned(),
-        choices: offered.unwrap_or_default(),
-    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,8 +38,9 @@ async fn view(State(ctx): State<Arc<AdminCtx>>, Query(q): Query<ViewQuery>) -> R
         profile: id.clone(),
         profiles: ids,
         runtime: None,
-        read_only: read_only(&ctx, &reload, &cfg).await.map(str::to_string),
+        read_only: read_only(&ctx, &reload, &cfg).await,
         resident: None,
+        resident_reason: None,
         controls: Vec::new(),
     };
     if let Some((id, p)) = id.and_then(|id| cfg.profiles.get_key_value(&id)) {
@@ -117,14 +53,15 @@ async fn view(State(ctx): State<Arc<AdminCtx>>, Query(q): Query<ViewQuery>) -> R
         models.sort();
         models.dedup();
         out.runtime = Some(p.runtime.clone());
-        if let Some(i) = ctx.runtime.as_ref().and_then(|r| r.instances()) {
-            // `None` when the router cannot be listed: not known, not "no"
-            out.resident = i.holds(id).await.ok();
+        match ctx.runtime.as_ref().and_then(|r| r.instances()) {
+            Some(i) => match i.holds(id).await {
+                Ok(held) => out.resident = Some(held),
+                // not known, not "no"
+                Err(e) => out.resident_reason = Some(format!("cannot list the runtime: {e}")),
+            },
+            None => out.resident_reason = Some("this daemon does not run the runtime".into()),
         }
-        out.controls = CONTROLS
-            .iter()
-            .filter_map(|c| control_view(c, p, &caps, &models))
-            .collect();
+        out.controls = controls_of(p, &caps, &models);
     }
     Json(out).into_response()
 }

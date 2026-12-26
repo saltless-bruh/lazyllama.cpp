@@ -108,6 +108,7 @@ mod tests {
     use crate::tui::events::apply_event;
     use crate::ui::tests::{tuner_fixture, tuner_view};
     use crossterm::event::KeyModifiers;
+    use ratatui::{Terminal, backend::TestBackend};
 
     /// Same constructor values as `ui::tests::fixture`; history is reset because `App::new`
     /// reads it from XDG state.
@@ -280,8 +281,9 @@ mod tests {
                 profile,
                 params,
                 resident,
+                ..
             }) => {
-                assert_eq!((profile.as_str(), resident), ("A_STD", true));
+                assert_eq!((profile.as_str(), resident), ("A_STD", Some(true)));
                 let got: Vec<_> = params.into_iter().collect();
                 assert_eq!(
                     got,
@@ -389,9 +391,21 @@ mod tests {
     fn a_refused_apply_is_shown_and_logged_and_a_late_view_is_dropped() {
         let mut app = tuner_fixture(None);
         press(&mut app, KeyCode::Right);
-        app.apply_view(ViewReply::Applied(Err("written but NOT applied".into())));
-        assert_eq!(app.panels.tuner.messages, ["written but NOT applied"]);
-        assert!(app.logs.back().unwrap().contains("TUNER ERROR: written"));
+        app.apply_view(applied_reply(
+            "A_STD",
+            &[("ngl", Some(34))],
+            Err("written but NOT applied".into()),
+        ));
+        assert_eq!(
+            app.panels.tuner.messages,
+            ["A_STD: written but NOT applied"]
+        );
+        assert!(
+            app.logs
+                .back()
+                .unwrap()
+                .contains("TUNER ERROR: A_STD: written")
+        );
         assert_eq!(app.panels.tuner.edits.len(), 1, "the edit is kept");
         press(&mut app, KeyCode::Char('p')); // now asks for B
         app.apply_view(ViewReply::Tuner {
@@ -399,6 +413,266 @@ mod tests {
             result: Ok(tuner_view(None)),
         });
         assert!(app.panels.tuner.view.is_none(), "a late answer for A_STD");
+    }
+
+    /// What the screen shows.
+    fn screen_text(app: &mut App, w: u16, h: u16) -> String {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| crate::tui::draw(f, app)).unwrap();
+        format!("{}", t.backend())
+    }
+
+    fn view_with(app: &mut App, edit: impl Fn(&mut serde_json::Value)) {
+        let mut v = tuner_view(None);
+        edit(&mut v);
+        app.apply_view(ViewReply::Tuner {
+            asked: app.panels.tuner.wanted.clone(),
+            result: Ok(v),
+        });
+    }
+
+    fn scopes(v: &mut serde_json::Value, scope: &str) {
+        for c in v["controls"].as_array_mut().unwrap() {
+            c["scope"] = scope.into();
+        }
+    }
+
+    /// Verifies: REQ-TUI-013/AC1, REQ-PROF-003/AC2, INV-18
+    #[test]
+    fn the_confirmation_names_a_reload_a_restart_or_that_it_cannot_tell() {
+        use serde_json::Value;
+        for (resident, scope, says) in [
+            (Value::Bool(true), "model_reload", "reload the model ("),
+            (
+                Value::Bool(true),
+                "runtime_restart",
+                "restart the runtime (",
+            ),
+            (
+                Value::Null,
+                "model_reload",
+                "may reload the model or restart",
+            ),
+            (
+                Value::Bool(false),
+                "model_reload",
+                "no running model changes",
+            ),
+        ] {
+            let mut app = tuner_fixture(None);
+            view_with(&mut app, |v| {
+                v["resident"] = resident.clone();
+                scopes(v, scope);
+            });
+            press(&mut app, KeyCode::Right);
+            press(&mut app, KeyCode::Enter);
+            let screen = screen_text(&mut app, 100, 30);
+            assert!(screen.contains(says), "{resident} {scope}: {screen}");
+        }
+    }
+
+    /// Enter on the fixture with `ngl` changed to 34, confirmed.
+    fn sent_an_apply(app: &mut App) {
+        press(app, KeyCode::Right);
+        let asked = press(app, KeyCode::Enter);
+        assert!(matches!(
+            confirmed(app, asked),
+            Some(Action::ApplyTuner { .. })
+        ));
+    }
+
+    /// Verifies: REQ-TUI-004/AC3
+    #[test]
+    fn a_late_answer_touches_only_its_own_profile_and_what_it_sent() {
+        let mut app = tuner_fixture(None);
+        sent_an_apply(&mut app);
+        press(&mut app, KeyCode::Char('p')); // B, while A's apply waits
+        view_with(&mut app, |v| v["profile"] = "B".into());
+        press(&mut app, KeyCode::Right);
+        app.apply_view(applied_reply(
+            "A_STD",
+            &[("ngl", Some(34))],
+            Ok(serde_json::json!({ "statement": "reload the model" })),
+        ));
+        assert_eq!(app.panels.tuner.edits.len(), 1, "B's edit is kept");
+        assert_eq!(app.panels.tuner.messages, ["A_STD: reload the model"]);
+
+        // the same profile: what was edited during the wait stays
+        let mut app = tuner_fixture(None);
+        sent_an_apply(&mut app);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Right); // threads, during the wait
+        app.apply_view(applied_reply(
+            "A_STD",
+            &[("ngl", Some(34))],
+            Ok(serde_json::json!({ "statement": "reload the model" })),
+        ));
+        let left: Vec<&String> = app.panels.tuner.edits.keys().collect();
+        assert_eq!(left, ["threads"]);
+    }
+
+    /// Verifies: REQ-TUI-004/AC3, REQ-TUI-013/AC1
+    #[test]
+    fn a_second_apply_waits_for_the_first_and_the_screen_says_why() {
+        let mut app = tuner_fixture(None);
+        sent_an_apply(&mut app);
+        press(&mut app, KeyCode::Right); // another change clears old messages
+        assert!(screen_text(&mut app, 100, 30).contains("applying A_STD"));
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+        assert!(app.pending_disruption.is_none());
+        let said = app.panels.tuner.messages.join(" ");
+        assert!(said.contains("still waits"), "{said}");
+        app.apply_view(applied_reply(
+            "A_STD",
+            &[("ngl", Some(34))],
+            Ok(serde_json::json!({ "statement": "done" })),
+        ));
+        assert!(!screen_text(&mut app, 100, 30).contains("applying A_STD"));
+        assert!(press(&mut app, KeyCode::Enter).is_some());
+    }
+
+    /// Verifies: REQ-TUI-004/AC3
+    #[test]
+    fn edits_do_not_move_to_another_profile() {
+        let mut app = tuner_fixture(None);
+        press(&mut app, KeyCode::Right);
+        // a reload removed A_STD and the daemon answers with another profile
+        view_with(&mut app, |v| v["profile"] = "B".into());
+        assert!(app.panels.tuner.edits.is_empty());
+        let said = app.panels.tuner.messages.join(" ");
+        assert!(said.contains("A_STD"), "{said}");
+    }
+
+    /// Verifies: REQ-TUI-004/AC3, REQ-ERR-005/AC1
+    #[test]
+    fn a_change_that_was_written_but_not_applied_can_be_sent_again() {
+        let mut app = tuner_fixture(None);
+        sent_an_apply(&mut app);
+        app.apply_view(applied_reply(
+            "A_STD",
+            &[("ngl", Some(34))],
+            Err("written but NOT applied".into()),
+        ));
+        view_with(&mut app, |v| v["controls"][0]["value"] = 34.into());
+        let asked = press(&mut app, KeyCode::Enter);
+        match confirmed(&mut app, asked) {
+            Some(Action::ApplyTuner { params, .. }) => {
+                let got: Vec<_> = params.into_iter().collect();
+                assert_eq!(got, [("ngl".to_string(), Some(34.into()))]);
+            }
+            _ => panic!("expected the same params again"),
+        }
+    }
+
+    /// Verifies: REQ-TUI-004/AC2, REQ-MIG-007/AC4
+    #[test]
+    fn the_tuner_fits_80_columns_and_keeps_the_selected_control_in_view() {
+        let why = "read-only: the operator's router_ini holds the model settings; run \
+                   `lazyllama config migrate` first";
+        for (h, read_only) in [(24, None), (16, None), (16, Some(why))] {
+            for page in 0..4 {
+                let mut app = tuner_fixture(read_only);
+                app.panels.tuner.page = page;
+                let params: Vec<String> = app
+                    .panels
+                    .tuner
+                    .page_controls()
+                    .iter()
+                    .map(|c| c.param.clone())
+                    .collect();
+                for (i, param) in params.iter().enumerate() {
+                    app.panels.tuner.selected = i;
+                    let screen = screen_text(&mut app, 80, h);
+                    let row = screen
+                        .lines()
+                        .find(|l| l.contains(&format!("> {param} ")))
+                        .unwrap_or_else(|| panic!("{h} rows: {param} not in view\n{screen}"));
+                    // one row holds the whole control: nothing wrapped
+                    assert!(row.contains("[model reload]"), "{h} rows: {row}");
+                }
+            }
+        }
+    }
+
+    /// Verifies: REQ-TUI-005/AC1
+    #[test]
+    fn the_help_screen_names_the_tuner_keys() {
+        let mut app = app();
+        app.show_help = true;
+        let screen = screen_text(&mut app, 100, 30);
+        for key in ["[Del]", "[b]", "[p]", "[r]", "[PgUp/PgDn] messages"] {
+            assert!(screen.contains(key), "{key}: {screen}");
+        }
+    }
+
+    /// Verifies: REQ-TUI-003/AC1, REQ-PROF-006/AC2
+    #[test]
+    fn long_lists_can_be_read_to_the_end_and_no_further() {
+        let mut app = tuner_fixture(None);
+        app.panels.tuner.messages = (1..=12).map(|n| format!("gap number {n}")).collect();
+        assert!(!screen_text(&mut app, 80, 24).contains("gap number 12"));
+        for _ in 0..30 {
+            press(&mut app, KeyCode::PageDown);
+        }
+        assert!(screen_text(&mut app, 80, 24).contains("gap number 12"));
+        press(&mut app, KeyCode::PageUp);
+        assert!(
+            screen_text(&mut app, 80, 24).contains("gap number 7"),
+            "one press leaves the end"
+        );
+
+        let mut app = self::app();
+        press(&mut app, KeyCode::F(2));
+        let rows: Vec<serde_json::Value> = (1..=6)
+            .map(|n| {
+                serde_json::json!({ "id": format!("rt{n}"), "fingerprint": null,
+                    "running_build": null })
+            })
+            .collect();
+        app.apply_view(ViewReply::Runtimes(Ok(
+            serde_json::json!({ "runtimes": rows }),
+        )));
+        for _ in 0..200 {
+            press(&mut app, KeyCode::Down);
+        }
+        let screen = screen_text(&mut app, 80, 16);
+        assert!(screen.contains("rt6"), "{screen}");
+        press(&mut app, KeyCode::Up);
+        assert_ne!(screen_text(&mut app, 80, 16), screen, "no dead key presses");
+    }
+
+    /// Controls that need the same capability are supported or not together.
+    ///
+    /// Verifies: REQ-TUI-004/AC2
+    #[test]
+    fn the_snapshot_fixture_is_a_state_the_daemon_can_report() {
+        use crate::model::params::lookup;
+        let v = tuner_view(None);
+        let mut by_capability: std::collections::HashMap<&str, bool> = Default::default();
+        for c in v["controls"].as_array().unwrap() {
+            let spec = lookup(c["param"].as_str().unwrap()).unwrap();
+            let Some(cap) = spec.capability else { continue };
+            let enabled = c["enabled"] == true;
+            if let Some(other) = by_capability.insert(cap, enabled) {
+                assert_eq!(other, enabled, "{cap}");
+            }
+        }
+    }
+
+    fn applied_reply(
+        profile: &str,
+        sent: &[(&str, Option<i64>)],
+        result: Result<serde_json::Value, String>,
+    ) -> ViewReply {
+        ViewReply::Applied {
+            profile: profile.into(),
+            sent: sent
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.map(Into::into)))
+                .collect(),
+            result,
+        }
     }
 
     /// Verifies: REQ-ARCH-007/AC1 — 5a04cbe main.rs:573-583 (Enter sends, history capped at 10)

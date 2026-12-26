@@ -2,7 +2,7 @@
 mod panels;
 mod processes;
 use crate::process::{ProcessInfo, Target};
-pub use panels::{Panels, TunerState};
+pub use panels::{Panels, Params, TunerState};
 use ratatui::widgets::ListState;
 use std::collections::{HashMap, VecDeque};
 

@@ -37,6 +37,22 @@ impl Instances {
         caps_for(self, runtime, id).await
     }
 
+    /// The preflight of `profile apply` on `next`, the config as it would be: every profile
+    /// of the env group of `id`, so that a change is not written when the start would fail.
+    pub fn preflight_change(
+        &self,
+        next: &ConfigV2,
+        id: &str,
+        caps: &CapabilitySet,
+    ) -> Result<(), SwitchError> {
+        let p = next
+            .profiles
+            .get(id)
+            .ok_or_else(|| SwitchError::UnknownProfile(id.to_string()))?;
+        let unit = self.unit_for(&p.runtime, Some(id)).map_err(refuse)?;
+        self.preflight_with(next, &unit, caps).map_err(refuse)
+    }
+
     /// The ids the running router has loaded or is loading.
     async fn held_by_router(&self) -> Result<Vec<String>, String> {
         let listing = self.listing("", LISTING).await?;

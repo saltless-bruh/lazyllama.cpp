@@ -40,7 +40,13 @@ pub fn dispatch(action: Action, app: &mut App, ctx: &DispatchCtx) {
         } => {
             let path = format!("/admin/profile/{}/params", encoded(&profile));
             let body = json!({ "params": params });
-            ask(ctx, Call::Apply(path, body), ViewReply::Applied);
+            ask(ctx, Call::Apply(path, body), move |result| {
+                ViewReply::Applied {
+                    profile,
+                    sent: params,
+                    result,
+                }
+            });
         }
         Action::DeriveBaseline { profile, new_id } => {
             let body = json!({ "profile": profile, "as": new_id });

@@ -216,6 +216,14 @@ fn running_build(live: &Pinned, def: &RuntimeDef, configured: Option<&RuntimeFac
         "server": live.executable,
         "binary_sha256": f.and_then(|f| f.server_sha256.value.clone()),
         "commit": f.and_then(|f| f.commit.value.clone()),
+        "binary_sha256_source": f.map_or_else(
+            || "the running build was not fingerprinted".to_string(),
+            |f| f.server_sha256.source.to_string(),
+        ),
+        "commit_source": f.map_or_else(
+            || "the running build was not fingerprinted".to_string(),
+            |f| f.commit.source.to_string(),
+        ),
         "differs_from_configured":
             live.differs(&def.server, configured.map(|c| &c.fingerprint)),
     })

@@ -22,6 +22,8 @@ const MORE_HELP: &str = "
                                         allowed values: f32, f16, q8_0, q4_0
        --mlock                          force system to keep model in RAM
 -np,   --parallel N                     number of parallel sequences
+       --no-jinja                       do not use the jinja templates
+       --context-shift                  use context shift
 ";
 
 fn fixture(rel: &str) -> PathBuf {
@@ -46,6 +48,10 @@ struct Opts<'a> {
     /// Top-level keys of the fake's scenario.
     scenario: &'a str,
     external: bool,
+    /// A runtime with no router: the help lists no preset option.
+    single: bool,
+    /// Every `nvidia-smi` query takes this long, so the oracle check is slow.
+    slow_oracle_ms: u64,
     /// Config text appended at the end.
     extra: &'a str,
 }
@@ -72,6 +78,11 @@ impl World {
         .unwrap();
         let help = root.join("help.txt");
         let text = std::fs::read_to_string(fixture("fake-a/help.txt")).unwrap();
+        let text: String = text
+            .lines()
+            .filter(|l| !o.single || !l.contains("--models-preset") && !l.contains("--models-max"))
+            .map(|l| format!("{l}\n"))
+            .collect();
         std::fs::write(&help, text + MORE_HELP).unwrap();
         let record = root.join("record.jsonl");
         std::fs::write(&record, "").unwrap();
@@ -102,6 +113,12 @@ impl World {
             extra = o.extra,
         );
         let smi = fake_nvidia_smi(&[1000]);
+        if o.slow_oracle_ms > 0 {
+            let script = smi.0.join("nvidia-smi");
+            let body = std::fs::read_to_string(&script).unwrap();
+            let slow = format!("#!/bin/sh\nsleep {}\n", o.slow_oracle_ms as f64 / 1000.0);
+            std::fs::write(&script, body.replacen("#!/bin/sh\n", &slow, 1)).unwrap();
+        }
         let path = format!(
             "{}:{}",
             smi.0.display(),
@@ -122,7 +139,7 @@ impl World {
         std::fs::set_permissions(w.d.config_path(), std::fs::Permissions::from_mode(0o640))
             .unwrap();
         assert_eq!(w.d.wait_healthz(Duration::from_secs(10)).await, 200);
-        if !o.external {
+        if !o.external && !o.single {
             w.wait_runtime().await;
         }
         w
@@ -394,6 +411,13 @@ async fn a_written_change_that_cannot_be_applied_is_never_reported_as_success() 
         message.contains("NOT applied") && message.contains(backup) && message.contains("preset"),
         "{message}"
     );
+    // asking again is not "nothing changes": the running model still has the old value
+    let (code, v) = w.params("A", json!({ "ctx_size": 8192 })).await;
+    assert!(code >= 400, "{v}");
+    assert_eq!(v["error"]["details"]["written"], false, "{v}");
+    assert_eq!(v["error"]["details"]["applied"], false, "{v}");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("NOT applied"), "{message}");
     assert!(w.config().contains("ctx_size = 8192 # room"));
     let log = w.d.log();
     assert!(
@@ -614,4 +638,224 @@ async fn derive_baseline_lists_what_it_could_not_express() {
         .await;
     assert_eq!(code, 200, "{v}");
     assert_eq!(v["not_expressed"], json!([]), "{v}");
+}
+
+/// Verifies: REQ-TUI-004/AC3
+#[tokio::test]
+async fn an_unchanged_file_is_still_applied_to_the_resident_model() {
+    let w = World::new(Opts::default()).await;
+    w.apply("A").await;
+    // the file is edited by hand and not reloaded: the running model has the old value
+    let edited = w.config().replace("ctx_size = 4096", "ctx_size = 8192");
+    std::fs::write(w.d.config_path(), &edited).unwrap();
+    let (code, v) = w.params("A", json!({ "ctx_size": 8192 })).await;
+    assert_eq!(code, 200, "{v}\n{}", w.d.log());
+    assert_eq!(v["written"], false, "{v}");
+    assert_eq!(v["applied"], true, "{v}");
+    assert_eq!(v["change"], "reload_model", "{v}");
+    let (_, preset) = w.preset("A").await;
+    assert!(preset.contains("ctx-size = 8192"), "{preset}");
+    // and once the running model has them, nothing is due
+    let (code, v) = w.params("A", json!({ "ctx_size": 8192 })).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["change"], "none", "{v}");
+    assert_eq!(w.config(), edited);
+}
+
+/// Verifies: REQ-PROF-003/AC2, REQ-TUI-004/AC3
+#[tokio::test]
+async fn a_runtime_without_a_router_reports_a_restart() {
+    let w = World::new(Opts {
+        single: true,
+        ..Opts::default()
+    })
+    .await;
+    let (code, v) = w.get("/admin/tuner?profile=A").await;
+    assert_eq!(code, 200, "{v}\n{}", w.d.log());
+    for c in v["controls"].as_array().unwrap() {
+        assert_eq!(c["scope"], "runtime_restart", "{c}");
+    }
+    w.apply("A").await;
+    w.wait_runtime().await;
+    let starts = w.starts();
+    let (code, v) = w
+        .post(
+            "/admin/profile/A/params",
+            json!({ "params": { "ctx_size": 8192 }, "dry_run": true }),
+        )
+        .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["scope"], "runtime_restart", "{v}");
+    let (code, v) = w.params("A", json!({ "ctx_size": 8192 })).await;
+    assert_eq!(code, 200, "{v}\n{}", w.d.log());
+    assert_eq!(v["change"], "restart_process", "{v}");
+    assert_eq!(v["scope"], "runtime_restart", "{v}");
+    assert!(w.starts() > starts);
+}
+
+/// A `false` that writes no flag would change nothing, so it is not accepted as a setting.
+///
+/// Verifies: REQ-TUI-004/AC2, INV-18
+#[tokio::test]
+async fn a_false_that_writes_no_flag_is_refused() {
+    let w = World::new(Opts::default()).await;
+    w.apply("A").await;
+    let before = w.config();
+    let (code, v) = w.params("A", json!({ "mlock": false })).await;
+    assert!(code >= 400, "{v}");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("writes no flag"), "{message}");
+    assert_eq!(w.config(), before);
+
+    let (_, v) = w.get("/admin/tuner?profile=A").await;
+    let note = |name: &str| {
+        v["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["param"] == name)
+            .unwrap()["note"]
+            .clone()
+    };
+    // the help lists --no-jinja and no --no-context-shift
+    let jinja = note("jinja");
+    assert!(jinja.as_str().unwrap().contains("--no-jinja"), "{v}");
+    let shift = note("ctx_shift");
+    assert!(shift.as_str().unwrap().contains("no off switch"), "{v}");
+    assert_eq!(note("mlock"), Value::Null);
+}
+
+/// The preflight of `profile apply` covers every profile of the env group.
+///
+/// Verifies: REQ-TUI-004/AC3, REQ-PROF-005/AC1
+#[tokio::test]
+async fn an_invalid_sibling_profile_is_refused_before_the_write() {
+    let w = World::new(Opts::default()).await;
+    w.apply("A").await;
+    let sibling = format!(
+        "{}[profiles.S]\nruntime = \"main\"\nmodel = {}\nrope_freq_base = 1.0\n",
+        w.config(),
+        q(&w.dir.0.join("m/f.gguf"))
+    );
+    std::fs::write(w.d.config_path(), &sibling).unwrap();
+    let (code, v) = w.post("/admin/config/reload", json!({})).await;
+    assert_eq!(code, 200, "{v}");
+    for dry_run in [true, false] {
+        let (code, v) = w
+            .post(
+                "/admin/profile/A/params",
+                json!({ "params": { "ctx_size": 8192 }, "dry_run": dry_run }),
+            )
+            .await;
+        assert!(code >= 400, "dry_run {dry_run}: {v}");
+        assert_eq!(v["error"]["code"], "RUNTIME_CAPABILITY_MISSING", "{v}");
+    }
+    assert_eq!(w.config(), sibling);
+}
+
+/// Verifies: REQ-TUI-004/AC3, REQ-ERR-005/AC1
+#[tokio::test]
+async fn a_client_that_leaves_does_not_cut_the_change_short() {
+    let w = World::new(Opts {
+        slow_oracle_ms: 700,
+        ..Opts::default()
+    })
+    .await;
+    w.apply("A").await;
+    let gone = reqwest::Client::new()
+        .post(w.d.url("/admin/profile/A/params"))
+        .bearer_auth(w.token())
+        .json(&json!({ "params": { "ctx_size": 8192 } }))
+        .timeout(Duration::from_millis(200))
+        .send()
+        .await;
+    assert!(gone.is_err(), "the client was to give up first");
+    let end = Instant::now() + Duration::from_secs(20);
+    while !w.d.log().contains(">>> TUNER: A: ") {
+        assert!(Instant::now() < end, "never finished:\n{}", w.d.log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(w.config().contains("ctx_size = 8192 # room"));
+    let (_, preset) = w.preset("A").await;
+    assert!(preset.contains("ctx-size = 8192"), "{preset}");
+}
+
+/// Verifies: INV-18, REQ-TUI-004/AC3
+#[tokio::test]
+async fn an_unreadable_config_is_not_called_a_v1_config() {
+    let w = World::new(Opts::default()).await;
+    let path = w.d.config_path();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let (code, v) = w.get("/admin/tuner?profile=A").await;
+    assert_eq!(code, 200, "{v}");
+    let why = v["read_only"].as_str().unwrap();
+    assert!(why.contains("cannot read"), "{why}");
+}
+
+/// The TUI's own calls, made by `dispatch` against a real daemon.
+///
+/// Verifies: REQ-TUI-001/AC1, REQ-TUI-004/AC3, REQ-PROF-006/AC1
+#[tokio::test(flavor = "multi_thread")]
+async fn dispatch_sends_the_tuner_actions_and_brings_the_answers_back() {
+    use lazyllama::events::{Event, ViewReply};
+    use lazyllama::tui::action::{Action, Fetch};
+    use lazyllama::tui::dispatch::{DispatchCtx, dispatch};
+    let w = World::new(Opts::default()).await;
+    let run = w.d.runtime_dir().join("lazyllama");
+    let paths = lazyllama::daemon::paths::RuntimePaths {
+        socket: run.join("lazyllama.sock"),
+        token: run.join("admin.token"),
+        lock: run.join("daemon.lock"),
+        dir: run,
+    };
+    let (client, _) = lazyllama::client::connect(Some(&paths), 1).await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let ctx = DispatchCtx {
+        tx,
+        client: std::sync::Arc::new(std::sync::RwLock::new(Some(client))),
+    };
+    let mut app = lazyllama::tui::state::App::default();
+    let mut answer = async |action| {
+        dispatch(action, &mut app, &ctx);
+        let got = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await;
+        match got.unwrap().unwrap() {
+            Event::View(reply) => *reply,
+            _ => panic!("expected a view reply"),
+        }
+    };
+    match answer(Action::Fetch(Fetch::Tuner(Some("B".into())))).await {
+        ViewReply::Tuner { asked, result } => {
+            assert_eq!(asked.as_deref(), Some("B"));
+            assert_eq!(result.unwrap()["profile"], "B");
+        }
+        other => panic!("{other:?}"),
+    }
+    let params = std::collections::BTreeMap::from([("ctx_size".to_string(), Some(json!(3072)))]);
+    let apply = Action::ApplyTuner {
+        profile: "B".into(),
+        params: params.clone(),
+        resident: Some(false),
+        restart: false,
+    };
+    match answer(apply).await {
+        ViewReply::Applied {
+            profile,
+            sent,
+            result,
+        } => {
+            assert_eq!((profile.as_str(), sent), ("B", params));
+            assert_eq!(result.unwrap()["written"], true);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(w.config().contains("ctx_size   =   3072   # b room"));
+    let derive = Action::DeriveBaseline {
+        profile: "B".into(),
+        new_id: "B-base".into(),
+    };
+    match answer(derive).await {
+        ViewReply::Derived(result) => assert_eq!(result.unwrap()["derived"], "B-base"),
+        other => panic!("{other:?}"),
+    }
 }

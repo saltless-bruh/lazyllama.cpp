@@ -142,9 +142,19 @@ impl Instances {
         unit: &ResidentUnit,
         caps: &CapabilitySet,
     ) -> Result<(), StartError> {
+        self.preflight_with(&self.config(), unit, caps)
+    }
+
+    /// As `preflight_unit`, on a config that is not the running one yet.
+    pub(super) fn preflight_with(
+        &self,
+        cfg: &ConfigV2,
+        unit: &ResidentUnit,
+        caps: &CapabilitySet,
+    ) -> Result<(), StartError> {
         if caps.has("native_router") {
             if self.main_cfg.router_ini.is_none() {
-                self.group_args(&self.config(), unit, caps)?;
+                self.group_args(cfg, unit, caps)?;
             }
             return Ok(());
         }
@@ -154,8 +164,7 @@ impl Instances {
                 unit.runtime
             ))
         })?;
-        let p = self
-            .config()
+        let p = cfg
             .profiles
             .get(id)
             .cloned()

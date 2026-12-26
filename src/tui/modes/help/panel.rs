@@ -10,7 +10,7 @@ use ratatui::{
 };
 
 pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
-    let area = centered_rect_absolute(65, 23, screen);
+    let area = centered_rect_absolute(65, 25, screen);
     f.render_widget(Clear, area);
 
     let help_text = vec![
@@ -33,7 +33,9 @@ pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from("  [Tab] Toggle Bottom Deck (Interrogator vs Hot-Swap)"), // <-- UPDATED
-        Line::from("  [t] or [F4] Profile Tuner (Enter applies, asks y/N)"),
+        Line::from("  [t]/[F4] Tuner (Enter applies, asks y/N)"),
+        Line::from("    [Del] default [b] baseline [p] profile [r] refresh"),
+        Line::from("    [PgUp/PgDn] messages"),
         Line::from("  [i] Focus Active Deck (Press Esc to cancel)"), // <-- UPDATED
         Line::from("  [Up/Dn] Cycle Logs / Payloads / Sniper Targets"), // <-- UPDATED
         Line::from("  [x] Terminate target (SIGTERM) | [X] Kill (asks y/N)"),

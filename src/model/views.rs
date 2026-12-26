@@ -47,6 +47,9 @@ pub struct ControlView {
     pub enabled: bool,
     /// Why the control cannot be used.
     pub reason: Option<String>,
+    /// What the operator has to know although the control can be used.
+    #[serde(default)]
+    pub note: Option<String>,
     pub choices: Vec<String>,
 }
 
@@ -61,5 +64,8 @@ pub struct TunerView {
     pub read_only: Option<String>,
     /// Whether the running runtime holds this profile's model now; `None`: not known.
     pub resident: Option<bool>,
+    /// Why `resident` is not known.
+    #[serde(default)]
+    pub resident_reason: Option<String>,
     pub controls: Vec<ControlView>,
 }

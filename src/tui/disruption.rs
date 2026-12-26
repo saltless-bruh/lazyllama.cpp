@@ -23,12 +23,20 @@ fn effect(action: &Action) -> Option<&'static str> {
         Action::Service(ServiceVerb::Stop) => Some("Stop the runtime"),
         Action::KillSwitch => Some("Emergency stop"),
         Action::HotSwap(_) => Some("Reload: swap the resident model"),
-        Action::ApplyTuner { resident: true, .. } => {
-            Some("Apply the tuning (waits for active requests)")
-        }
         Action::ApplyTuner {
-            resident: false, ..
-        } => Some("Write the profile (no running model changes)"),
+            resident: Some(true),
+            restart: false,
+            ..
+        } => Some("Apply and reload the model (waits for requests)"),
+        Action::ApplyTuner {
+            resident: Some(true),
+            restart: true,
+            ..
+        } => Some("Apply and restart the runtime (waits for requests)"),
+        Action::ApplyTuner { resident: None, .. } => {
+            Some("Apply: may reload the model or restart the runtime")
+        }
+        Action::ApplyTuner { .. } => Some("Write the profile (no running model changes)"),
         Action::Service(ServiceVerb::Start)
         | Action::Terminate(_)
         | Action::ConfirmKill(_)
@@ -65,9 +73,9 @@ pub fn answer(app: &mut App, held: Action, key: &KeyEvent) -> Option<Action> {
     if let Action::HotSwap(model) = &held {
         hotswap::keys::lock_selection(app, model);
     }
-    if let Action::ApplyTuner { .. } = &held {
-        let wait = "applying; the daemon waits for active requests".to_string();
-        app.panels.tuner.messages = vec![wait];
+    if let Action::ApplyTuner { profile, .. } = &held {
+        app.panels.tuner.waiting = Some(profile.clone());
+        app.panels.tuner.say(Vec::new());
     }
     Some(held)
 }

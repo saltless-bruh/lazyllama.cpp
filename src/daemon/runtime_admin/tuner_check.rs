@@ -10,6 +10,7 @@ use crate::error::{ApiError, ErrorCode};
 use crate::model::params::{self, Scope};
 use crate::runtime::capability::CapabilitySet;
 use crate::runtime::instances::Instances;
+use crate::runtime::tuner_controls::{effective_scope, false_writes_nothing};
 use crate::runtime::validate::{self, ServeMode};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -33,6 +34,12 @@ fn checked(params: &BTreeMap<String, Value>) -> Result<Changes, ApiError> {
         }
         let value = match value {
             Value::Null => None,
+            Value::Bool(false) if params::lookup(name).is_some_and(false_writes_nothing) => {
+                return Err(invalid(format!(
+                    "{name}: false writes no flag, so it would change nothing; send null for \
+                     the default"
+                )));
+            }
             v => {
                 let v: toml::Value = serde_json::from_value(v.clone())
                     .map_err(|_| invalid(format!("{name}: not a value a profile can hold")))?;
@@ -46,12 +53,12 @@ fn checked(params: &BTreeMap<String, Value>) -> Result<Changes, ApiError> {
     Ok(out)
 }
 
-/// The scope of the whole change: the strongest of its params.
-fn scope_of(changes: &Changes) -> Scope {
+/// The scope of the whole change on this runtime: the strongest of its params.
+fn scope_of(changes: &Changes, caps: &CapabilitySet) -> Scope {
     let restarts = changes
         .keys()
         .filter_map(|n| params::lookup(n))
-        .any(|s| s.scope == Scope::Process);
+        .any(|s| effective_scope(s.scope, caps) == Scope::Process);
     if restarts {
         Scope::Process
     } else {
@@ -127,9 +134,10 @@ pub(super) async fn check_change(
             format!("cannot tell what the runtime holds; nothing was written: {e}"),
         )
     })?;
-    let scope = scope_of(&changes);
+    let scope = scope_of(&changes, &caps);
     let mut next = (*cfg).clone();
     next.profiles.insert(id.to_string(), profile);
+    i.preflight_change(&next, id, &caps).map_err(api_error)?;
     let (path, id) = (reload.config_path(), id.to_string());
     let edit = tokio::task::spawn_blocking(move || {
         param_write::plan(&path, &id, &changes, &|k| std::env::var(k).ok())
