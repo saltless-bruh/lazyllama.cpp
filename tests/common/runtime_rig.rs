@@ -216,3 +216,48 @@ case \"$1\" in\n\
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     dir
 }
+
+/// Decides when a fake's held stream ends (`hold_stream_until`): a test releases it on the
+/// condition it waits for, so no stream length races a CLI start.
+pub struct Gate(super::daemon_proc::ShortDir);
+
+impl Gate {
+    pub fn new() -> Self {
+        Gate(super::daemon_proc::ShortDir::new("g"))
+    }
+
+    /// The scenario's top-level line; it goes before the first table.
+    pub fn scenario(&self) -> String {
+        format!("hold_stream_until = \"{}\"\n", self.file().display())
+    }
+
+    pub fn release(&self) {
+        std::fs::write(self.file(), "").unwrap();
+    }
+
+    /// Hold the streams that have not reached their last piece again.
+    pub fn hold(&self) {
+        std::fs::remove_file(self.file()).unwrap();
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.0.join("release")
+    }
+}
+
+/// The first line a child prints, and the reader of the rest.
+pub async fn first_line(
+    out: std::process::ChildStdout,
+) -> (String, std::io::BufReader<std::process::ChildStdout>) {
+    use std::io::BufRead;
+    let read = tokio::task::spawn_blocking(move || {
+        let mut reader = std::io::BufReader::new(out);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        (line, reader)
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(60), read)
+        .await
+        .expect("the CLI printed nothing")
+        .unwrap()
+}

@@ -197,7 +197,8 @@ async fn restore_starts_the_executable_that_ran() {
 /// The pinned file has other bytes by then: the restore still happens and says so.
 #[tokio::test]
 async fn restore_reports_an_executable_that_changed() {
-    let slow = slow_chat(2, 700);
+    let gate = Gate::new();
+    let slow = gate.scenario() + &slow_chat(2, 700);
     let w = World::up(Opts {
         cand_faults: &slow,
         ..Opts::default()
@@ -207,6 +208,7 @@ async fn restore_reports_an_executable_that_changed() {
     let child = w.spawn_cli(&["runtime", "validate", "cand", "--json"]);
     w.wait_count("cand", "/v1/chat/completions", 1).await;
     append(&w.main_bin(), b"changed");
+    gate.release();
     let v = parse(&child.wait_with_output().unwrap(), &w.d);
     assert_eq!(v["restored"], "restored", "{v}");
     let warning = v["restore_warning"].as_str().unwrap_or_default();
@@ -219,7 +221,8 @@ async fn restore_reports_an_executable_that_changed() {
 /// output shows both.
 #[tokio::test]
 async fn a_failed_restore_wins_over_a_failed_check() {
-    let slow = slow_chat(0, 700).replace("items = []", "items = [\"\"]");
+    let gate = Gate::new();
+    let slow = gate.scenario() + &slow_chat(0, 700).replace("items = []", "items = [\"\"]");
     let w = World::up(Opts {
         cand_faults: &slow,
         ..Opts::default()
@@ -229,6 +232,7 @@ async fn a_failed_restore_wins_over_a_failed_check() {
     let child = w.spawn_cli(&["runtime", "validate", "cand", "--json"]);
     w.wait_count("cand", "/v1/chat/completions", 1).await;
     std::fs::set_permissions(w.main_bin(), std::fs::Permissions::from_mode(0o644)).unwrap();
+    gate.release();
     let o = child.wait_with_output().unwrap();
     let v = parse(&o, &w.d);
     assert_eq!(o.status.code(), Some(1), "{v}");
@@ -312,7 +316,8 @@ async fn an_unreadable_model_list_refuses_before_anything_stops() {
 /// A scratch tree that does not stop blocks every other start until it is gone.
 #[tokio::test]
 async fn a_scratch_tree_that_does_not_stop_blocks_other_starts() {
-    let slow = slow_chat(3, 500);
+    let gate = Gate::new();
+    let slow = gate.scenario() + &slow_chat(3, 500);
     let w = World::up(Opts {
         cand_faults: &slow,
         extra: "[daemon.process]\nterm_grace_ms = 200\n",
@@ -323,6 +328,7 @@ async fn a_scratch_tree_that_does_not_stop_blocks_other_starts() {
     w.wait_count("cand", "/v1/chat/completions", 1).await;
     let guard = w.guard(&w.cand_bin());
     signal(guard, rustix::process::Signal::STOP);
+    gate.release();
     let v = parse(&child.wait_with_output().unwrap(), &w.d);
     let said = v.to_string();
     assert!(said.contains(&format!("{guard}")), "{said}");
@@ -441,7 +447,9 @@ async fn a_scratch_runtime_that_does_not_start_fails_and_is_restored() {
 /// Verifies: REQ-RT-010/AC1
 #[tokio::test]
 async fn force_cancels_the_active_stream_and_validates() {
-    let slow = slow_chat(20, 500);
+    // never released: only the cancel can end the stream, however late the CLI starts
+    let gate = Gate::new();
+    let slow = gate.scenario() + &slow_chat(20, 500);
     let w = World::up(Opts {
         main_faults: &slow,
         ..Opts::default()
@@ -556,7 +564,8 @@ async fn promotion_says_when_files_are_shared_and_when_previous_is_no_way_back()
 /// starts the old binary with what it was started with, not with the new settings.
 #[tokio::test]
 async fn restore_keeps_the_capabilities_that_the_binary_ran_with() {
-    let slow = slow_chat(4, 700);
+    let gate = Gate::new();
+    let slow = gate.scenario() + &slow_chat(4, 700);
     let w = World::up(Opts {
         cand_faults: &slow,
         extra: "[runtimes.cand.capability_overrides]\nno_autoload = false\n",
@@ -576,12 +585,15 @@ async fn restore_keeps_the_capabilities_that_the_binary_ran_with() {
         "{:?}",
         argv(0)
     );
+    gate.release();
     w.validate_ok();
+    gate.hold();
     w.healthy().await;
     let child = w.spawn_cli(&["runtime", "validate", "cand", "--json"]);
     w.wait_count("cand", "/v1/chat/completions", 2).await;
     let (code, v) = w.json(&["runtime", "promote", "cand", "--to", "main", "--json"]);
     assert_eq!(code, 0, "{v}");
+    gate.release();
     let v = parse(&child.wait_with_output().unwrap(), &w.d);
     assert_eq!(v["restored"], "restored", "{v}\n{}", w.d.log());
     let last = w.count("main", "argv", "") - 1;

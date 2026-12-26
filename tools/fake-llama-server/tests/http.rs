@@ -414,6 +414,52 @@ async fn client_disconnect_is_recorded() {
     assert_eq!(d[0]["path"], "/v1/chat/completions");
 }
 
+/// Verifies: REQ-TST-011/AC1 (a stream that the test releases; a client that leaves a held one)
+#[tokio::test]
+async fn a_held_stream_ends_only_when_its_release_file_exists() {
+    let gate = std::env::temp_dir().join(format!("fake-gate-{}", std::process::id()));
+    let _ = std::fs::remove_file(&gate);
+    let mut s = ab().with_chat_chunks(&["x"]);
+    s.hold_stream_until = Some(gate.clone());
+    let f = spawn(s).await;
+    let body = json!({"model": "A", "stream": true, "messages": []});
+    let start = || {
+        reqwest::Client::new()
+            .post(format!("{}/v1/chat/completions", f.base_url()))
+            .json(&body)
+            .send()
+    };
+    let mut held = start().await.unwrap();
+    let first = held
+        .chunk()
+        .await
+        .unwrap()
+        .expect("the piece before the last");
+    assert!(!String::from_utf8_lossy(&first).contains("[DONE]"));
+    let more = tokio::time::timeout(Duration::from_millis(300), held.chunk()).await;
+    assert!(
+        more.is_err(),
+        "the stream went on without the release: {more:?}"
+    );
+    std::fs::write(&gate, "").unwrap();
+    let (rest, error) = read_all(&mut held).await;
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(rest, "data: [DONE]\n\n");
+
+    std::fs::remove_file(&gate).unwrap();
+    let mut left = start().await.unwrap();
+    left.chunk().await.unwrap().expect("a piece");
+    drop(left);
+    let end = Instant::now() + Duration::from_secs(10);
+    while f.recorder.of_kind("disconnect").is_empty() {
+        assert!(
+            Instant::now() < end,
+            "the held stream did not see the client leave"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// Verifies: REQ-TST-011/AC1 (raw chunk fault; send timestamps; in-flight count; drop-detected disconnect)
 #[tokio::test]
 async fn raw_chunks_stream_verbatim_with_timestamps_and_track_in_flight() {

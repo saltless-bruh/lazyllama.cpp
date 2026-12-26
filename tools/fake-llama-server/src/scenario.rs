@@ -64,6 +64,11 @@ pub struct Scenario {
     /// A server that does not check keys, although it is given one. Off by default.
     #[serde(default)]
     pub ignore_api_key: bool,
+    /// A `chunks` stream (and the default chat stream) holds back its last piece (for a chat,
+    /// `[DONE]`) until this file exists, so a test decides when the stream ends. A client that
+    /// goes away ends the wait. Off by default.
+    #[serde(default)]
+    pub hold_stream_until: Option<PathBuf>,
     /// Binary only: lines printed to stderr at each chat request. Off by default.
     #[serde(default)]
     pub log_on_chat: Vec<String>,

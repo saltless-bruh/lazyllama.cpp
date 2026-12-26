@@ -418,7 +418,12 @@ fn stream_body(
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(1);
     let path = path.to_string();
     tokio::spawn(async move {
+        let last = pieces.len().saturating_sub(1);
         for (i, piece) in pieces.into_iter().enumerate() {
+            if i == last && !released(&st, &tx).await {
+                st.recorder.disconnect(&path);
+                return;
+            }
             if crash_after == Some(i) {
                 return crash(&st, &tx).await;
             }
@@ -439,6 +444,20 @@ fn stream_body(
         .header(header::CONTENT_TYPE, content_type)
         .body(Body::from_stream(ReceiverStream::new(rx)))
         .expect("valid streaming response")
+}
+
+/// Wait for the scenario's `hold_stream_until` file. `false`: the client went away first.
+async fn released(st: &Shared, tx: &mpsc::Sender<Result<Bytes, std::io::Error>>) -> bool {
+    let Some(gate) = &st.scenario.hold_stream_until else {
+        return true;
+    };
+    while !gate.exists() {
+        tokio::select! {
+            () = tx.closed() => return false,
+            () = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+    }
+    true
 }
 
 /// A body stream that reports its own end: normal completion or a drop (client went away).

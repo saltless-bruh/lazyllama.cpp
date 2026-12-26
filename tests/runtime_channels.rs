@@ -7,9 +7,10 @@ mod common;
 mod hardening;
 
 use common::daemon_proc::{DaemonProc, ShortDir, free_port};
-use common::runtime_rig::{fake_bin, fake_nvidia_smi, live_with_marker};
+use common::runtime_rig::{Gate, fake_bin, fake_nvidia_smi, first_line, live_with_marker};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -578,8 +579,9 @@ async fn a_stopped_runtime_stays_stopped() {
 /// Validation says first what it does and waits for a running stream.
 #[tokio::test]
 async fn validate_states_the_change_and_waits_for_streams() {
-    let slow =
-        chat_fault("kind = \"chunks\"\nitems = [\"a\", \"b\", \"c\", \"d\"]\ndelay_ms = 500");
+    let gate = Gate::new();
+    let slow = gate.scenario()
+        + &chat_fault("kind = \"chunks\"\nitems = [\"a\", \"b\", \"c\", \"d\"]\ndelay_ms = 500");
     let w = World::up(Opts {
         main_faults: &slow,
         ..Opts::default()
@@ -600,11 +602,14 @@ async fn validate_states_the_change_and_waits_for_streams() {
             .unwrap()
     });
     w.wait_count("main", "/v1/chat/completions", 1).await;
-    let child = w.spawn_cli(&["runtime", "validate", "cand"]);
+    let mut child = w.spawn_cli(&["runtime", "validate", "cand"]);
+    // the CLI reads the count before it prints: only then may the stream end
+    let (mut text, mut rest) = first_line(child.stdout.take().unwrap()).await;
+    gate.release();
     let body = stream.await.unwrap();
     assert!(body.contains("[DONE]"), "the stream was cut: {body}");
     let o = child.wait_with_output().unwrap();
-    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    rest.read_to_string(&mut text).unwrap();
     assert_eq!(o.status.code(), Some(0), "{text}\n{}", w.d.log());
     assert!(text.contains("stopped while"), "{text}");
     assert!(text.contains("1 active"), "{text}");
@@ -616,7 +621,9 @@ async fn validate_states_the_change_and_waits_for_streams() {
 /// A restore that fails is reported and exits non-zero, also when the build passed.
 #[tokio::test]
 async fn a_failed_restore_is_reported() {
-    let slow = chat_fault("kind = \"chunks\"\nitems = [\"a\", \"b\"]\ndelay_ms = 700");
+    let gate = Gate::new();
+    let slow =
+        gate.scenario() + &chat_fault("kind = \"chunks\"\nitems = [\"a\", \"b\"]\ndelay_ms = 700");
     let w = World::up(Opts {
         cand_faults: &slow,
         ..Opts::default()
@@ -626,6 +633,7 @@ async fn a_failed_restore_is_reported() {
     let child = w.spawn_cli(&["runtime", "validate", "cand", "--json"]);
     w.wait_count("cand", "/v1/chat/completions", 1).await;
     std::fs::set_permissions(w.main_bin(), std::fs::Permissions::from_mode(0o644)).unwrap();
+    gate.release();
     let o = child.wait_with_output().unwrap();
     let v = parse(&o, &w.d);
     assert_eq!(o.status.code(), Some(1), "{v}\n{}", w.d.log());
@@ -638,7 +646,9 @@ async fn a_failed_restore_is_reported() {
 /// A record that cannot be stored does not hide a failed restore.
 #[tokio::test]
 async fn a_lost_record_does_not_hide_a_failed_restore() {
-    let slow = chat_fault("kind = \"chunks\"\nitems = [\"a\", \"b\"]\ndelay_ms = 700");
+    let gate = Gate::new();
+    let slow =
+        gate.scenario() + &chat_fault("kind = \"chunks\"\nitems = [\"a\", \"b\"]\ndelay_ms = 700");
     let w = World::up(Opts {
         cand_faults: &slow,
         ..Opts::default()
@@ -651,6 +661,7 @@ async fn a_lost_record_does_not_hide_a_failed_restore() {
     // a file where the record directory belongs
     std::fs::create_dir_all(w.records_dir().parent().unwrap()).unwrap();
     std::fs::write(w.records_dir(), "").unwrap();
+    gate.release();
     let o = child.wait_with_output().unwrap();
     let v = parse(&o, &w.d);
     assert_ne!(o.status.code(), Some(0), "{v}\n{}", w.d.log());
@@ -664,7 +675,9 @@ async fn a_lost_record_does_not_hide_a_failed_restore() {
 /// A build that changes while it is validated fails.
 #[tokio::test]
 async fn a_build_that_changes_during_validation_fails() {
-    let slow = chat_fault("kind = \"chunks\"\nitems = [\"a\", \"b\"]\ndelay_ms = 700");
+    let gate = Gate::new();
+    let slow =
+        gate.scenario() + &chat_fault("kind = \"chunks\"\nitems = [\"a\", \"b\"]\ndelay_ms = 700");
     let w = World::up(Opts {
         cand_faults: &slow,
         ..Opts::default()
@@ -673,6 +686,7 @@ async fn a_build_that_changes_during_validation_fails() {
     let child = w.spawn_cli(&["runtime", "validate", "cand", "--json"]);
     w.wait_count("cand", "/v1/chat/completions", 1).await;
     append(&w.dir.0.join("cand").join(IMPL_LIB), b"rebuilt");
+    gate.release();
     let o = child.wait_with_output().unwrap();
     let v = parse(&o, &w.d);
     assert_eq!(

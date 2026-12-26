@@ -5,7 +5,7 @@
 mod common;
 
 use common::daemon_proc::{ShortDir, free_port};
-use common::runtime_rig::fake_bin;
+use common::runtime_rig::{Gate, fake_bin, first_line};
 use lazyllama::config::{ConfigV2, Env, parse_v2};
 use lazyllama::daemon::server::{HostFacts, RuntimeModeName, Shared};
 use lazyllama::proxy::{InFlight, UpstreamState};
@@ -504,6 +504,7 @@ async fn the_counter_separates_active_from_queued() {
 
 use common::DaemonProc;
 use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::process::Output;
 
 const COMMIT: &str = "fa1b2c3456789abcdef0123456789abcdef01234";
@@ -1010,6 +1011,30 @@ impl World {
         assert_eq!(r.status(), 200);
     }
 
+    /// The CLI as a child process, so the test can read what it prints while it waits.
+    fn cli_spawn(&self, args: &[&str]) -> std::process::Child {
+        let cfg = self.d.config_path();
+        std::process::Command::new(env!("CARGO_BIN_EXE_lazyllama"))
+            .args(["--config", cfg.to_str().unwrap()])
+            .args(args)
+            .env("HOME", &self.d.home.0)
+            .env("XDG_RUNTIME_DIR", self.d.runtime_dir())
+            .env_remove("XDG_CONFIG_HOME")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Wait for the daemon to log that the switch itself (not its dry run) has started.
+    async fn switch_started(&self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self.d.log().contains(">>> SWITCH:") {
+            assert!(Instant::now() < deadline, "{}", self.d.log());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// The CLI on a thread of its own, so the test can watch the daemon while it waits.
     fn cli_bg(&self, args: &[&str]) -> tokio::task::JoinHandle<Output> {
         let cfg = self.d.config_path();
@@ -1036,24 +1061,33 @@ impl World {
 /// it to end, and the stream arrives whole.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cli_switch_waits_for_a_proxy_stream() {
-    let w = world_with("", &slow_chat(8, 600)).await;
+    let gate = Gate::new();
+    let w = world_full(&gate.scenario(), "", &slow_chat(8, 600)).await;
     let stream = start_stream(&w).await;
     assert_eq!(w.counts().await["active"], 1);
-    let cli = w.cli_bg(&["runtime", "use", "r2"]);
+    let mut cli = w.cli_spawn(&["runtime", "use", "r2"]);
+    // the CLI reads the count before it prints: only after that may the stream end
+    let (mut t, mut rest) = first_line(cli.stdout.take().unwrap()).await;
+    w.switch_started().await;
+    // the time in which a switch that does not wait would finish
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert!(!cli.is_finished(), "the switch did not wait for the stream");
+    assert!(
+        cli.try_wait().unwrap().is_none(),
+        "the switch did not wait for the stream"
+    );
+    gate.release();
     let (body, broken) = stream.await.unwrap();
     assert!(!broken, "the stream was cut: {body}");
     assert!(body.contains("[DONE]"), "{body}");
     assert_eq!(body.matches("\"content\":\"x\"").count(), 8, "{body}");
-    let o = cli.await.unwrap();
+    rest.read_to_string(&mut t).unwrap();
+    let o = cli.wait_with_output().unwrap();
     assert_eq!(
         o.status.code(),
         Some(0),
         "{}",
         String::from_utf8_lossy(&o.stderr)
     );
-    let t = text(&o);
     assert!(t.contains("1 active"), "the count is stated: {t}");
     assert!(
         t.find("restarted").unwrap() < t.find("applied").unwrap(),
@@ -1163,21 +1197,21 @@ async fn force_is_not_stuck_behind_a_waiting_switch() {
 /// switch up: nothing changes when the stream ends later.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_cli_gives_up_the_waiting_switch() {
-    let w = world_with("", &slow_chat(8, 600)).await;
+    let gate = Gate::new();
+    let w = world_full(&gate.scenario(), "", &slow_chat(8, 600)).await;
     let stream = start_stream(&w).await;
-    let cfg = w.d.config_path();
-    let mut cli = std::process::Command::new(env!("CARGO_BIN_EXE_lazyllama"))
-        .args(["--config", cfg.to_str().unwrap(), "runtime", "use", "r2"])
-        .env("HOME", &w.d.home.0)
-        .env("XDG_RUNTIME_DIR", w.d.runtime_dir())
-        .env_remove("XDG_CONFIG_HOME")
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut cli = w.cli_spawn(&["runtime", "use", "r2"]);
+    let (_first, _rest) = first_line(cli.stdout.take().unwrap()).await;
+    w.switch_started().await;
+    // the time in which a switch that does not wait would finish
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(cli.try_wait().unwrap().is_none(), "the CLI did not wait");
     cli.kill().unwrap();
     cli.wait().unwrap();
+    // the daemon logs nothing when it gives a switch up: the stream stays held while it
+    // notices the closed connection
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    gate.release();
     let (_, broken) = stream.await.unwrap();
     assert!(!broken);
     tokio::time::sleep(Duration::from_millis(1000)).await;

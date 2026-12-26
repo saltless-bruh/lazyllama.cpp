@@ -49,6 +49,10 @@ Authorization header value is never recorded.
     items = ["a", "b"]
     delay_ms = 200
 
+The top-level `hold_stream_until = "PATH"` (off by default) makes a `chunks` stream, and the
+default chat stream, hold back its last piece (for a chat, `[DONE]`) until that file exists. A test
+then decides when the stream ends; a client that goes away ends the wait.
+
 `raw_chunks` streams the `items` byte pieces verbatim (no SSE wrapping): the first at once, then
 `delay_ms` before each later one. Optional `code` (default 200), `content_type` (default
 `text/event-stream`) and `headers` (list of `[name, value]` pairs, e.g. hop-by-hop ones the proxy
