@@ -224,8 +224,8 @@ async fn ensure_reports_loaded_resident_or_a_rejection(schema: Schema) {
 }
 
 /// The only RT-014 evidence a single test gives: the hot-swap by model id, a P0-P3 behavior,
-/// holds with a v1 config on backend 1. It does not show that every P0-P3 characterization and
-/// protocol test passes through that backend; the T4.12 run record does (PROGRESS.md).
+/// holds with a v1 config on backend 1. No run shows that every P0-P3 characterization and
+/// protocol test goes through that backend: see the T4.12 counts in PROGRESS.md.
 ///
 /// Verifies: REQ-MIG-007/AC1, REQ-RT-014/AC1
 #[tokio::test]
