@@ -101,8 +101,12 @@ fn start_managed_full(
     if let Some(h) = help {
         std::fs::write(scen_dir.0.join("fake-llama-server.help.txt"), h).unwrap();
     }
-    if let Some((_, ms)) = extra_env.iter().find(|(k, _)| *k == "FAKE_START_DELAY_MS") {
-        std::fs::write(scen_dir.0.join("fake-llama-server.start_delay_ms"), ms).unwrap();
+    for (k, v) in extra_env.iter().filter(|(k, _)| k.starts_with("FAKE_")) {
+        assert!(
+            *k == "FAKE_START_DELAY_MS",
+            "the managed rig cannot forward {k}: the runtime env is hermetic (REQ-RT-021)"
+        );
+        std::fs::write(scen_dir.0.join("fake-llama-server.start_delay_ms"), v).unwrap();
     }
     let server = server_override.map_or(server, Path::to_path_buf);
     let ini = scen_dir.0.join("router.ini");
@@ -116,6 +120,7 @@ fn start_managed_full(
     );
     let mut env: Vec<(&str, &str)> = Vec::new();
     // Never the host's GPU (CLAUDE.md §10): a fake 12 GB nvidia-smi unless the test brings its own.
+    let mut smi_dir = None;
     let path;
     if !extra_env.iter().any(|(k, _)| *k == "PATH") {
         let smi = fake_nvidia_smi(&[1000]);
@@ -124,15 +129,17 @@ fn start_managed_full(
             smi.0.display(),
             std::env::var("PATH").unwrap_or_default()
         );
-        std::mem::forget(smi); // lives as long as the test process
+        smi_dir = Some(smi);
         env.push(("PATH", &path));
     }
     env.extend(extra_env.iter().filter(|(k, _)| !k.starts_with("FAKE_")));
-    let d = match bin {
+    let mut d = match bin {
         Some(b) => DaemonProc::start_bin(b, free_port(), &extra, &env),
         None => DaemonProc::start_with(free_port(), &extra, &env),
     };
-    std::mem::forget(scen_dir); // lives as long as the test process; removed with /tmp
+    // removed when the daemon is dropped, after its processes have ended
+    d.rig_dirs
+        .extend([Some(scen_dir), smi_dir].into_iter().flatten());
     Managed {
         d,
         runtime_port,

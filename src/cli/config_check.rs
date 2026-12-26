@@ -140,11 +140,13 @@ mod tests {
         assert!(!v.to_string().contains("tok\""));
         let v1 = ConfigV1 {
             control_token: Some("tok".into()),
+            infer_bearer: Some("key".into()),
             port: Some(8081),
             ..ConfigV1::default()
         };
         let v = redacted_v1(&v1);
         assert_eq!(v["control_token"], REDACTED);
+        assert_eq!(v["infer_bearer"], REDACTED);
         assert_eq!(v["port"], 8081);
         assert!(v.get("host").is_none());
     }

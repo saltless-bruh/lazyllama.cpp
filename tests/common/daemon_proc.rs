@@ -4,19 +4,36 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-/// A free loopback port never handed out before in this test process (parallel tests in one
-/// binary would otherwise race for a port the kernel just gave back).
+/// The first test port. It is above the live ports 8080 and 8765, so the range holds neither.
+const FIRST_TEST_PORT: u16 = 10_000;
+
+/// A free loopback port below the ephemeral range, handed out once in this test process: the
+/// port is released before the daemon binds it, and in that time no `bind(0)` (the fake's own
+/// listener) and no client socket can take it.
 pub fn free_port() -> u16 {
-    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let ephemeral: u16 = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        ephemeral > FIRST_TEST_PORT,
+        "no room for test ports: the ephemeral range starts at {ephemeral}"
+    );
+    let len = usize::from(ephemeral - FIRST_TEST_PORT);
+    // test processes that run at the same time start in different places
+    let start = std::process::id() as usize * 100;
     loop {
-        let p = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let mut g = GIVEN.lock().unwrap();
-        if !g.contains(&p) {
-            g.push(p);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            n < len,
+            "no free test port in {FIRST_TEST_PORT}..{ephemeral}: all were tried once"
+        );
+        let p = FIRST_TEST_PORT + ((start + n) % len) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
             return p;
         }
     }
@@ -64,6 +81,8 @@ pub struct DaemonProc {
     log: PathBuf,
     env: Vec<(String, String)>,
     bin: PathBuf,
+    /// Directories that the rig made for this daemon's runtime; removed on drop.
+    pub rig_dirs: Vec<ShortDir>,
 }
 
 impl DaemonProc {
@@ -134,6 +153,7 @@ impl DaemonProc {
             log,
             env,
             bin,
+            rig_dirs: Vec::new(),
         }
     }
 
@@ -216,5 +236,22 @@ impl Drop for DaemonProc {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        for dir in self.rig_dirs.drain(..) {
+            remove_when_unused(dir);
+        }
+    }
+}
+
+/// Remove `dir` once no process runs from it (the guard ends the runtime after its daemon).
+/// If one is still there after the wait, the directory stays.
+fn remove_when_unused(dir: ShortDir) {
+    let marker = format!("{}/", dir.0.display());
+    let end = Instant::now() + Duration::from_secs(5);
+    while !super::runtime_rig::live_with_marker(&marker).is_empty() {
+        if Instant::now() >= end {
+            std::mem::forget(dir);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }

@@ -209,6 +209,15 @@ async fn health_timeout_marks_unhealthy() {
     );
     ready(&m).await;
     let end = Instant::now() + Duration::from_secs(15);
+    // a runtime that never started reports "unhealthy" too: its own record proves that it runs
+    let record = std::path::Path::new(&m.marker).with_file_name("fake-llama-server.record.jsonl");
+    while !std::fs::read_to_string(&record)
+        .unwrap()
+        .contains("\"kind\":\"argv\"")
+    {
+        assert!(Instant::now() < end, "no runtime started:\n{}", m.d.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     loop {
         let v: serde_json::Value = reqwest::get(m.d.url("/v1/status"))
             .await
