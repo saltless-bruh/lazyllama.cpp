@@ -112,9 +112,18 @@ rebuilt. A rebuild in place changes the stable runtime without a validation, and
 cannot give the earlier build back. The build script keeps each commit in its own directory for
 this reason, so disk use grows with each commit; remove only directories that no table names.
 `root` names the source tree that the `commit` and `branch` of a fingerprint are read from. Give
-each build the tree it was made from, as the script does: with a checkout that moves on, the
-commit would not be that of the build. A tree is detached, so its branch is `null` unless
-`branch` is set. The hashes identify the build.
+each build the tree it was made from, as the script does. The fingerprint checks the tree against
+the commit in the binary's `--version` text:
+
+| `--version` and the tree | `commit` | `branch` |
+|---|---|---|
+| agree | the full SHA of the tree | of the tree |
+| disagree (the checkout moved on) | the short commit of the binary; `commit_source` names both | the configured `branch`, else `null` |
+| `--version` has no commit | the SHA of the tree; `commit_source` says it is not confirmed | of the tree |
+| no readable tree | `null`; `commit_source` names the binary's commit | the configured `branch`, else `null` |
+
+A tree from the script is detached, so its branch is `null` unless `branch` is set. The hashes
+identify the build.
 
 No comment of the file is deleted: a comment whose key or table goes moves under the header of
 the target's table. A target without a `[runtimes.<target>]` header is refused in that case.

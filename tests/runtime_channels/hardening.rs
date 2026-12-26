@@ -591,3 +591,64 @@ async fn restore_keeps_the_capabilities_that_the_binary_ran_with() {
         sha(&w.main_bin())
     );
 }
+
+/// A checkout with `HEAD` detached at `sha`: all that the fingerprint reads.
+fn checkout(root: &Path, sha: &str) {
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git/HEAD"), format!("{sha}\n")).unwrap();
+}
+
+/// The fake's `--version` says `fa1b2c3`.
+const BUILT: &str = "fa1b2c3000000000000000000000000000000000";
+const LATER: &str = "1111111111111111111111111111111111111111";
+
+impl World {
+    /// Give `runtime` a `root` and reload.
+    fn set_root(&self, runtime: &str, root: &Path) {
+        let table = format!("[runtimes.{runtime}]\n");
+        let text = self.config_text();
+        assert!(text.contains(&table), "{text}");
+        let with = format!("{table}root = {}\n", q(root));
+        std::fs::write(self.d.config_path(), text.replace(&table, &with)).unwrap();
+        assert!(
+            self.cli(&["config", "reload"]).status.success(),
+            "{}",
+            self.d.log()
+        );
+    }
+}
+
+/// Verifies: REQ-RT-006/AC2
+///
+/// The daemon does not keep a commit that it read before `HEAD` moved.
+#[tokio::test]
+async fn a_head_that_moves_is_read_again() {
+    let w = World::up(Opts::default()).await;
+    let root = w.dir.0.join("tree");
+    checkout(&root, BUILT);
+    w.set_root("cand", &root);
+    assert_eq!(w.listed("cand")["fingerprint"]["commit"], BUILT);
+    checkout(&root, LATER);
+    let f = w.listed("cand")["fingerprint"].clone();
+    assert_eq!(f["commit"], "fa1b2c3", "{f}");
+    assert!(f["commit_source"].as_str().unwrap().contains(LATER), "{f}");
+}
+
+/// Verifies: REQ-RT-006/AC2, REQ-RT-013/AC2
+///
+/// A promoted runtime whose checkout moved on still shows the commit of its binary.
+#[tokio::test]
+async fn a_promoted_runtime_keeps_its_commit_when_the_shared_checkout_moves() {
+    let w = World::up(Opts::default()).await;
+    let root = w.dir.0.join("shared");
+    checkout(&root, BUILT);
+    w.set_root("cand", &root);
+    w.validate_ok();
+    let (code, v) = w.json(&["runtime", "promote", "cand", "--to", "main", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(w.listed("main")["fingerprint"]["commit"], BUILT);
+    checkout(&root, LATER);
+    let f = w.listed("main")["fingerprint"].clone();
+    assert_eq!(f["commit"], "fa1b2c3", "{f}");
+    assert_eq!(f["branch"], Value::Null, "{f}");
+}

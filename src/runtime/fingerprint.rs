@@ -4,7 +4,7 @@
 //! and nothing is written into the runtime's directory (INV-12).
 use super::capability::CapabilitySet;
 use super::capability_probe::build_libs;
-use super::fingerprint_git::{Declared, GitFacts, read_facts};
+use super::fingerprint_git::{Declared, GitFacts, cross_check, read_facts};
 use crate::config::RuntimeDef;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -186,15 +186,15 @@ pub async fn compute(id: &str, def: &RuntimeDef, caps: CapabilitySet) -> Fingerp
     let server = def.server.clone();
     let (root, repository, branch) = (def.root.clone(), def.repository.clone(), def.branch.clone());
     let owned_id = id.to_string();
+    let version = caps.version_text().map(str::to_string);
     let files = tokio::task::spawn_blocking(move || {
-        let git = read_facts(
-            root.as_deref(),
-            &Declared {
-                id: &owned_id,
-                repository: repository.as_deref(),
-                branch: branch.as_deref(),
-            },
-        );
+        let declared = Declared {
+            id: &owned_id,
+            repository: repository.as_deref(),
+            branch: branch.as_deref(),
+        };
+        let git = read_facts(root.as_deref(), &declared);
+        let git = cross_check(git, version.as_deref(), &declared);
         (git, hash_server(&server), hash_libs(&server))
     })
     .await;

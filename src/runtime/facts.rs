@@ -6,6 +6,7 @@ use super::backend::StartError;
 use super::capability::CapabilitySet;
 use super::capability_probe::build_libs;
 use super::fingerprint::Fingerprint;
+use super::fingerprint_git::head_now;
 use super::instances::Instances;
 use crate::config::RuntimeDef;
 use std::collections::BTreeMap;
@@ -33,6 +34,8 @@ pub(super) struct Stamp {
     root: Option<PathBuf>,
     repository: Option<String>,
     branch: Option<String>,
+    /// What the git tree of `root` says now: a moved `HEAD` changes the fingerprint.
+    head: (Option<String>, Option<String>),
 }
 
 impl Stamp {
@@ -47,6 +50,7 @@ impl Stamp {
             root: def.root.clone(),
             repository: def.repository.clone(),
             branch: def.branch.clone(),
+            head: head_now(def.root.as_deref()),
         })
     }
 }

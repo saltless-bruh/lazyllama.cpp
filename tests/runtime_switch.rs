@@ -506,7 +506,7 @@ use common::DaemonProc;
 use sha2::{Digest, Sha256};
 use std::process::Output;
 
-const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const COMMIT: &str = "fa1b2c3456789abcdef0123456789abcdef01234";
 
 struct World {
     d: DaemonProc,

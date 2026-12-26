@@ -246,6 +246,78 @@ fn clean_url(url: &str, source: String) -> Sourced<String> {
     }
 }
 
+/// The commit that the binary names in `--version`: `version: 9105 (8cef8201a)`.
+fn reported_commit(version: &str) -> Option<&str> {
+    let line = version
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("version:"))?;
+    let hash = line.rsplit_once('(')?.1.split(')').next()?;
+    // git abbreviates to seven digits or more; `unknown` and a bare number are no commit
+    (hash.len() >= 7 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
+}
+
+/// The tree may have moved on since the build: the commit in the binary's own `--version` text
+/// is checked against it, and wins where they differ (REQ-RT-006, INV-18). A branch that was
+/// read from a tree that disagrees says nothing about the binary.
+pub(super) fn cross_check(
+    git: GitFacts,
+    version: Option<&str>,
+    declared: &Declared<'_>,
+) -> GitFacts {
+    let reported = version.and_then(reported_commit);
+    let GitFacts {
+        repository,
+        mut branch,
+        mut commit,
+    } = git;
+    let src = commit.source;
+    commit.source = match (commit.value.as_deref(), reported) {
+        (Some(tree), Some(bin)) if tree.starts_with(&bin.to_ascii_lowercase()) => {
+            format!("{src}; the binary's --version confirms it ({bin})")
+        }
+        (Some(tree), Some(bin)) => {
+            let why = format!(
+                "the binary's --version says {bin}; the git tree ({src}) says {tree}, \
+                 which disagrees"
+            );
+            branch = match declared.branch {
+                Some(b) => found(
+                    b.to_string(),
+                    format!("config: runtimes.{}.branch", declared.id),
+                ),
+                None => unknown(format!(
+                    "the checkout disagrees with the binary ({bin} is not {tree})"
+                )),
+            };
+            commit.value = Some(bin.to_string());
+            why
+        }
+        (Some(_), None) => format!("{src}; the binary's --version did not confirm it"),
+        (None, Some(bin)) => format!(
+            "{src}; the binary's --version reports {bin}, which is not taken as the commit \
+             without a readable git tree"
+        ),
+        (None, None) => src,
+    };
+    GitFacts {
+        repository,
+        branch,
+        commit,
+    }
+}
+
+/// The commit and branch of the tree at `root` as they are now, for a cache to compare.
+pub(super) fn head_now(root: Option<&Path>) -> (Option<String>, Option<String>) {
+    let none = Declared {
+        id: "",
+        repository: None,
+        branch: None,
+    };
+    let facts = read_facts(root, &none);
+    (facts.commit.value, facts.branch.value)
+}
+
 /// The facts of the tree at `root`; `declared` fills only what a missing tree leaves open.
 pub(super) fn read_facts(root: Option<&Path>, declared: &Declared<'_>) -> GitFacts {
     let from_config = |why: String| GitFacts {

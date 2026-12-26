@@ -297,10 +297,11 @@ pub fn rewrite(
         }
     })?;
     if !only_the_build_changed(&reading.text, &new, target) {
-        return Err(refuse(
-            "the new text would change another value of the file (a string that holds the \
-             target's header?)",
-        ));
+        return Err(refuse(&format!(
+            "the new text would change another value of the file; if a multi-line string holds \
+             the target's header, remove the line `[runtimes.{target}]` from that string, then \
+             promote again"
+        )));
     }
     let back = load_v2(&new, &reading.named, env)?;
     let wanted = reading.config.runtimes.get(candidate).map(build_of);
@@ -488,6 +489,7 @@ server = "/b/llama-server"
         match rewrite(&r, "testing", "stable", &home) {
             Err(PromoteWriteError::Unpreservable { why, .. }) => {
                 assert!(why.contains("other value"), "{why}");
+                assert!(why.contains("remove the line `[runtimes.stable]`"), "{why}");
             }
             other => panic!("not refused: {other:?}"),
         }

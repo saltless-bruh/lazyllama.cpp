@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/runtimes");
 const COMMIT: &str = "8cef8201a1b2c3d4e5f60718293a4b5c6d7e8f90";
-const OTHER: &str = "0123456789abcdef0123456789abcdef01234567";
+const OTHER: &str = "8cef8201a0123456789abcdef0123456789abcde";
 
 fn fixture(rel: &str) -> String {
     std::fs::read_to_string(format!("{FIXTURES}/{rel}")).unwrap()
@@ -617,4 +617,80 @@ async fn no_credential_survives_in_any_url_form() {
         let json = serde_json::to_string(&fp).unwrap();
         assert!(!json.contains("tok3n"), "{raw}: {json}");
     }
+}
+
+/// A full SHA that the upstream `--version` text (`8cef8201a`) is no prefix of.
+const UNRELATED: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// Verifies: REQ-RT-006/AC1, REQ-RT-006/AC2
+///
+/// The binary says which commit it is; a checkout that says otherwise has moved on, and its
+/// branch with it.
+#[tokio::test]
+async fn a_checkout_that_disagrees_with_the_binary_is_not_believed() {
+    let t = tree();
+    write(
+        &t.root.join(".git/refs/heads/feature-x"),
+        format!("{UNRELATED}\n").as_bytes(),
+    );
+    let d = def(Some(&t.root), &t.server);
+    let fp = compute("upstream", &d, upstream_caps()).await;
+    assert_eq!(value(&fp.commit, "commit"), "8cef8201a");
+    for said in ["8cef8201a", UNRELATED, "--version"] {
+        assert!(fp.commit.source.contains(said), "{}", fp.commit.source);
+    }
+    assert!(fp.branch.value.is_none(), "{:?}", fp.branch.value);
+    assert!(
+        fp.branch.source.contains("disagrees"),
+        "{}",
+        fp.branch.source
+    );
+
+    let mut declared = d.clone();
+    declared.branch = Some("perf".into());
+    let fp = compute("upstream", &declared, upstream_caps()).await;
+    assert_eq!(value(&fp.branch, "branch"), "perf");
+    assert!(fp.branch.source.contains("config"), "{}", fp.branch.source);
+}
+
+/// Verifies: REQ-RT-006/AC2
+#[tokio::test]
+async fn an_agreeing_commit_is_confirmed_and_a_silent_binary_says_so() {
+    let t = tree();
+    let d = def(Some(&t.root), &t.server);
+    let fp = compute("upstream", &d, upstream_caps()).await;
+    assert_eq!(value(&fp.commit, "commit"), COMMIT);
+    assert!(
+        fp.commit.source.contains("confirms"),
+        "{}",
+        fp.commit.source
+    );
+
+    let silent = from_help(
+        &fixture("upstream/8cef8201a/help.txt"),
+        "version: 0 (unknown)\n",
+    );
+    let fp = compute("upstream", &d, silent).await;
+    assert_eq!(value(&fp.commit, "commit"), COMMIT);
+    assert_eq!(value(&fp.branch, "branch"), "feature-x");
+    assert!(
+        fp.commit.source.contains("did not confirm"),
+        "{}",
+        fp.commit.source
+    );
+}
+
+/// Verifies: REQ-RT-006/AC2
+///
+/// Without a git tree the commit stays null; the reason names what the binary reports.
+#[tokio::test]
+async fn without_a_git_tree_the_reason_names_the_binarys_commit() {
+    let t = tree();
+    let fp = compute("upstream", &def(None, &t.server), upstream_caps()).await;
+    assert!(fp.commit.value.is_none());
+    assert!(
+        fp.commit.source.contains("8cef8201a"),
+        "{}",
+        fp.commit.source
+    );
 }
