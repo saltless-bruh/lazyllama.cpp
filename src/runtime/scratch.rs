@@ -9,6 +9,7 @@ use super::launch::{LaunchSpec, LineSink};
 use super::logs::{LOG_RING_LINES, LogRing};
 use super::router::load_via_router;
 use super::smoke::{self, Limits};
+use crate::proxy::auth::Redactor;
 use serde::Serialize;
 use std::ffi::OsString;
 use std::sync::Arc;
@@ -53,6 +54,8 @@ pub enum Interrupted {
     /// The scratch runtime did not end: nothing else may be started beside it.
     #[error("the scratch runtime did not stop: {0}")]
     StillRunning(#[from] StopError),
+    #[error("the validation failed inside: {0}")]
+    Panicked(String),
     #[error("no port for the scratch runtime: {0}")]
     NoPort(String),
 }
@@ -86,6 +89,8 @@ pub struct Scratch {
     pub model_id: String,
     pub key: String,
     pub limits: Limits,
+    /// Every line of the runtime goes through it before it is kept or logged.
+    pub redactor: Arc<Redactor>,
 }
 
 async fn wait_healthy(http: &reqwest::Client, r: &Running) -> Result<(), String> {
@@ -116,6 +121,10 @@ fn check(id: &'static str, result: Result<String, String>) -> Check {
 
 /// Model READY, then the chat. A check that fails ends the list.
 async fn exercise(http: &reqwest::Client, s: &Scratch, port: u16) -> Vec<Check> {
+    let ours = check("smoke:identity", identity(http, s, port).await);
+    if !ours.ok {
+        return vec![ours];
+    }
     let ready = if s.router {
         let base = format!("http://127.0.0.1:{port}");
         let budget = Duration::from_millis(crate::config::MODEL_LOAD_MS);
@@ -126,7 +135,7 @@ async fn exercise(http: &reqwest::Client, s: &Scratch, port: u16) -> Vec<Check> 
         Ok("healthy with its model".to_string())
     };
     let loaded = ready.is_ok();
-    let mut out = vec![check("smoke:model_ready", ready)];
+    let mut out = vec![ours, check("smoke:model_ready", ready)];
     if loaded {
         let chat = smoke::chat(http, port, &s.key, &s.model_id, s.limits).await;
         out.push(check("smoke:chat_stream", chat));
@@ -135,8 +144,46 @@ async fn exercise(http: &reqwest::Client, s: &Scratch, port: u16) -> Vec<Check> 
 }
 
 /// End the scratch tree and be sure it is gone.
-async fn end(s: &Scratch, r: &Running) -> Result<(), Interrupted> {
-    Ok(s.backend.stop(r).await?)
+async fn end(i: &Instances, s: &Scratch, r: &Running) -> Result<(), Interrupted> {
+    s.backend.stop(r).await?;
+    i.hold_scratch(None);
+    Ok(())
+}
+
+/// The answering server must be the child: it refuses a key that is not the scratch run's own.
+/// A server that takes any key, or another one, does not pass.
+async fn identity(http: &reqwest::Client, s: &Scratch, port: u16) -> Result<String, String> {
+    let body = serde_json::json!({
+        "model": s.model_id,
+        "max_tokens": 1,
+        "messages": [{ "role": "user", "content": "." }],
+    });
+    let sent = http
+        .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        .bearer_auth(format!("not-{}", s.key))
+        .timeout(Duration::from_millis(crate::config::HEALTH_PROBE_MS))
+        .json(&body)
+        .send()
+        .await;
+    match sent.map(|r| r.status().as_u16()) {
+        Ok(401 | 403) => Ok("the server takes only the scratch run's own key".into()),
+        Ok(code) => Err(format!(
+            "the server on port {port} answered {code} to a wrong key: it is not known to be \
+             the runtime that was started"
+        )),
+        Err(e) => Err(format!("the key check was not answered: {e}")),
+    }
+}
+
+/// A check counts only if the child was still there after it.
+fn alive(mut c: Check, r: &Running) -> Check {
+    if let Some(how) = r.exited()
+        && c.ok
+    {
+        c.ok = false;
+        c.detail = format!("the runtime exited: {how}");
+    }
+    c
 }
 
 /// Start the scratch runtime, check it and stop it. A port that another process took between
@@ -149,8 +196,10 @@ pub async fn run(
 ) -> Result<Vec<Check>, Interrupted> {
     let ring = Arc::new(LogRing::with_capacity(LOG_RING_LINES));
     let (lines, shared) = (ring.clone(), i.shared.clone());
+    let redactor = s.redactor.clone();
     let on_line: LineSink = Arc::new(move |tag, line| {
-        lines.push(line.to_string());
+        let line = redactor.redact(line);
+        lines.push(line.clone());
         shared.log(format!("{tag}: {line}"));
     });
     let tail = |why: String| format!("{why}\n{}", ring.tail(FAILURE_TAIL_LINES).join("\n"));
@@ -172,17 +221,18 @@ pub async fn run(
             Ok(r) => r,
             Err(e) => return Ok(vec![check("smoke:health", Err(e.to_string()))]),
         };
+        i.hold_scratch(Some(running.clone()));
         let healthy = abort.guard(wait_healthy(&i.http, &running)).await;
         let healthy = match healthy {
             Ok(h) => h,
             Err(why) => {
-                end(s, &running).await?;
+                end(i, s, &running).await?;
                 return Err(why);
             }
         };
         if let Err(why) = healthy {
             let exited = running.exited().is_some();
-            end(s, &running).await?;
+            end(i, s, &running).await?;
             if exited && health::port_free(port).await.is_err() {
                 last = format!("port {port} was taken before the runtime bound it");
                 continue;
@@ -190,8 +240,14 @@ pub async fn run(
             return Ok(vec![check("smoke:health", Err(tail(why)))]);
         }
         let mut checks = vec![check("smoke:health", Ok(format!("healthy on port {port}")))];
+        let mut checks = vec![alive(checks.remove(0), &running)];
         let rest = abort.guard(exercise(&i.http, s, port)).await;
-        end(s, &running).await?;
+        let rest = rest.map(|r| {
+            r.into_iter()
+                .map(|c| alive(c, &running))
+                .collect::<Vec<_>>()
+        });
+        end(i, s, &running).await?;
         checks.extend(rest?);
         if let Some(failed) = checks.iter_mut().find(|c| !c.ok) {
             failed.detail = tail(std::mem::take(&mut failed.detail));

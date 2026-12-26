@@ -80,10 +80,10 @@ impl Instances {
         }
     }
 
-    /// The model the router holds READY now; `None` when none, or the listing cannot be read.
-    pub(super) async fn loaded_model(&self) -> Option<String> {
-        let listing = self.listing("", Duration::from_millis(1500)).await.ok()?;
-        super::router::ready_ids(&listing).into_iter().next()
+    /// The model the router holds READY now; `None` when it holds none.
+    pub(super) async fn loaded_model(&self) -> Result<Option<String>, String> {
+        let listing = self.listing("", Duration::from_millis(1500)).await?;
+        Ok(super::router::ready_ids(&listing).into_iter().next())
     }
 
     /// Load `id` into a router that holds nothing, and wait until it is READY.
@@ -124,21 +124,21 @@ impl Instances {
         unit: &ResidentUnit,
         id: &str,
     ) -> Result<(), SwitchError> {
-        let facts = self
-            .runtime_facts(&unit.runtime)
+        let caps = self
+            .working_caps(&unit.runtime)
             .await
             .map_err(SwitchError::Refused)?;
         let hex = super::env::hex(&unit.env_hash);
         let file = preset::preset_path(&self.main_cfg.state_dir, &unit.runtime, &hex)
             .map_err(|e| failed("cannot name the preset", e))?;
         let before = std::fs::read_to_string(&file).ok();
-        self.rewrite_preset(unit, &facts.caps)
+        self.rewrite_preset(unit, &caps)
             .map_err(|e| failed("cannot write the preset", e))?;
         let written =
             std::fs::read_to_string(&file).map_err(|e| failed("cannot read the preset back", e))?;
         let checked = match self.listing("?reload=1", budget()).await {
             Ok(l) => confirm(
-                &facts.caps,
+                &caps,
                 &l,
                 id,
                 before.as_deref().unwrap_or_default(),
@@ -150,7 +150,7 @@ impl Instances {
             return Ok(());
         };
         let back = match &before {
-            Some(old) => self.put_back(&facts.caps, unit, id, &written, old).await,
+            Some(old) => self.put_back(&caps, unit, id, &written, old).await,
             None => false,
         };
         let router = if back {

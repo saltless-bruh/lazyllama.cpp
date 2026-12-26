@@ -80,9 +80,10 @@ pub async fn choose(i: &Arc<Instances>, runtime: &str) -> Result<Chosen, ChooseE
     } else {
         ServeMode::Single
     };
+    // only the order of the candidates depends on this: `before` refuses an unreadable list
     let resident = match i.loaded_model().await {
-        Some(m) => Some(m),
-        None => i.current_unit().await.and_then(|u| u.profile),
+        Ok(Some(m)) => Some(m),
+        Ok(None) | Err(_) => i.current_unit().await.and_then(|u| u.profile),
     };
     let (mut capability, mut model) = (Vec::new(), Vec::new());
     for id in order(&cfg, runtime, resident) {
@@ -140,15 +141,21 @@ pub fn hardware(host: &crate::daemon::server::HostFacts) -> Value {
 }
 
 /// Arguments with the value of every secret-named flag replaced.
-fn redact_args(args: &[String]) -> Vec<String> {
+/// The arguments as they are stored. The hidden values go to `secrets`, so that no log line
+/// or failure text shows one.
+fn redact_args(args: &[String], secrets: &mut Vec<String>) -> Vec<String> {
     let mut hide = false;
     args.iter()
         .map(|a| {
             if std::mem::take(&mut hide) && !a.starts_with("--") {
+                secrets.push(a.clone());
                 return REDACTED.to_string();
             }
             match a.split_once('=') {
-                Some((flag, _)) if secret_key(flag) => format!("{flag}={REDACTED}"),
+                Some((flag, value)) if secret_key(flag) => {
+                    secrets.push(value.to_string());
+                    format!("{flag}={REDACTED}")
+                }
                 _ => {
                     hide = a.starts_with('-') && secret_key(a);
                     a.clone()
@@ -189,14 +196,19 @@ pub fn snapshot(
         .preset
         .into_iter()
         .map(|(k, v)| {
-            let v = if secret_key(&k) { REDACTED.into() } else { v };
+            let v = if secret_key(&k) {
+                secrets.push(v);
+                REDACTED.into()
+            } else {
+                v
+            };
             (k, v)
         })
         .collect();
     let value = json!({
         "profile": r.profile,
         "runtime": r.runtime,
-        "args": redact_args(&r.args),
+        "args": redact_args(&r.args, &mut secrets),
         "preset": preset,
         "env": env,
         "model_path": r.model_path,
@@ -209,6 +221,8 @@ pub fn snapshot(
 /// `{runtime, binary_sha256, fingerprint, pass, evidence_ids, at}` with what it ran (INV-14).
 #[derive(Debug, Serialize)]
 pub struct ValidationRecord {
+    /// `records::RECORD_SCHEMA`.
+    pub schema: u32,
     pub runtime: String,
     pub binary_sha256: String,
     pub fingerprint: Fingerprint,
@@ -227,6 +241,8 @@ pub struct ValidationRecord {
 pub struct Allowed {
     pub build: Build,
     pub record: PathBuf,
+    /// The build that the last promotion into the target gave it, when one is noted.
+    pub last_promoted: Option<Build>,
     /// Records that could not be read, each with why.
     pub damaged: Vec<String>,
 }
@@ -244,6 +260,7 @@ pub enum PromoteRefusal {
 
 /// May the build of `runtime`, hashed now, be promoted (REQ-RT-013/AC1)?
 pub async fn allowed(
+    target: &str,
     runtime: &str,
     server: &Path,
     records: &Path,
@@ -276,6 +293,7 @@ pub async fn allowed(
         PromoteRefusal::NoPass { why, damaged }
     })?;
     Ok(Allowed {
+        last_promoted: records::last_promoted(records, target),
         build,
         record,
         damaged,
@@ -292,8 +310,11 @@ mod tests {
         let args: Vec<String> = ["--api-key", "abc", "--hf-token=xyz", "--ctx-size", "4"]
             .map(String::from)
             .into();
+        let mut secrets = Vec::new();
+        let redacted = redact_args(&args, &mut secrets);
+        assert_eq!(secrets, ["abc", "xyz"]);
         assert_eq!(
-            redact_args(&args),
+            redacted,
             [
                 "--api-key",
                 "<redacted>",

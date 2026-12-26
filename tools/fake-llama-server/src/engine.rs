@@ -158,6 +158,7 @@ async fn handle(State(st): State<Arc<Shared>>, req: Request) -> Response {
     let query = req.uri().query().unwrap_or("").to_string();
     let headers = req.headers().clone();
     if let Some(key) = &st.scenario.api_key
+        && !st.scenario.ignore_api_key
         && path != "/health"
         && headers
             .get(axum::http::header::AUTHORIZATION)
@@ -197,6 +198,13 @@ async fn handle(State(st): State<Arc<Shared>>, req: Request) -> Response {
             ),
         );
     }
+    if path == "/v1/chat/completions"
+        && st.scenario.routes.contains_key("POST /v1/chat/completions")
+    {
+        for line in &st.scenario.log_on_chat {
+            eprintln!("{line}");
+        }
+    }
     if let Some(fault) = st.scenario.routes.get(&format!("{method} {path}")).cloned() {
         return apply_fault(&st, fault, &method, &path, &json).await;
     }
@@ -218,7 +226,12 @@ async fn handle(State(st): State<Arc<Shared>>, req: Request) -> Response {
         ("POST", "/models/unload") => load_unload(&st, &json, false),
         ("GET", "/metrics") => text_resp(200, "text/plain; version=0.0.4", metrics_body(&st)),
         ("GET", "/slots") => json_resp(200, json!([{"id": 0, "is_processing": false}])),
-        ("POST", "/v1/chat/completions") => chat(&st, &json),
+        ("POST", "/v1/chat/completions") => {
+            for line in &st.scenario.log_on_chat {
+                eprintln!("{line}");
+            }
+            chat(&st, &json)
+        }
         ("POST", "/v1/embeddings") => json_resp(200, embeddings_body(&json)),
         ("POST", "/v1/rerank") => json_resp(200, rerank_body(&json)),
         _ => not_found(),

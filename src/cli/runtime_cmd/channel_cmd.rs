@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// Exit 0 only for a build that passed and a main runtime that is back as it was: a failed
-/// check is 6 (verification failed), a failed restore 1 (REQ-CLI-003/AC1).
+/// restore is 1, else a failed check 6 (verification failed, REQ-CLI-003/AC1).
 pub(super) async fn validate(config: Option<&Path>, json: bool, id: &str, force: bool) -> Exit {
     let c = match session::connect(config, json).await {
         Ok(c) => c,
@@ -23,10 +23,11 @@ pub(super) async fn validate(config: Option<&Path>, json: bool, id: &str, force:
         Err(e) => return session::fail(&e, json),
     };
     let printed = session::emit(&v, json, validation_text);
-    if v["pass"] != true {
-        Exit::VerifyFailed
-    } else if !v["restore_error"].is_null() {
+    // a failed restore wins: the runtime is down
+    if !v["restore_error"].is_null() {
         Exit::Error
+    } else if v["pass"] != true {
+        Exit::VerifyFailed
     } else {
         printed
     }
@@ -55,6 +56,9 @@ fn validation_text(v: &Value) -> String {
         "main runtime: {}\n",
         text("restored").replace('_', " ")
     ));
+    if let Some(w) = v["restore_warning"].as_str() {
+        s.push_str(&format!("WARNING: {w}\n"));
+    }
     if let Some(e) = v["restore_error"].as_str() {
         s.push_str(&format!("RESTORE FAILED: {e}\n"));
     }
@@ -92,7 +96,7 @@ fn promotion_text(v: &Value) -> String {
     for d in v["damaged_records"].as_array().into_iter().flatten() {
         s.push_str(&format!("damaged record: {}\n", d.as_str().unwrap_or("?")));
     }
-    for k in ["env_note", "next"] {
+    for k in ["env_note", "shared_note", "previous_note", "next"] {
         if let Some(line) = v[k].as_str() {
             s.push_str(&format!("{line}\n"));
         }

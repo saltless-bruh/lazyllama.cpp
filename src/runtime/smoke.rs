@@ -9,10 +9,29 @@ use std::time::Duration;
 pub struct Limits {
     pub first_byte: Duration,
     pub idle: Duration,
+    /// The whole answer: a stream that stays busy is not waited for without end.
+    pub total: Duration,
     pub max_body: u64,
 }
 
 pub(super) async fn chat(
+    http: &reqwest::Client,
+    port: u16,
+    key: &str,
+    model: &str,
+    limits: Limits,
+) -> Result<String, String> {
+    tokio::time::timeout(limits.total, stream(http, port, key, model, limits))
+        .await
+        .unwrap_or_else(|_| {
+            Err(format!(
+                "the chat did not finish within {} ms",
+                limits.total.as_millis()
+            ))
+        })
+}
+
+async fn stream(
     http: &reqwest::Client,
     port: u16,
     key: &str,

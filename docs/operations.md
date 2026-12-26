@@ -65,14 +65,17 @@ cannot carry (a stray value in `extra_args`, the same key twice, a param whose f
 not been probed for) stops the start with an error that names it.
 
 A new build reaches a runtime through validation and promotion: see [runtimes](runtimes.md).
-After a config reload that moves a runtime's `server`, the next probe or start of that runtime uses
-the new file. The reload still lists `runtimes.<id>.server` of the default runtime under
-`pending_restart` until the daemon restarts.
+The running runtime keeps the executable, capabilities and fingerprint that it was started with.
+After a config reload that moves its `server`, `pending_restart` lists `runtimes.<id>.server` and
+`runtime list` shows the running build beside the configured one. `lazyllama service restart`,
+`service start` after a stop, or `runtime use <id>` start the configured file, and the log then says
+that the executable differs from the one that ran before. A model reload (`profile apply`) and the
+restore after a validation stay with the running executable.
 
 Before each start the daemon probes the runtime (REQ-RT-003): `--help` and `--version` run with the
 runtime's own hermetic env and the `STARTUP_MS` budget (a probe that does not answer is killed, and the
 start fails with `RUNTIME_START_FAILED` and the reason), the `moe_trace` executable is looked for, and
-the server file and the `libggml*`/`libllama*` files next to it are read for the env names of the
+the server file and the `libggml*`, `libllama*` and `libmtmd*` files next to it are read for the env names of the
 registry. Each capability keeps its provenance (`probe:help`, `probe:binary`, `probe:api`, `override`)
 and the evidence line. `[runtimes.<id>] capability_overrides = { cpu_moe = true }` sets a capability
 with provenance `override`; a name that is not a capability is a config error. Flags are written with

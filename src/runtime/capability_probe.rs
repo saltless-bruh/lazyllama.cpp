@@ -18,7 +18,7 @@ use tokio::io::AsyncReadExt;
 /// Read size of the env-name scan.
 const SCAN_CHUNK: usize = 1 << 20;
 /// Files next to the server that hold the runtime's code: the scan reads these too.
-const LIB_PREFIXES: &[&str] = &["libggml", "libllama"];
+const LIB_PREFIXES: &[&str] = &["libggml", "libllama", "libmtmd"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProbeError {
@@ -139,21 +139,28 @@ fn trace_capability(trace: Option<&Path>) -> Capability {
     }
 }
 
-/// The llama/ggml libraries in the directory of `server`, sorted by name. This is the one
+/// The llama.cpp libraries in the directory of `server`, sorted by name. This is the one
 /// definition of "the libraries of a build": the env scan and the fingerprint both use it.
+/// An entry of that name that cannot be read is an error, not a library less.
 pub(super) fn build_libs(server: &Path) -> std::io::Result<Vec<PathBuf>> {
     let Some(dir) = server.parent() else {
         return Ok(Vec::new());
     };
-    let mut libs: Vec<PathBuf> = std::fs::read_dir(dir)?
-        .flatten()
-        .filter(|e| {
-            let n = e.file_name();
-            let n = n.to_string_lossy();
-            LIB_PREFIXES.iter().any(|p| n.starts_with(p)) && e.path().is_file()
-        })
-        .map(|e| e.path())
-        .collect();
+    let mut libs = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !LIB_PREFIXES.iter().any(|p| name.starts_with(p)) {
+            continue;
+        }
+        let path = entry.path();
+        let meta = std::fs::metadata(&path)
+            .map_err(|e| std::io::Error::other(format!("cannot read {}: {e}", path.display())))?;
+        if meta.is_file() {
+            libs.push(path);
+        }
+    }
     libs.sort();
     Ok(libs)
 }

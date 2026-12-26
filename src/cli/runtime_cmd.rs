@@ -30,7 +30,7 @@ pub async fn run(cmd: RuntimeCmd, config: Option<&Path>, json: bool) -> Exit {
 /// The runtimes, then what external mode adds: why there is none, the features it lacks and
 /// whose fingerprint it shows.
 fn list_text(v: &Value) -> String {
-    let mut out = lines(v["runtimes"].as_array(), row);
+    let mut out = lines(v["runtimes"].as_array(), |r| row(r) + &running_note(r));
     if let Some(why) = v["reason"].as_str() {
         out.push_str(&format!("{why}\n"));
     }
@@ -63,6 +63,25 @@ fn short(fingerprint: &Value, key: &str) -> String {
             format!("n/a ({})", why.unwrap_or("not probed"))
         }
     }
+}
+
+/// Said under a row whose process is another build than the configured file.
+fn running_note(r: &Value) -> String {
+    let b = &r["running_build"];
+    if b["differs_from_configured"] != true {
+        return String::new();
+    }
+    let sha: String = b["binary_sha256"]
+        .as_str()
+        .unwrap_or("n/a")
+        .chars()
+        .take(SHORT)
+        .collect();
+    format!(
+        "    RUNNING another build: sha256 {sha} of {}; the row above is the configured file \
+         (`lazyllama service restart` starts it)\n",
+        b["server"].as_str().unwrap_or("?")
+    )
 }
 
 fn row(r: &Value) -> String {

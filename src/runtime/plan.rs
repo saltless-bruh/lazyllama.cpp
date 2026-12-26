@@ -35,11 +35,13 @@ impl Instances {
         };
         caps.apply_overrides(&d.capability_overrides)
             .map_err(|e| StartError::Unit(format!("runtime {runtime:?}: {e}")))?;
-        // Published before validation, so a start that validation refuses still lets
-        // `/v1/status` say why (REQ-PRX-014/AC2).
-        self.shared.capabilities.publish(runtime, caps.clone());
-        let fp = fingerprint::compute(runtime, d, caps.clone()).await;
-        self.remember_facts(runtime, &caps, &fp);
+        // of the file that was probed, which a pinned restore may not find in the config
+        let mut of_exe = d.clone();
+        of_exe.server = exe.to_path_buf();
+        let fp = fingerprint::compute(runtime, &of_exe, caps.clone()).await;
+        if of_exe.server == d.server {
+            self.remember_facts(runtime, &caps, &fp);
+        }
         Ok((caps, Some(fp)))
     }
 
@@ -49,13 +51,16 @@ impl Instances {
         unit: &ResidentUnit,
         env: &EffectiveEnv,
         cfg: &ConfigV2,
-    ) -> Result<(Vec<OsString>, Option<Fingerprint>), StartError> {
-        let backend = self
-            .backend(&unit.runtime)
-            .ok_or_else(|| StartError::Unit(format!("unknown runtime {:?}", unit.runtime)))?;
+        executable: &std::path::Path,
+    ) -> Result<(Vec<OsString>, CapabilitySet, Option<Fingerprint>), StartError> {
         let (caps, fingerprint) = self
-            .capabilities(&unit.runtime, backend.executable(), env, cfg)
+            .capabilities(&unit.runtime, executable, env, cfg)
             .await?;
+        // Published before validation, so a start that validation refuses still lets
+        // `/v1/status` say why (REQ-PRX-014/AC2).
+        self.shared
+            .capabilities
+            .publish(&unit.runtime, caps.clone());
         let key_file = self.main_cfg.key_file.to_string_lossy().into_owned();
         let port = self.main_cfg.port;
         let argv = if caps.has("native_router") {
@@ -86,7 +91,8 @@ impl Instances {
                 unit.runtime
             ));
         }
-        Ok((argv.into_iter().map(Into::into).collect(), fingerprint))
+        let argv = argv.into_iter().map(Into::into).collect();
+        Ok((argv, caps, fingerprint))
     }
 
     /// The profiles of the unit's env group, each resolved against `caps`. A setting the

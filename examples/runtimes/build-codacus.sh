@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# Build the Codacus llama.cpp fork into the testing channel (REQ-RT-011).
+# Build the Codacus llama.cpp fork for the testing channel (REQ-RT-011).
 #
 # The operator runs this by hand. LazyLlama never runs git, cmake or make, and never writes into
-# a runtime directory. The script writes only ~/ai-runtimes/codacus-testing: the stable channel
-# gets a new build only through `lazyllama runtime validate` and `lazyllama runtime promote`.
+# a runtime directory. The script writes only under ~/ai-runtimes/codacus-testing.
+#
+# Each commit is built into its own directory, build-<commit>, which is never built again once
+# it is complete. `runtime promote` copies paths, so a runtime (and its `previous`) keeps using
+# the directory it was validated in: do not delete or rebuild a build that the config names.
+# Old builds stay; disk use grows with each commit.
 #
 # Usage: build-codacus.sh [extra cmake options]
 # Optional env: CODACUS_REPO, CODACUS_BRANCH.
@@ -14,23 +18,45 @@ branch="${CODACUS_BRANCH:-perf}"
 runtimes="${HOME:?HOME is not set}/ai-runtimes"
 dest="${runtimes}/codacus-testing"
 
-# A link from the testing channel to the stable one would rebuild the build in use.
+# A link from the testing channel to the stable one would change the sources of the stable one.
 if [[ -e "${dest}" && -e "${runtimes}/codacus-stable" && "${dest}" -ef "${runtimes}/codacus-stable" ]]; then
   echo "error: ${dest} is the stable channel; not building" >&2
   exit 1
 fi
 
 mkdir -p "${runtimes}"
-if [[ -d "${dest}/.git" ]]; then
-  git -C "${dest}" fetch origin "${branch}"
-  git -C "${dest}" checkout --detach FETCH_HEAD
-else
+if [[ ! -d "${dest}/.git" ]]; then
   git clone --branch "${branch}" "${repo}" "${dest}"
 fi
+git -C "${dest}" fetch origin "${branch}"
+commit="$(git -C "${dest}" rev-parse --short=12 FETCH_HEAD)"
+build="${dest}/build-${commit}"
+marker="${build}/.lazyllama-build-complete"
 
-cmake -S "${dest}" -B "${dest}/build" -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON "$@"
-cmake --build "${dest}/build" --config Release --parallel "$(nproc)" \
+if [[ -e "${marker}" ]]; then
+  echo "error: ${commit} is already built in ${build}; nothing changed" >&2
+  exit 1
+fi
+
+git -C "${dest}" checkout --detach FETCH_HEAD
+cmake -S "${dest}" -B "${build}" -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON "$@"
+cmake --build "${build}" --config Release --parallel "$(nproc)" \
   --target llama-server llama-bench llama-moe-trace
 
-printf '\nBuilt %s\n' "$(git -C "${dest}" rev-parse HEAD)"
-printf 'Next: lazyllama runtime validate <id of the testing runtime>\n'
+# the last step: a directory without it is continued, not trusted
+: >"${marker}"
+
+cat <<EOT
+
+Built ${commit}. Put these lines in the testing runtime of your config:
+
+server = "${build}/bin/llama-server"
+bench = "${build}/bin/llama-bench"
+moe_trace = "${build}/bin/llama-moe-trace"
+root = "${dest}"
+
+Then:
+  lazyllama config reload
+  lazyllama runtime validate <testing runtime id>
+  lazyllama runtime promote <testing runtime id> --to <stable runtime id>
+EOT

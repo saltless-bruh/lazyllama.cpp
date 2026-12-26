@@ -3,23 +3,17 @@
 //! candidate as a scratch instance and restores what ran before, on every way out. An operator
 //! stop ends it and leaves the main runtime stopped.
 use super::backend::StopError;
-use super::channels::{self, Chosen, NOTE, ValidationRecord};
-use super::fingerprint::{Build, Sourced, build_identity, hash_file};
+use super::channels::{Chosen, NOTE, ValidationRecord};
+use super::fingerprint::{Sourced, build_identity};
 use super::instances::Instances;
-use super::launch::{router_args, single_model_args};
-use super::preset::{self, PresetEntry, PresetFormat};
 use super::scratch::{self, Abort, Check, Interrupted, Ports, Scratch};
-use super::smoke::Limits;
-use super::validate::{self, ServeMode};
-use crate::config::ConfigV2;
+use super::validation_prepare::{Ready, prepare, refuse};
 use crate::proxy::auth::Redactor;
 use crate::storage::records;
 use serde::Serialize;
-use serde_json::{Value, json};
-use std::ffi::OsString;
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::oneshot;
 
 /// What the daemon gives a validation.
@@ -84,118 +78,9 @@ pub struct Report {
     pub failure: Option<String>,
     pub restored: Restored,
     pub restore_error: Option<String>,
+    /// Restored, but from a file that changed during the validation.
+    pub restore_warning: Option<String>,
     pub note: &'static str,
-}
-
-/// Everything that is prepared before anything stops.
-struct Ready {
-    scratch: Scratch,
-    build: Build,
-    model: Value,
-    resolved: Value,
-    secrets: Vec<String>,
-}
-
-fn refuse(e: impl std::fmt::Display) -> ValidateError {
-    ValidateError::Refused(e.to_string())
-}
-
-type Argv = Box<dyn Fn(u16) -> Vec<OsString> + Send + Sync>;
-
-/// The command line of the candidate with the chosen profile, and the preset it names.
-fn command_line(cfg: &ConfigV2, job: &Job) -> Result<Argv, ValidateError> {
-    let id = job.chosen.profile.clone();
-    let caps = &job.chosen.caps;
-    let p = cfg
-        .profiles
-        .get(&id)
-        .ok_or_else(|| refuse(format!("unknown profile {id:?}")))?;
-    let key_file = job.key_file.to_string_lossy().into_owned();
-    let router = caps.has("native_router");
-    let mode = if router {
-        ServeMode::Router
-    } else {
-        ServeMode::Single
-    };
-    let args = validate::profile(p, caps, mode).map_err(refuse)?;
-    if !router {
-        let model = p.model.to_string_lossy().into_owned();
-        let argv = move |port| {
-            let a = single_model_args(&model, &id, &args.args, port, &key_file);
-            a.into_iter().map(OsString::from).collect()
-        };
-        return Ok(Box::new(argv));
-    }
-    let globals: Vec<(String, String)> = cfg
-        .runtimes
-        .get(&job.runtime)
-        .map(|r| r.preset_globals.clone().into_iter().collect())
-        .unwrap_or_default();
-    let entry = PresetEntry {
-        id: &id,
-        model: &p.model,
-        args: &args,
-    };
-    let text = preset::render(PresetFormat::UPSTREAM_ROUTER, &[entry], &globals).map_err(refuse)?;
-    let path = preset::write(&job.scratch_dir, &job.runtime, "scratch0", &text).map_err(refuse)?;
-    let ini = path.to_string_lossy().into_owned();
-    let no_autoload = caps.has("no_autoload");
-    let argv = move |port| {
-        let a = router_args(Some(&ini), port, &key_file, no_autoload);
-        a.into_iter().map(OsString::from).collect()
-    };
-    Ok(Box::new(argv))
-}
-
-/// Hashes and checks: all that can refuse or take long.
-async fn prepare(i: &Arc<Instances>, job: &Job) -> Result<Ready, ValidateError> {
-    let cfg = i.config();
-    let def = cfg
-        .runtimes
-        .get(&job.runtime)
-        .ok_or_else(|| refuse(format!("unknown runtime {:?}", job.runtime)))?;
-    let id = &job.chosen.profile;
-    let p = cfg
-        .profiles
-        .get(id)
-        .ok_or_else(|| refuse(format!("unknown profile {id:?}")))?;
-    let backend = i
-        .backend(&job.runtime)
-        .ok_or_else(|| refuse("restart the daemon to use this runtime"))?;
-    let (env, _) = i.env_of(&cfg, &job.runtime, Some(id)).map_err(refuse)?;
-    let build = build_identity(&def.server).await.map_err(refuse)?;
-    let (model_sha256, why) = match hash_file(&p.model).await {
-        Ok(h) => (Some(h), None),
-        Err(e) => (None, Some(e)),
-    };
-    let model = json!({ "profile": id, "path": p.model, "sha256": model_sha256, "reason": why });
-    let (resolved, mut secrets) =
-        channels::snapshot(i, &job.runtime, &job.chosen, model_sha256.as_deref())
-            .map_err(refuse)?;
-    secrets.push(job.key.clone());
-    secrets.push(i.main_cfg.api_key.clone());
-    let argv = command_line(&cfg, job)?;
-    let t = &cfg.daemon.timeouts;
-    let scratch = Scratch {
-        backend,
-        env,
-        argv,
-        router: job.chosen.caps.has("native_router"),
-        model_id: id.clone(),
-        key: job.key.clone(),
-        limits: Limits {
-            first_byte: Duration::from_millis(t.first_byte_ms),
-            idle: Duration::from_millis(t.idle_ms),
-            max_body: cfg.daemon.max_body_bytes,
-        },
-    };
-    Ok(Ready {
-        scratch,
-        build,
-        model,
-        resolved,
-        secrets,
-    })
 }
 
 /// The outcome of the part that runs while the main runtime is down.
@@ -203,19 +88,50 @@ struct Window {
     checks: Result<Vec<Check>, Interrupted>,
     restored: Restored,
     restore_error: Option<String>,
+    restore_warning: Option<String>,
+}
+
+/// The scratch run in a task of its own: a panic in it must not skip the restore.
+async fn isolated(
+    i: &Arc<Instances>,
+    scratch: Arc<Scratch>,
+    mut ports: Ports,
+    mut abort: Abort,
+) -> Result<Vec<Check>, Interrupted> {
+    let daemon = i.clone();
+    let run =
+        tokio::spawn(async move { scratch::run(&daemon, &scratch, &mut ports, &mut abort).await });
+    run.await
+        .unwrap_or_else(|e| Err(Interrupted::Panicked(e.to_string())))
+}
+
+/// A scratch runtime that is still there after its run is stopped once more. What stays blocks
+/// every start until it exits (`refuse_beside_scratch`).
+async fn end_scratch(i: &Arc<Instances>, scratch: &Scratch) {
+    let Some(left) = i.scratch() else {
+        return;
+    };
+    match scratch.backend.stop(&left).await {
+        Ok(()) => i.hold_scratch(None),
+        Err(e) => i.shared.log(format!(
+            ">>> VALIDATE ERROR: the scratch runtime (guard pid {}) still runs: {e}",
+            left.pid()
+        )),
+    }
 }
 
 /// Stop the main runtime, run the scratch instance, restore. Holds the tree for all of it.
 async fn window(
     i: &Arc<Instances>,
-    scratch: &Scratch,
-    ports: &mut Ports,
-    abort: &mut Abort,
+    scratch: Arc<Scratch>,
+    ports: Ports,
+    mut abort: Abort,
 ) -> Result<Window, ValidateError> {
     // taken before the wait, so that a stop from here on is seen by the restore
     let stop = abort.stop.clone();
     let _tree = abort.guard(i.tree.clone().lock_owned()).await?;
-    let before = i.before().await;
+    i.refuse_beside_scratch().map_err(refuse)?;
+    let before = i.before().await.map_err(ValidateError::Refused)?;
     if before.unit.is_some() {
         i.shared
             .log(">>> VALIDATE: the main runtime stops for the validation".into());
@@ -224,30 +140,46 @@ async fn window(
     let checks = if stop.has_changed().unwrap_or(true) {
         Err(Interrupted::Stopped)
     } else {
-        scratch::run(i, scratch, ports, abort).await
+        isolated(i, scratch.clone(), ports, abort).await
     };
-    let (restored, restore_error) = if before.unit.is_none() {
-        (Restored::NotRunning, None)
-    } else if let Err(Interrupted::StillRunning(e)) = &checks {
-        (
-            Restored::Failed,
-            Some(format!("the candidate still runs: {e}")),
-        )
+    end_scratch(i, &scratch).await;
+    let (mut restore_error, mut restore_warning) = (None, None);
+    let restored = if before.unit.is_none() {
+        Restored::NotRunning
     } else {
         match i.restore(&before, &stop).await {
-            Ok(true) => (Restored::Restored, None),
-            Ok(false) => (Restored::OperatorStop, None),
-            Err(e) => (Restored::Failed, Some(e)),
+            Ok(Some(warning)) => {
+                restore_warning = warning;
+                Restored::Restored
+            }
+            Ok(None) => Restored::OperatorStop,
+            Err(e) => {
+                restore_error = Some(e);
+                Restored::Failed
+            }
         }
     };
     if let Some(e) = &restore_error {
         i.shared
             .log(format!(">>> VALIDATE ERROR: the restore failed: {e}"));
     }
+    if let Some(w) = &restore_warning {
+        i.shared.log(format!(">>> VALIDATE WARNING: {w}"));
+    }
+    // a scratch tree that stayed is said, also when nothing had to be restored
+    if let Some(left) = i.scratch()
+        && restore_error.is_none()
+    {
+        restore_error = Some(format!(
+            "the scratch runtime (guard pid {}) still runs",
+            left.pid()
+        ));
+    }
     Ok(Window {
         checks,
         restored,
         restore_error,
+        restore_warning,
     })
 }
 
@@ -294,6 +226,7 @@ async fn conclude(
     let mut evidence_ids = vec!["capabilities"];
     evidence_ids.extend(checks.iter().map(|c| c.id));
     let record = ValidationRecord {
+        schema: records::RECORD_SCHEMA,
         runtime: job.runtime.clone(),
         binary_sha256: ready.build.server_sha256,
         fingerprint,
@@ -355,7 +288,12 @@ async fn validate_runtime(
         flight.cancel_all();
     }
     abort.guard(flight.wait_idle()).await?;
-    let w = window(i, &ready.scratch, &mut job.ports, &mut abort).await?;
+    // the port picker is used once; an empty one stands in for it
+    let ports = std::mem::replace(
+        &mut job.ports,
+        Box::new(|| Err(std::io::Error::other("the ports were used"))),
+    );
+    let w = window(i, ready.scratch.clone(), ports, abort).await?;
     let checks = match w.checks {
         Ok(c) => c,
         Err(e) => {
@@ -392,6 +330,7 @@ async fn validate_runtime(
         failure: record.failure,
         restored: w.restored,
         restore_error: w.restore_error,
+        restore_warning: w.restore_warning,
         note: NOTE,
     })
 }

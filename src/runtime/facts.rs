@@ -138,6 +138,10 @@ impl Instances {
         let (caps, fingerprint) = self
             .capabilities(runtime, backend.executable(), &env, &cfg)
             .await?;
+        // the board answers for the process that runs, so a probe must not replace that
+        if self.live(runtime).is_none() {
+            self.shared.capabilities.publish(runtime, caps.clone());
+        }
         let fingerprint =
             fingerprint.ok_or_else(|| StartError::Unit(format!("unknown runtime {runtime:?}")))?;
         Ok(RuntimeFacts { caps, fingerprint })

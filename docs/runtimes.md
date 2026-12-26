@@ -32,7 +32,10 @@ channel = "testing"
 The layout is a convention. LazyLlama reads only the paths in the config.
 
 `examples/runtimes/build-codacus.sh` builds the testing channel. You run it by hand. It writes
-only `~/ai-runtimes/codacus-testing`.
+only under `~/ai-runtimes/codacus-testing`, one directory for each commit (`build-<commit>`). It
+marks a finished directory and does not build it again. It prints the `server`, `bench`,
+`moe_trace` and `root` lines for the testing runtime; `server` in the example above is then
+`~/ai-runtimes/codacus-testing/build-<commit>/bin/llama-server`.
 
 ## Validate, then promote
 
@@ -51,7 +54,10 @@ build testing ──▶ runtime validate testing ──▶ record ──▶ runt
 `runtime validate` needs managed mode. The machine has one GPU, so only one runtime runs at a
 time. The command stops the main runtime, starts the candidate on a free loopback port with a
 preset of its own, and then restores what ran before, with its model. It says so first, waits for
-the active streams (`--force` cancels them) and holds new requests until it is done. Ctrl-C gives
+the active streams (`--force` cancels them) and holds new requests until it is done. The restore
+runs the executable that ran before, even if the config names another one by then, and warns when
+that file has other bytes by now. If the model that the runtime holds cannot be read, nothing is
+stopped. Ctrl-C gives
 up: the main runtime is restored and no record is stored. `lazyllama service stop --yes` also ends
 the validation, and the runtime then stays stopped.
 
@@ -59,8 +65,9 @@ The profile is the first served profile that the candidate can run and whose mod
 the resident one, then the profiles of the candidate by ID, then `daemon.fallback_profile`, then
 the others by ID.
 
-The checks are: `/health` answers, the model is ready, and one streamed chat returns at least one
-delta with text and ends with `[DONE]`. The text is not judged. A pass proves the protocol, not
+The checks are: `/health` answers, the server refuses a key that is not the scratch run's own,
+the model is ready, and one streamed chat returns at least one delta with text and ends with
+`[DONE]`. The chat has `daemon.timeouts.first_byte_ms` plus `idle_ms` in total. The text is not judged. A pass proves the protocol, not
 stability. The benchmark comparison with the stable build comes later.
 
 ## Records
@@ -68,14 +75,17 @@ stability. The benchmark comparison with the stable build comes later.
 Each validation writes one file to `<storage.data_dir>/validation/`. Without
 `storage.data_dir`, the directory is `$XDG_STATE_HOME/lazyllama/validation/`
 (`~/.local/state/lazyllama/validation/`). Files have mode 0600 and are never overwritten. A record
-holds the runtime ID, the SHA-256 of the executable and of the `libllama*`/`libggml*` files beside
-it, the fingerprint, the result and its checks, the model file's SHA-256, the resolved profile and
-environment (secrets redacted), and the hardware.
+holds the runtime ID, the SHA-256 of the executable and of the `libllama*`, `libggml*` and
+`libmtmd*` files beside it, the fingerprint, the result and its checks, the model file's SHA-256,
+the resolved profile and environment (secrets redacted), and the hardware. Libraries in other
+directories are not covered. An entry of those names that cannot be read stops validation and
+promotion.
 
 `runtime promote` hashes the candidate again. It refuses with `VALIDATION_REQUIRED` when:
 
 - no record matches this exact executable and these libraries (a rebuild needs a new validation);
 - the newest record of this build is a failure;
+- the record that passed is incomplete (another record version, or a field or check is missing);
 - a damaged record of this build is newer than its pass (the message names the file).
 
 ## What promotion changes
@@ -95,11 +105,16 @@ the candidate's build already, nothing is written and `previous` stays:
 server = "~/ai-runtimes/codacus-stable-old/build/bin/llama-server"
 ```
 
-Promotion copies paths, not files. When the target then points into the testing directory, the
-next build there changes the stable runtime without a validation. Give each validated build its
-own directory (for example, copy `codacus-testing` before you validate it) when you want the
-stable build to stay as it is. For the same reason, `previous` is a way back only while the files
-it names are still there.
+Promotion copies paths, not files: after it, the target and the candidate use the same files, and
+the output says so. A build that a runtime or its `previous` names must not be deleted or
+rebuilt. A rebuild in place changes the stable runtime without a validation, and `previous` then
+cannot give the earlier build back. The build script keeps each commit in its own directory for
+this reason, so disk use grows with each commit; remove only directories that no table names.
+`root` names the source checkout, so the `commit` in a fingerprint is that of the checkout, not
+necessarily of the build. The hashes identify the build.
+
+No comment of the file is deleted: a comment whose key or table goes moves under the header of
+the target's table. A target without a `[runtimes.<target>]` header is refused in that case.
 
 ## Roll back by hand
 

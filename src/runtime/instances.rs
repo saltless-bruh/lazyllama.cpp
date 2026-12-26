@@ -12,7 +12,7 @@ use crate::daemon::server::Shared;
 use crate::daemon::state::{DaemonState, Input};
 use crate::proxy::{InFlight, UpstreamState};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use tokio::sync::{Mutex, watch};
@@ -100,6 +100,10 @@ pub struct Instances {
     in_flight: Arc<InFlight>,
     /// Counts operator stops: a switch that was waiting when one happens is cancelled.
     stops: watch::Sender<u64>,
+    /// What the last start ran with (`pinned.rs`).
+    pub(super) ran: StdMutex<Option<Arc<super::pinned::Pinned>>>,
+    /// The scratch runtime of a validation, from its start to its confirmed end.
+    pub(super) scratch: StdMutex<Option<Running>>,
     /// The fingerprint and capabilities of each runtime as last probed, with a stamp of its
     /// server file, so `runtime list` does not hash a large binary on every call.
     pub(super) facts: super::facts::FactsCache,
@@ -132,6 +136,8 @@ impl Instances {
             ensure_lock: Arc::new(Mutex::new(())),
             in_flight: InFlight::new(),
             stops: watch::channel(0).0,
+            ran: StdMutex::new(None),
+            scratch: StdMutex::new(None),
             facts: Default::default(),
         }))
     }
@@ -203,14 +209,17 @@ impl Instances {
         {
             return Ok(m.running.pid());
         }
-        self.replace_locked(&mut slot, unit).await
+        self.replace_locked(&mut slot, unit, None).await
     }
 
-    /// End the main instance, then start `unit`: a new process even for the same unit.
+    /// End the main instance, then start `unit`: a new process even for the same unit. The
+    /// build stays the one that runs: this is not an operator's start.
     pub async fn restart_main(self: &Arc<Self>, unit: ResidentUnit) -> Result<u32, StartError> {
         let _tree = self.tree.lock().await;
         let mut slot = self.main.lock().await;
-        self.replace_locked(&mut slot, unit).await
+        let live = self.live(&unit.runtime);
+        let executable = live.as_ref().map(|p| p.executable.as_path());
+        self.replace_locked(&mut slot, unit, executable).await
     }
 
     /// `restart_main` for a switch: `None` when a stop came first. Checked under the slot lock,
@@ -221,7 +230,7 @@ impl Instances {
         stop: &watch::Receiver<u64>,
     ) -> Result<Option<u32>, StartError> {
         let _tree = self.tree.lock().await;
-        self.restart_held(unit, stop).await
+        self.restart_held(unit, stop, None).await
     }
 
     /// `restart_unless` for a caller that holds `tree`.
@@ -229,12 +238,15 @@ impl Instances {
         self: &Arc<Self>,
         unit: ResidentUnit,
         stop: &watch::Receiver<u64>,
+        executable: Option<&Path>,
     ) -> Result<Option<u32>, StartError> {
         let mut slot = self.main.lock().await;
         if stop.has_changed().unwrap_or(true) {
             return Ok(None);
         }
-        self.replace_locked(&mut slot, unit).await.map(Some)
+        self.replace_locked(&mut slot, unit, executable)
+            .await
+            .map(Some)
     }
 
     /// Returns once the main tree is gone, and a scratch runtime that a stop cancelled too.
@@ -255,7 +267,9 @@ impl Instances {
         self: &Arc<Self>,
         slot: &mut Option<MainInstance>,
         unit: ResidentUnit,
+        executable: Option<&Path>,
     ) -> Result<u32, StartError> {
+        self.refuse_beside_scratch()?;
         let cfg = self.config();
         let (env, hash) = self.env_of(&cfg, &unit.runtime, unit.profile.as_deref())?;
         if hash != unit.env_hash {
@@ -267,7 +281,7 @@ impl Instances {
             return Err(StartError::Unit(msg));
         }
         self.end_locked(slot).await?;
-        self.spawn_locked(slot, unit, env, &cfg).await
+        self.spawn_locked(slot, unit, env, &cfg, executable).await
     }
 
     async fn spawn_locked(
@@ -276,9 +290,10 @@ impl Instances {
         unit: ResidentUnit,
         env: super::env::EffectiveEnv,
         cfg: &ConfigV2,
+        executable: Option<&Path>,
     ) -> Result<u32, StartError> {
         let backend = self
-            .backend(&unit.runtime)
+            .backend_at(&unit.runtime, executable)
             .ok_or_else(|| StartError::Unit(format!("unknown runtime {:?}", unit.runtime)))?;
         if self.shared.state() == DaemonState::Crashed {
             self.shared.apply(Input::ManualStart);
@@ -292,7 +307,8 @@ impl Instances {
             self.start_failed(&err.to_string());
             return Err(err);
         }
-        let (argv, fingerprint) = match self.plan_argv(&unit, &env, cfg).await {
+        let planned = self.plan_argv(&unit, &env, cfg, backend.executable()).await;
+        let (argv, caps, fingerprint) = match planned {
             Ok(a) => a,
             Err(e) => {
                 self.start_failed(&e.to_string());
@@ -317,9 +333,19 @@ impl Instances {
         let stopping = Arc::new(AtomicBool::new(false));
         self.ready.send_replace(UpstreamState::Starting);
         self.baseline_pending.store(true, Ordering::SeqCst);
-        self.shared
-            .identity
-            .started(fingerprint.clone(), running.clone());
+        self.shared.identity.started(
+            &unit.runtime,
+            backend.executable(),
+            fingerprint.clone(),
+            running.clone(),
+        );
+        self.pin(super::pinned::Pinned {
+            runtime: unit.runtime.clone(),
+            executable: backend.executable().to_path_buf(),
+            caps,
+            fingerprint: fingerprint.clone(),
+            running: running.clone(),
+        });
         *self.last_unit.lock().unwrap_or_else(|p| p.into_inner()) =
             Some((unit.clone(), fingerprint));
         self.watch(&backend, &running, &stopping);

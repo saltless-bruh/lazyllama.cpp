@@ -10,6 +10,16 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// The layout of a record. A file of another one, or with a field missing, is not a pass.
+pub const RECORD_SCHEMA: u32 = 1;
+/// What a pass must show: every step of the smoke test and the check of the build.
+const REQUIRED_EVIDENCE: [&str; 5] = [
+    "smoke:health",
+    "smoke:identity",
+    "smoke:model_ready",
+    "smoke:chat_stream",
+    "build_unchanged",
+];
 /// Characters of the binary hash in a file name.
 const NAME_HASH: usize = 16;
 /// Width of the order number in a file name, so names sort as numbers.
@@ -33,6 +43,8 @@ pub struct Stored {
     pub runtime: String,
     pub pass: bool,
     pub build: Option<Build>,
+    /// What a record that says it passed does not show; `None` for a complete one.
+    pub missing: Option<String>,
 }
 
 /// A file in the record directory that cannot be read as a record.
@@ -57,6 +69,50 @@ struct OnDisk {
     pass: bool,
     binary_sha256: Option<String>,
     fingerprint: OnDiskFingerprint,
+    schema: Option<u32>,
+    #[serde(default)]
+    evidence_ids: Vec<String>,
+    at: Option<String>,
+    model: Option<OnDiskModel>,
+    resolved: Option<OnDiskResolved>,
+    hardware: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+#[derive(Deserialize)]
+struct OnDiskModel {
+    sha256: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OnDiskResolved {
+    profile: Option<String>,
+    env: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+fn missing(r: &OnDisk) -> Option<String> {
+    let resolved = r.resolved.as_ref();
+    let mut out: Vec<&str> = [
+        (r.schema == Some(RECORD_SCHEMA), "schema"),
+        (r.at.is_some(), "at"),
+        (
+            r.model.as_ref().is_some_and(|m| m.sha256.is_some()),
+            "model.sha256",
+        ),
+        (
+            resolved.is_some_and(|x| x.profile.is_some() && x.env.is_some()),
+            "resolved",
+        ),
+        (r.hardware.is_some(), "hardware"),
+    ]
+    .into_iter()
+    .filter_map(|(there, what)| (!there).then_some(what))
+    .collect();
+    out.extend(
+        REQUIRED_EVIDENCE
+            .into_iter()
+            .filter(|id| !r.evidence_ids.iter().any(|e| e == id)),
+    );
+    (!out.is_empty()).then(|| out.join(", "))
 }
 
 #[derive(Deserialize)]
@@ -93,6 +149,7 @@ pub fn scan(dir: &Path) -> std::io::Result<Scan> {
             .and_then(|b| serde_json::from_slice::<OnDisk>(&b).map_err(|e| e.to_string()));
         match (read, parts) {
             (Ok(r), Some((order, _))) => out.records.push(Stored {
+                missing: missing(&r),
                 path,
                 order,
                 runtime: r.runtime,
@@ -127,6 +184,8 @@ pub enum NoPass {
     NoRecord { runtime: String },
     #[error("the newest validation of this build failed ({}); run `lazyllama runtime validate {runtime}` again", path.display())]
     Failed { runtime: String, path: PathBuf },
+    #[error("the validation record {} of this build is incomplete (missing {missing}); run `lazyllama runtime validate` again", path.display())]
+    Incomplete { path: PathBuf, missing: String },
     #[error("a damaged record of this build is newer than its pass: {} ({why}); remove it or validate again", path.display())]
     Damaged { path: PathBuf, why: String },
 }
@@ -155,6 +214,12 @@ pub fn latest_passing(scan: &Scan, runtime: &str, build: &Build) -> Result<PathB
         .ok_or_else(none)?;
     if !own.pass {
         return Err(failed(&own.path));
+    }
+    if let Some(missing) = &own.missing {
+        return Err(NoPass::Incomplete {
+            path: own.path.clone(),
+            missing: missing.clone(),
+        });
     }
     let hash = short_hash(&build.server_sha256);
     let spoiler = scan.damaged.iter().find(|d| {
@@ -217,4 +282,43 @@ pub fn save(dir: &Path, binary_sha256: &str, record: &impl Serialize) -> std::io
     removed?;
     std::fs::File::open(dir)?.sync_all()?;
     Ok(path)
+}
+
+/// Where a promotion notes the build that a target got, beside the validation records.
+fn promotion_file(records: &Path, target: &str) -> PathBuf {
+    records
+        .with_file_name("promotion")
+        .join(format!("{target}.json"))
+}
+
+/// The build that the last promotion gave `target`; `None` when none is noted or readable.
+pub fn last_promoted(records: &Path, target: &str) -> Option<Build> {
+    let bytes = std::fs::read(promotion_file(records, target)).ok()?;
+    let v: OnDiskPromotion = serde_json::from_slice(&bytes).ok()?;
+    Some(Build {
+        server_sha256: v.server_sha256,
+        libs: v.libs,
+    })
+}
+
+pub fn note_promotion(records: &Path, target: &str, build: &Build) -> std::io::Result<()> {
+    let path = promotion_file(records, target);
+    if let Some(dir) = path.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    let text = serde_json::to_string(&OnDiskPromotion {
+        server_sha256: build.server_sha256.clone(),
+        libs: build.libs.clone(),
+    })
+    .map_err(std::io::Error::other)?;
+    super::config_files::write_atomic(&path, &text)
+}
+
+#[derive(Serialize, Deserialize)]
+struct OnDiskPromotion {
+    server_sha256: String,
+    libs: Vec<(String, String)>,
 }

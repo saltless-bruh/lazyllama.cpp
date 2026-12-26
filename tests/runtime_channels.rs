@@ -3,6 +3,8 @@
 //! real daemon, the real guard and `fake-llama-server`. No test touches a GPU, a real runtime
 //! or a path outside its own directory.
 mod common;
+#[path = "runtime_channels/hardening.rs"]
+mod hardening;
 
 use common::daemon_proc::{DaemonProc, ShortDir, free_port};
 use common::runtime_rig::{fake_bin, fake_nvidia_smi, live_with_marker};
@@ -48,6 +50,8 @@ struct Opts<'a> {
     /// Extra config text at the end.
     extra: &'a str,
     external: bool,
+    /// Lines added to the candidate's `--help`.
+    cand_help: &'a str,
 }
 
 struct World {
@@ -92,16 +96,28 @@ impl World {
             let scenario = root.join(format!("{n}.toml"));
             std::fs::write(
                 &scenario,
-                format!("async_unload = true\n\n[[models]]\nid = \"P1\"\n\n{faults}"),
+                // top-level keys of `faults` must come before the first table
+                format!(
+                    "async_unload = true\n{}\n[[models]]\nid = \"P1\"\n\n{}",
+                    if faults.starts_with('[') { "" } else { faults },
+                    if faults.starts_with('[') { faults } else { "" },
+                ),
             )
             .unwrap();
+            // the test's own copy, so that it can change what a later build "lists"
+            let help = root.join(format!("help-{n}.txt"));
+            let mut text = std::fs::read_to_string(fixture("fake-a/help.txt")).unwrap();
+            if n == "cand" {
+                text.push_str(o.cand_help);
+            }
+            std::fs::write(&help, text).unwrap();
             let rec = root.join(format!("{n}.jsonl"));
             std::fs::write(&rec, "").unwrap();
             format!(
                 "FAKE_SCENARIO = {}, FAKE_RECORD = {}, FAKE_HELP_FIXTURE = {}, FAKE_VERSION_FIXTURE = {}",
                 q(&scenario),
                 q(&rec),
-                q(&fixture("fake-a/help.txt")),
+                q(&help),
                 q(&fixture("fake-a/version.txt")),
             )
         };
@@ -994,17 +1010,24 @@ fn scratch_rig(
         backend,
         env,
         argv: Box::new(|port| {
-            ["--port".to_string(), port.to_string()]
-                .into_iter()
-                .map(Into::into)
-                .collect()
+            [
+                "--port".to_string(),
+                port.to_string(),
+                "--api-key".into(),
+                "k".into(),
+            ]
+            .into_iter()
+            .map(Into::into)
+            .collect()
         }),
         router: true,
         model_id: "M".into(),
         key: "k".into(),
+        redactor: Default::default(),
         limits: Limits {
             first_byte: Duration::from_secs(20),
             idle: Duration::from_secs(20),
+            total: Duration::from_secs(40),
             max_body: 1 << 20,
         },
     };

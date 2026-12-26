@@ -213,7 +213,7 @@ async fn do_promote(ctx: &AdminCtx, b: PromoteBody) -> Result<Value, ApiError> {
     };
     let (candidate, target) = (def(&b.candidate)?, def(&b.target)?);
     let records = crate::storage::records::dir(&reading.config, &env);
-    let allowed = channels::allowed(&b.candidate, &candidate.server, &records)
+    let allowed = channels::allowed(&b.target, &b.candidate, &candidate.server, &records)
         .await
         .map_err(|e: PromoteRefusal| ApiError::new(ErrorCode::ValidationRequired, e.to_string()))?;
     for d in &allowed.damaged {
@@ -239,6 +239,7 @@ async fn do_promote(ctx: &AdminCtx, b: PromoteBody) -> Result<Value, ApiError> {
         b.target,
         allowed.record.display()
     ));
+    let previous_note = note_of(ctx, &records, &allowed, changed, &b.target);
     let reloaded = reload::reload_config(&reload).await;
     let running = ctx.runtime.as_ref().and_then(|r| r.instances());
     let active = match &running {
@@ -249,23 +250,8 @@ async fn do_promote(ctx: &AdminCtx, b: PromoteBody) -> Result<Value, ApiError> {
         ),
         None => None,
     };
-    let next = match active.filter(|_| changed) {
-        Some(true) => Some(
-            "the old build still runs; `lazyllama service restart` starts the promoted one"
-                .to_string(),
-        ),
-        Some(false) => Some(format!(
-            "`lazyllama runtime use {}` starts the promoted build",
-            b.target
-        )),
-        None if changed => {
-            Some("external mode: the service unit decides which build runs".to_string())
-        }
-        None => Some(format!(
-            "{:?} has this build already; nothing changed",
-            b.target
-        )),
-    };
+    let reload_error = reloaded.as_ref().err().map(String::as_str);
+    let next = next_step(active, changed, reload_error, &b.target);
     let env_differs = candidate.env != target.env;
     Ok(json!({
         "candidate": b.candidate,
@@ -284,7 +270,84 @@ async fn do_promote(ctx: &AdminCtx, b: PromoteBody) -> Result<Value, ApiError> {
         )),
         "active": active,
         "next": next,
+        "shared_note": format!(
+            "{:?} and {:?} now use the same files: a rebuild of those files changes both, \
+             without a validation",
+            b.target, b.candidate
+        ),
+        "previous_note": previous_note,
         "reloaded": reloaded.as_ref().map(|r| r.revision).ok(),
         "reload_error": reloaded.err(),
     }))
+}
+
+/// Note the promotion, and say when the target's files changed since the last one: the config
+/// then has nothing to change and `previous` cannot give the earlier build back.
+fn note_of(
+    ctx: &AdminCtx,
+    records: &std::path::Path,
+    allowed: &channels::Allowed,
+    changed: bool,
+    target: &str,
+) -> Option<String> {
+    let note = allowed
+        .last_promoted
+        .as_ref()
+        .filter(|last| !changed && **last != allowed.build)
+        .map(|_| {
+            format!(
+                "the files of {target:?} changed since the last promotion: `previous` cannot \
+                 give back the earlier build"
+            )
+        });
+    if let Err(e) = crate::storage::records::note_promotion(records, target, &allowed.build) {
+        ctx.shared
+            .log(format!(">>> PROMOTE: the promotion is not noted: {e}"));
+    }
+    note
+}
+
+/// The command that really starts the promoted build. `active` is `None` in external mode.
+fn next_step(
+    active: Option<bool>,
+    changed: bool,
+    reload_error: Option<&str>,
+    target: &str,
+) -> Option<String> {
+    let step = match active {
+        _ if !changed => {
+            return Some(format!(
+                "{target:?} has this build already; nothing changed"
+            ));
+        }
+        Some(true) => {
+            "the old build still runs; `lazyllama service restart` starts the promoted one".into()
+        }
+        Some(false) => format!("`lazyllama runtime use {target}` starts the promoted build"),
+        None => "external mode: the service unit decides which build runs".into(),
+    };
+    Some(match reload_error {
+        // the daemon still has the old definition: no start command works yet
+        Some(e) => format!(
+            "the daemon did not reload the config ({e}); run `lazyllama config reload` first, \
+             then: {step}"
+        ),
+        None => step,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_step;
+
+    /// Verifies: REQ-CLI-002/AC1
+    #[test]
+    fn a_failed_reload_is_said_first() {
+        let next = next_step(Some(true), true, Some("bad key"), "main").unwrap_or_default();
+        assert!(next.starts_with("the daemon did not reload"), "{next}");
+        assert!(next.contains("config reload"), "{next}");
+        assert!(next.contains("service restart"), "{next}");
+        let ok = next_step(Some(false), true, None, "main").unwrap_or_default();
+        assert!(ok.starts_with("`lazyllama runtime use main`"), "{ok}");
+    }
 }

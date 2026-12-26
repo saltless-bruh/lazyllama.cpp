@@ -5,6 +5,7 @@ use crate::runtime::backend::Running;
 use crate::runtime::external::External;
 use crate::runtime::fingerprint::Fingerprint;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 
 const NOT_STARTED: &str = "no runtime has been started yet";
@@ -15,24 +16,56 @@ const NO_COMMIT: &str = "commit: not read from the runtime's root git tree";
 const NO_HASH: &str = "binary hash: the server file could not be hashed";
 const DETAIL: &str = "`runtime list` (admin) has the detail";
 
+struct Started {
+    runtime: String,
+    executable: PathBuf,
+    fingerprint: Option<Fingerprint>,
+    running: Running,
+}
+
 #[derive(Default)]
 pub struct RuntimeIdentity {
     /// Managed mode: the unit that started last, its fingerprint and its process.
-    started: RwLock<Option<(Option<Fingerprint>, Running)>>,
+    started: RwLock<Option<Started>>,
     /// External mode: the configured binary and its probe cache.
     external: OnceLock<Arc<External>>,
 }
 
 impl RuntimeIdentity {
-    pub fn started(&self, fingerprint: Option<Fingerprint>, running: Running) {
-        *self.started.write().unwrap_or_else(|p| p.into_inner()) = Some((fingerprint, running));
+    pub fn started(
+        &self,
+        runtime: &str,
+        executable: &Path,
+        fingerprint: Option<Fingerprint>,
+        running: Running,
+    ) {
+        *self.started.write().unwrap_or_else(|p| p.into_inner()) = Some(Started {
+            runtime: runtime.into(),
+            executable: executable.into(),
+            fingerprint,
+            running,
+        });
+    }
+
+    /// The runtime started last, the file it was started from, and whether it is still alive.
+    pub fn started_server(&self) -> Option<(String, PathBuf, bool)> {
+        let last = self.started.read().unwrap_or_else(|p| p.into_inner());
+        last.as_ref().map(|s| {
+            let alive = s.running.exited().is_none();
+            (s.runtime.clone(), s.executable.clone(), alive)
+        })
+    }
+
+    /// External mode: what runs is the unit's choice, not known here.
+    pub fn is_external(&self) -> bool {
+        self.external.get().is_some()
     }
 
     /// The last started fingerprint, and whether its process is gone.
     fn last_started(&self) -> (Option<Fingerprint>, bool) {
         let last = self.started.read().unwrap_or_else(|p| p.into_inner());
         match last.as_ref() {
-            Some((f, running)) => (f.clone(), running.exited().is_some()),
+            Some(s) => (s.fingerprint.clone(), s.running.exited().is_some()),
             None => (None, false),
         }
     }

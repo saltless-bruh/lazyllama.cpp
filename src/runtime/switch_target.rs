@@ -60,16 +60,25 @@ pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, S
         .profiles
         .get(id)
         .ok_or_else(|| SwitchError::UnknownProfile(id.to_string()))?;
-    let facts = i.runtime_facts(&p.runtime).await.map_err(refuse)?;
-    let router = facts.caps.has("native_router");
+    // a model reload works on the live process and is judged by what that was started with;
+    // anything that restarts it is judged by the configured file
+    let current = i.current_unit().await;
+    let env_hash = i.unit_for(&p.runtime, Some(id)).map_err(refuse)?.env_hash;
+    let kept = i.live(&p.runtime).filter(|l| {
+        l.caps.has("native_router") && current.as_ref().is_some_and(|c| c.env_hash == env_hash)
+    });
+    let caps = match kept {
+        Some(l) => l.caps.clone(),
+        None => i.runtime_facts(&p.runtime).await.map_err(refuse)?.caps,
+    };
+    let router = caps.has("native_router");
     if router && i.main_cfg.router_ini.is_some() {
         return Err(SwitchError::OperatorPreset);
     }
-    validate::profile(p, &facts.caps, mode(router))?;
+    validate::profile(p, &caps, mode(router))?;
     let unit = i.unit_for(&p.runtime, Some(id)).map_err(refuse)?;
-    i.preflight_unit(&unit, &facts.caps).map_err(refuse)?;
-    let resolved = i.resolve_with(id, &facts.caps)?;
-    let current = i.current_unit().await;
+    i.preflight_unit(&unit, &caps).map_err(refuse)?;
+    let resolved = i.resolve_with(id, &caps)?;
     let applied = i.applied().await;
     let mut change = match &current {
         None => Change::RestartProcess,
@@ -89,7 +98,8 @@ pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, S
         // A single-model server has its model on the command line: only a restart changes it.
         change = Change::RestartProcess;
     }
-    let load = router.then(|| (id.to_string(), resolved.resolved_hash.clone()));
+    let resolved_hash = resolved.resolved_hash.clone();
+    let load = router.then(|| (id.to_string(), resolved_hash));
     Ok(Prepared {
         request: Request::Profile(id.to_string()),
         stop,
@@ -126,7 +136,8 @@ pub async fn prepare_runtime(i: &Arc<Instances>, runtime: &str) -> Result<Prepar
     Ok(Prepared {
         request: Request::Runtime(runtime.to_string()),
         stop,
-        change: if active {
+        // the same runtime with another build is a new process (REQ-RT-010/AC1)
+        change: if active && !i.build_moved(runtime, &facts) {
             Change::None
         } else {
             Change::RestartProcess

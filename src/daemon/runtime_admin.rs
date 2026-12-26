@@ -13,6 +13,7 @@ use crate::runtime::external::{External, configured, report};
 use crate::runtime::facts::RuntimeFacts;
 use crate::runtime::fingerprint::Fingerprint;
 use crate::runtime::instances::Instances;
+use crate::runtime::pinned::Pinned;
 use crate::runtime::switch::{SwitchError, SwitchReport, execute};
 use crate::runtime::switch_target::{Prepared, prepare_profile, prepare_runtime};
 use axum::extract::State;
@@ -153,7 +154,11 @@ async fn list(State(ctx): State<Arc<AdminCtx>>) -> Response {
     for (id, def) in &cfg.runtimes {
         let is_active = json!(active.as_deref() == Some(id.as_str()));
         let facts = i.runtime_facts(id).await.map_err(|e| e.to_string());
-        rows.push(row(id, def, is_active, facts));
+        let mut entry = row(id, def, is_active, facts.clone());
+        if let Some(live) = i.live(id) {
+            entry["running_build"] = running_build(&live, def, facts.ok().as_ref());
+        }
+        rows.push(entry);
     }
     Json(json!({ "runtimes": rows, "active": active })).into_response()
 }
@@ -182,6 +187,19 @@ fn row(id: &str, def: &RuntimeDef, active: Value, facts: Result<RuntimeFacts, St
         }
     }
     row
+}
+
+/// The build of the live process, beside the configured file that the row describes
+/// (REQ-RT-006/AC2).
+fn running_build(live: &Pinned, def: &RuntimeDef, configured: Option<&RuntimeFacts>) -> Value {
+    let f = live.fingerprint.as_ref();
+    json!({
+        "server": live.executable,
+        "binary_sha256": f.and_then(|f| f.server_sha256.value.clone()),
+        "commit": f.and_then(|f| f.commit.value.clone()),
+        "differs_from_configured":
+            live.differs(&def.server, configured.map(|c| &c.fingerprint)),
+    })
 }
 
 /// External mode: a read-only report of the configured files. What the unit runs is not

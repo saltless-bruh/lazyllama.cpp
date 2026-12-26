@@ -1,12 +1,14 @@
 //! Live config reload (REQ-CFG-011): SIGHUP and `POST /admin/config/reload` both end in
 //! `reload_config`, which re-runs the loader the daemon used at startup, then swaps the config
 //! and the labeled keys in one step. An invalid file changes nothing.
+use super::runtime_identity::RuntimeIdentity;
 use super::server::Shared;
 use crate::config::reload::{ReloadOutcome, apply};
 use crate::config::{self, ConfigError, ConfigV2, ResolvedKey};
 use crate::proxy::keys::KeyStore;
 use crate::runtime::external::External;
 use crate::runtime::instances::Instances;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
@@ -21,7 +23,29 @@ pub struct ConfigStatus {
 struct StatusInner {
     revision: u64,
     pending_restart: Vec<String>,
+    /// The `server` of each runtime in the running config; `None` before the first reload.
+    servers: Option<BTreeMap<String, PathBuf>>,
     last_error: Option<String>,
+}
+
+/// Once a runtime was started, `runtimes.<id>.server` is pending exactly while the process that
+/// runs is not the configured file, whatever started it: a stopped runtime starts the configured
+/// one (REQ-CFG-011/AC3). Before any start, and in external mode, the reload's list stands.
+fn pending(s: &StatusInner, identity: &RuntimeIdentity) -> Vec<String> {
+    let mut out = s.pending_restart.clone();
+    let servers = s.servers.as_ref().filter(|_| !identity.is_external());
+    let (Some(servers), Some((id, started, alive))) = (servers, identity.started_server()) else {
+        return out;
+    };
+    out.retain(|k| !(k.starts_with("runtimes.") && k.ends_with(".server")));
+    if alive
+        && servers
+            .get(&id)
+            .is_some_and(|configured| configured != &started)
+    {
+        out.insert(0, format!("runtimes.{id}.server"));
+    }
+    out
 }
 
 impl ConfigStatus {
@@ -30,23 +54,34 @@ impl ConfigStatus {
     }
 
     /// The revision counter, bumped on every applied reload (0 = the startup config).
-    fn applied(&self, pending: Vec<String>) -> u64 {
+    fn applied(
+        &self,
+        raw: Vec<String>,
+        cfg: &ConfigV2,
+        identity: &RuntimeIdentity,
+    ) -> (u64, Vec<String>) {
         let mut s = self.lock();
         s.revision += 1;
-        s.pending_restart = pending;
+        s.pending_restart = raw;
+        let servers = cfg.runtimes.iter();
+        s.servers = Some(
+            servers
+                .map(|(k, v)| (k.clone(), v.server.clone()))
+                .collect(),
+        );
         s.last_error = None;
-        s.revision
+        (s.revision, pending(&s, identity))
     }
 
     fn rejected(&self, error: String) {
         self.lock().last_error = Some(error);
     }
 
-    pub fn snapshot(&self) -> serde_json::Value {
+    pub fn snapshot(&self, identity: &RuntimeIdentity) -> serde_json::Value {
         let s = self.lock();
         serde_json::json!({
             "revision": s.revision,
-            "pending_restart": s.pending_restart,
+            "pending_restart": pending(&s, identity),
             "last_error": s.last_error,
         })
     }
@@ -189,7 +224,11 @@ pub async fn reload_config(ctx: &ReloadCtx) -> Result<Reloaded, String> {
                 e.set_config(cfg.clone());
             }
             *ctx.current.write().await = cfg;
-            let revision = ctx.shared.config.applied(pending_restart.clone());
+            let running = ctx.current.read().await.clone();
+            let (revision, pending_restart) =
+                ctx.shared
+                    .config
+                    .applied(pending_restart, &running, &ctx.shared.identity);
             let pending = if pending_restart.is_empty() {
                 "none".to_string()
             } else {

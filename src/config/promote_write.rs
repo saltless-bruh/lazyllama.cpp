@@ -6,6 +6,7 @@
 use super::loader::{Env, load_v2};
 use super::schema_v2::ConfigV2;
 use super::schema_v2_defs::RuntimeDef;
+use super::toml_comments;
 use super::validation::ConfigError;
 use crate::storage::config_files;
 use std::path::{Path, PathBuf};
@@ -37,6 +38,12 @@ pub enum PromoteWriteError {
     NotV2(PathBuf),
     #[error("{} cannot be rewritten without changing other bytes: {why}", path.display())]
     Unpreservable { path: PathBuf, why: String },
+    #[error(
+        "promotion would delete the comment on line {line} of {}: give the target a \
+         [runtimes.<id>] header of its own",
+        path.display()
+    )]
+    LostComment { path: PathBuf, line: usize },
     #[error("{} changed on disk while it was promoted; nothing was written", .0.display())]
     Changed(PathBuf),
 }
@@ -52,6 +59,8 @@ impl From<ConfigError> for PromoteWriteError {
 pub struct Reading {
     /// The real file: a link is followed, so the link stays a link.
     pub path: PathBuf,
+    /// The path as it was named: `profiles/` lies beside it, as the loader has it.
+    named: PathBuf,
     pub text: String,
     pub config: ConfigV2,
 }
@@ -61,8 +70,9 @@ fn io(what: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Promote
     move |source| PromoteWriteError::Io { what, path, source }
 }
 
-pub fn read(path: &Path, env: Env) -> Result<Reading, PromoteWriteError> {
-    let path = std::fs::canonicalize(path).map_err(io("read", path))?;
+pub fn read(named: &Path, env: Env) -> Result<Reading, PromoteWriteError> {
+    let named = named.to_path_buf();
+    let path = std::fs::canonicalize(&named).map_err(io("read", &named))?;
     let text = std::fs::read_to_string(&path).map_err(io("read", &path))?;
     let v2 = text
         .parse::<toml::Table>()
@@ -70,8 +80,13 @@ pub fn read(path: &Path, env: Env) -> Result<Reading, PromoteWriteError> {
     if !v2 {
         return Err(PromoteWriteError::NotV2(path));
     }
-    let config = load_v2(&text, &path, env)?;
-    Ok(Reading { path, text, config })
+    let config = load_v2(&text, &named, env)?;
+    Ok(Reading {
+        path,
+        named,
+        text,
+        config,
+    })
 }
 
 /// The new text of the config, checked, not yet written.
@@ -260,8 +275,13 @@ pub fn rewrite(
         ));
     }
     edit(&mut doc, candidate, target).map_err(refuse)?;
-    let new = doc.to_string();
-    let back = load_v2(&new, path, env)?;
+    let new = toml_comments::keep_all(&reading.text, &doc.to_string(), target).map_err(|line| {
+        PromoteWriteError::LostComment {
+            path: path.clone(),
+            line,
+        }
+    })?;
+    let back = load_v2(&new, &reading.named, env)?;
     let wanted = reading.config.runtimes.get(candidate).map(build_of);
     if wanted.is_none() || back.runtimes.get(target).map(build_of) != wanted {
         return Err(refuse(
@@ -386,5 +406,151 @@ model = "/m.gguf"
         let (_d, path) = file("port = 9000\n");
         let e = read(&path, &home).unwrap_err().to_string();
         assert!(e.contains("config migrate"), "{e}");
+    }
+
+    const COMMENTED: &str = r#"schema_version = 2
+# above the target
+[runtimes.stable] # on the header
+type = "llama.cpp"
+server = "/a/llama-server"
+bench = "/a/bench" # bench note
+# why this override
+[runtimes.stable.capability_overrides] # override header
+# inner note
+cpu_moe = true # why true
+# above previous
+[runtimes.stable.previous]
+# a hand note about the way back
+server = "/z/llama-server" # old one
+
+[runtimes.testing]
+type = "llama.cpp"
+server = "/b/llama-server"
+"#;
+
+    /// Verifies: REQ-CFG-012/AC2
+    #[test]
+    fn no_comment_of_the_target_is_lost() {
+        let (_d, path) = file(COMMENTED);
+        let r = read(&path, &home).unwrap();
+        let new = rewrite(&r, "testing", "stable", &home).unwrap().new;
+        for c in [
+            "# above the target",
+            "# on the header",
+            "# bench note",
+            "# why this override",
+            "# override header",
+            "# inner note",
+            "# why true",
+            "# above previous",
+            "# a hand note about the way back",
+            "# old one",
+        ] {
+            assert!(new.contains(c), "{c:?} lost:\n{new}");
+        }
+    }
+
+    /// A runtimes table written inline has no place for the comments it would lose.
+    ///
+    /// Verifies: REQ-CFG-012/AC2
+    #[test]
+    fn a_target_without_a_header_is_refused_rather_than_stripped() {
+        let text = "schema_version = 2\n[runtimes]\n\
+                    stable.type = \"llama.cpp\"\nstable.server = \"/a/s\"\n\
+                    stable.bench = \"/a/b\" # keep me\n\
+                    testing.type = \"llama.cpp\"\ntesting.server = \"/b/s\"\n";
+        let (_d, path) = file(text);
+        let r = read(&path, &home).unwrap();
+        match rewrite(&r, "testing", "stable", &home) {
+            Ok(w) => assert!(w.new.contains("# keep me"), "{}", w.new),
+            Err(e) => assert!(e.to_string().contains("line 5"), "{e}"),
+        }
+    }
+
+    /// The profiles beside the file that was named, not beside what it links to.
+    ///
+    /// Verifies: REQ-RT-013/AC2
+    #[test]
+    fn a_linked_config_reads_the_profiles_beside_the_link() {
+        let d = tempfile::tempdir().unwrap();
+        let (real, seen) = (d.path().join("real"), d.path().join("seen"));
+        std::fs::create_dir_all(real.clone()).unwrap();
+        std::fs::create_dir_all(seen.join("profiles")).unwrap();
+        std::fs::create_dir_all(real.join("profiles")).unwrap();
+        std::fs::write(real.join("config.toml"), FILE).unwrap();
+        // beside the real file: the same id again, which would make that reading invalid
+        std::fs::write(
+            real.join("profiles/p.toml"),
+            "runtime = \"stable\"\nmodel = \"/m\"\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(real.join("config.toml"), seen.join("config.toml")).unwrap();
+        let r = read(&seen.join("config.toml"), &home).unwrap();
+        let new = rewrite(&r, "testing", "stable", &home).unwrap();
+        commit(&new).unwrap();
+        let link = std::fs::symlink_metadata(seen.join("config.toml")).unwrap();
+        assert!(link.file_type().is_symlink());
+    }
+
+    fn comment(on: bool, id: &str, out: &mut Vec<String>) -> String {
+        if !on {
+            return String::new();
+        }
+        out.push(format!("# c-{id}"));
+        format!("# c-{id}")
+    }
+
+    fn line(on: bool, id: &str, out: &mut Vec<String>) -> String {
+        let c = comment(on, id, out);
+        if c.is_empty() { c } else { c + "\n" }
+    }
+
+    proptest::proptest! {
+        /// Verifies: REQ-CFG-012/AC2
+        #[test]
+        fn every_comment_survives_and_other_tables_keep_their_bytes(
+            on in proptest::collection::vec(proptest::bool::ANY, 16),
+            old in proptest::collection::vec(proptest::bool::ANY, 4),
+            new in proptest::collection::vec(proptest::bool::ANY, 3),
+        ) {
+            let mut want = Vec::new();
+            let c = &mut want;
+            let prefix = format!("{}schema_version = 2\n\n", line(on[0], "top", c));
+            let mut target = format!(
+                "{}[runtimes.stable] {}\ntype = \"llama.cpp\" {}\n{}server = \"/a/s\" {}\n",
+                line(on[1], "before", c), comment(on[2], "header", c),
+                comment(on[3], "type", c), line(on[4], "server-above", c),
+                comment(on[5], "server", c));
+            if old[0] {
+                target += &format!("{}bench = \"/a/b\" {}\n", line(on[6], "bench-above", c),
+                    comment(on[7], "bench", c));
+            }
+            if old[1] {
+                target += &format!("root = \"/a\" {}\n", comment(on[8], "root", c));
+            }
+            if old[2] {
+                target += &format!("{}[runtimes.stable.capability_overrides] {}\n{}cpu_moe = true {}\n",
+                    line(on[9], "sub-above", c), comment(on[10], "sub", c),
+                    line(on[11], "inner", c), comment(on[12], "flag", c));
+            }
+            if old[3] {
+                target += &format!("{}[runtimes.stable.previous]\n{}server = \"/z/s\" {}\n",
+                    line(on[13], "prev-above", c), line(on[14], "prev-inner", c),
+                    comment(on[15], "prev", c));
+            }
+            let mut suffix = "\n[runtimes.testing] # theirs\ntype = \"llama.cpp\"\nserver = \"/b/s\"\n".to_string();
+            if new[0] { suffix += "bench = \"/b/b\"\n"; }
+            if new[1] { suffix += "root = \"/b\" # their root\n"; }
+            if new[2] { suffix += "capability_overrides = { cpu_moe = false }\n"; }
+            let text = format!("{prefix}{target}{suffix}");
+            let (_d, path) = file(&text);
+            let r = read(&path, &home).unwrap();
+            let out = rewrite(&r, "testing", "stable", &home).unwrap().new;
+            for c in &want {
+                proptest::prop_assert!(out.contains(c.as_str()), "{c:?} lost:\n{text}\n---\n{out}");
+            }
+            proptest::prop_assert!(out.starts_with(&prefix), "{out}");
+            proptest::prop_assert!(out.ends_with(&suffix), "{out}");
+        }
     }
 }

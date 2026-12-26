@@ -91,10 +91,10 @@ fn hash_libs(server: &Path) -> Sourced<Vec<(String, String)>> {
         }
     }
     let src = if libs.is_empty() {
-        format!("no libllama* or libggml* file in {}", dir.display())
+        format!("no llama.cpp library in {}", dir.display())
     } else {
         format!(
-            "sha256 of the libllama* and libggml* files in {}",
+            "sha256 of the libllama*, libggml* and libmtmd* files in {}",
             dir.display()
         )
     };

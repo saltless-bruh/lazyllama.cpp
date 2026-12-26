@@ -41,10 +41,10 @@ command stops quietly with exit 0. Any other write error (for example a full dis
 | `lazyllama profile show <id>` | `GET /admin/profile/<id>` | `{"id","runtime","model","serve","description","est_vram_gb","est_ram_gb","params","extra_args","process_env","resolved":{"args","env_hash","resolved_hash"},"resolved_note"}`; secret-looking env values are `"<withheld>"` |
 | `lazyllama profile apply <id> [--force]` | `POST /admin/profile/apply` | `{"change","statement","runtime","profile","pid_before","pid_after","active_at_start","cancelled","dry_run","forced","oracle":{"ok","need_vram_gb","total_vram_gb","need_ram_gb","total_ram_gb","reserve_vram_gb","reserve_ram_gb"},"oracle_note"}` |
 | `lazyllama profile derive-baseline <id> --as <new>` | `POST /admin/profile/derive-baseline` | `{"profile","derived","file","backup","reloaded","reload_error"}` |
-| `lazyllama runtime list` | `GET /admin/runtimes` | `{"active", "runtimes":[{"id","type","server","active","available","reason","fingerprint":{"commit","commit_source","branch","branch_source","binary_sha256","binary_sha256_source","build"},"capabilities":{"<name>":{"present","variant","provenance","evidence"}}}]}`; a value that was not measured is `null` and its `_source` says why |
+| `lazyllama runtime list` | `GET /admin/runtimes` | `{"active", "runtimes":[{"id","type","server","active","available","reason","fingerprint":{"commit","commit_source","branch","branch_source","binary_sha256","binary_sha256_source","build"},"capabilities":{"<name>":{"present","variant","provenance","evidence"}}}]}`; a value that was not measured is `null` and its `_source` says why. The row of a runtime whose process is alive also has `running_build{server,binary_sha256,commit,differs_from_configured}`; `fingerprint` is always the configured file's |
 | `lazyllama runtime use <id> [--force]` | `POST /admin/runtime/use` | as `profile apply`, without `oracle` |
-| `lazyllama runtime validate <id> [--force]` | `POST /admin/runtime/validate` | `{"runtime","profile","pass","binary_sha256","record","checks":[{"id","ok","detail"}],"failure","restored","restore_error","note"}`; `restored` is `restored`, `not_running`, `operator_stop` or `failed`. Exit 0: passed and restored; 6: a check failed (the record is stored); 1: the restore failed |
-| `lazyllama runtime promote <candidate> --to <target>` | `POST /admin/runtime/promote` | `{"candidate","target","changed","binary_sha256","record","damaged_records","file","backup","previous","env_differs","env_note","active","next","reloaded","reload_error"}`; `active` is `null` in external mode; when the target has the build already, `changed` is `false`, nothing is written and `backup` and `previous` are `null` |
+| `lazyllama runtime validate <id> [--force]` | `POST /admin/runtime/validate` | `{"runtime","profile","pass","binary_sha256","record","checks":[{"id","ok","detail"}],"failure","restored","restore_error","restore_warning","note"}`; `restored` is `restored`, `not_running`, `operator_stop` or `failed`. Exit 0: passed and restored; 1: the restore failed (also when a check failed too; the output shows both); else 6: a check failed (the record is stored) |
+| `lazyllama runtime promote <candidate> --to <target>` | `POST /admin/runtime/promote` | `{"candidate","target","changed","binary_sha256","record","damaged_records","file","backup","previous","env_differs","env_note","active","next","shared_note","previous_note","reloaded","reload_error"}`; `active` is `null` in external mode; when the target has the build already, `changed` is `false`, nothing is written and `backup` and `previous` are `null` |
 | `lazyllama service start\|restart` | `POST /admin/runtime/{verb}` | `{"ok", "verb", "mode"}` |
 | `lazyllama service stop --yes` | `POST /admin/runtime/stop` | as above |
 | `lazyllama process list` | `GET /admin/processes` | `[{"pid","name","memory_bytes","gpu_memory_bytes","gpu_memory_reason","command","start_time_ticks","uid"}]` |
@@ -64,14 +64,17 @@ See [runtimes](runtimes.md). `runtime validate` needs managed mode (external mod
 with `--json` that statement goes to stderr. It refuses before anything stops (exit 5):
 `RUNTIME_NOT_FOUND`, `RUNTIME_CAPABILITY_MISSING`, `MODEL_NOT_FOUND`, `ORACLE_REJECTED`,
 `CONFIG_INVALID` (no served profile) or `RUNTIME_START_FAILED` (the candidate cannot be probed
-or hashed). A run that gives no verdict (operator stop, the main runtime did not stop, no port)
+or hashed, or the model that the main runtime holds cannot be read). A run that gives no verdict (operator stop, the main runtime did not stop, no port)
 is `RUNTIME_START_FAILED`, exit 5, and stores no record.
 
 `runtime promote` works in both modes and restarts nothing. It refuses (exit 5) with
 `VALIDATION_REQUIRED` (no matching record, a later failure or a damaged later record),
 `RUNTIME_NOT_FOUND`, or `CONFIG_INVALID` (a v1 file: run `config migrate`; candidate and target
 are the same; the file changed while it was promoted; the file cannot be rewritten without
-changing other bytes).
+changing other bytes, or without losing a comment). If the daemon cannot reload the written config,
+`next` says so first and names `lazyllama config reload`. `previous_note` says when the files of
+the target changed since the last promotion, so that `previous` cannot give the earlier build
+back.
 
 ## Switching runtimes and applying profiles
 

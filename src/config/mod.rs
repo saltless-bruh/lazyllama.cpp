@@ -23,6 +23,7 @@ pub mod reload;
 mod schema;
 mod schema_v2;
 mod schema_v2_defs;
+mod toml_comments;
 mod validation;
 mod validation_v2;
 

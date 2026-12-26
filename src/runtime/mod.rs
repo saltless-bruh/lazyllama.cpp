@@ -21,6 +21,7 @@ pub mod llama_cpp;
 mod load;
 pub mod logs;
 mod monitor;
+pub mod pinned;
 mod plan;
 pub mod preset;
 mod preset_listing;
@@ -37,6 +38,7 @@ pub mod switch;
 pub mod switch_target;
 mod unit_env;
 pub mod validate;
+mod validation_prepare;
 pub mod validation_run;
 
 pub use launch::router_args;
