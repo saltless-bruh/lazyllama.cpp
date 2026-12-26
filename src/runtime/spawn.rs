@@ -74,7 +74,7 @@ impl Instances {
             }
         };
         let spec = LaunchSpec {
-            argv,
+            argv: argv.clone(),
             env,
             port,
             log_tag: "runtime".into(),
@@ -100,6 +100,7 @@ impl Instances {
         self.pin(super::pinned::Pinned {
             runtime: unit.runtime.clone(),
             executable: backend.executable().to_path_buf(),
+            argv,
             caps,
             fingerprint: fingerprint.clone(),
             running: running.clone(),

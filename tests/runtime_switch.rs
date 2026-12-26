@@ -1862,3 +1862,104 @@ async fn a_config_reload_during_the_drain_does_not_refuse_the_new_process() {
     assert!(alive(report.pid_after.unwrap()));
     r.stop().await;
 }
+
+// ------------------------------------------------ `runtime use` of the active runtime (T4.10)
+
+/// `runtime use r1` after `change`: it restarts into the new config, and then holds it.
+async fn use_after(r: &Rig, change: impl FnOnce(&mut ConfigV2)) {
+    let before = r.inst.main_pid().await;
+    r.mutate(change);
+    let p = prepare_runtime(&r.inst, "r1").await.unwrap();
+    assert_eq!(p.change, Change::RestartProcess);
+    let rep = r.run(&p, false).await;
+    assert_eq!(rep.pid_before, before);
+    assert_ne!(rep.pid_after, before, "a new process");
+    let again = prepare_runtime(&r.inst, "r1").await.unwrap();
+    assert_eq!(
+        again.change,
+        Change::None,
+        "the new process holds the config"
+    );
+}
+
+/// Verifies: REQ-RT-010/AC1
+///
+/// The active runtime is left alone only while the process holds what the config gives now:
+/// another env, preset or command line is a restart.
+#[tokio::test]
+async fn use_of_the_active_runtime_restarts_for_a_changed_env_preset_or_argument() {
+    let r = rig();
+    r.apply("M1").await;
+    use_after(&r, |c| {
+        let env = &mut c.runtimes.get_mut("r1").unwrap().env;
+        env.insert("GGML_USE_MARK".into(), "1".into());
+    })
+    .await;
+    use_after(&r, |c| {
+        let globals = &mut c.runtimes.get_mut("r1").unwrap().preset_globals;
+        globals.insert("threads".into(), "3".into());
+    })
+    .await;
+    use_after(&r, |c| {
+        let params = &mut c.profiles.get_mut("M2").unwrap().params;
+        params.insert("ctx_size".into(), 1024.into());
+    })
+    .await;
+    let has = r
+        .inst
+        .runtime_facts("r1")
+        .await
+        .unwrap()
+        .caps
+        .has("no_autoload");
+    use_after(&r, |c| {
+        let overrides = &mut c.runtimes.get_mut("r1").unwrap().capability_overrides;
+        overrides.insert("no_autoload".into(), !has);
+    })
+    .await;
+    r.stop().await;
+}
+
+/// Verifies: REQ-RT-010/AC1
+///
+/// A change that the process does not hold stays a no-op, also with a resident profile that
+/// has an env of its own.
+#[tokio::test]
+async fn use_of_the_active_runtime_stays_a_no_op_when_the_process_would_be_the_same() {
+    let r = rig();
+    r.apply("E1").await;
+    let pid = r.inst.main_pid().await;
+    r.mutate(|c| {
+        c.runtimes.get_mut("r1").unwrap().branch = Some("another".into());
+        c.profiles.get_mut("M1").unwrap().description = Some("text".into());
+        let overrides = &mut c.runtimes.get_mut("r1").unwrap().capability_overrides;
+        overrides.insert("rerank".into(), true);
+    });
+    let p = prepare_runtime(&r.inst, "r1").await.unwrap();
+    assert_eq!(p.change, Change::None);
+    let rep = execute(&r.inst, &p, false).await.unwrap();
+    assert_eq!(rep.pid_after, pid);
+    assert_eq!(r.starts("r1"), 1);
+    r.stop().await;
+}
+
+/// Verifies: REQ-RT-010/AC1, REQ-CLI-001/AC1
+///
+/// Through the CLI: after a reload that changed the runtime's env, `runtime use` of the active
+/// runtime states a restart and does it.
+#[tokio::test]
+async fn cli_use_of_the_active_runtime_applies_a_reloaded_env() {
+    let w = world("").await;
+    let cfg = w.d.config_path();
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    let edited = text.replacen("env = { ", "env = { GGML_USE_MARK = \"1\", ", 1);
+    std::fs::write(&cfg, edited).unwrap();
+    assert_eq!(w.cli(&["config", "reload"]).status.code(), Some(0));
+    let o = w.cli(&["runtime", "use", "r1", "--json"]);
+    let said = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert_eq!(o.status.code(), Some(0), "{said}");
+    assert_eq!(out_json(&o)["change"], "restart_process");
+    assert!(said.contains("restarted as a new process"), "{said}");
+    w.healthy().await;
+    assert_eq!(w.starts1(), 2);
+}

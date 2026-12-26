@@ -120,7 +120,7 @@ pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, S
 }
 
 /// Plan `runtime use <id>`: probe the runtime, validate every profile it would run, and switch
-/// unless it already is the active runtime (a no-op, REQ-RT-010/AC1).
+/// unless it is the active runtime and holds what the config gives now (REQ-RT-010/AC1).
 pub async fn prepare_runtime(i: &Arc<Instances>, runtime: &str) -> Result<Prepared, SwitchError> {
     let stop = i.stop_signal();
     let cfg = i.config();
@@ -141,14 +141,26 @@ pub async fn prepare_runtime(i: &Arc<Instances>, runtime: &str) -> Result<Prepar
             e
         })?;
     }
-    let unit = i.unit_for(runtime, None).map_err(refuse)?;
+    let active = i.current_unit().await.filter(|c| c.runtime == runtime);
+    // the active runtime keeps its resident profile, as `service restart` does
+    let resident = active
+        .as_ref()
+        .and_then(|c| c.profile.as_deref())
+        .filter(|id| cfg.profiles.get(*id).is_some_and(|p| p.runtime == runtime));
+    let unit = i.unit_for(runtime, resident).map_err(refuse)?;
     i.preflight_unit(&unit, &facts.caps).map_err(refuse)?;
-    let active = i.current_unit().await.is_some_and(|c| c.runtime == runtime);
+    // another build or another config is a new process (REQ-RT-010/AC1)
+    let unchanged = match &active {
+        Some(c) => {
+            !i.build_moved(runtime, &facts)
+                && i.holds_config(c, &unit, &facts.caps).map_err(refuse)?
+        }
+        None => false,
+    };
     Ok(Prepared {
         request: Request::Runtime(runtime.to_string()),
         stop,
-        // the same runtime with another build is a new process (REQ-RT-010/AC1)
-        change: if active && !i.build_moved(runtime, &facts) {
+        change: if unchanged {
             Change::None
         } else {
             Change::RestartProcess

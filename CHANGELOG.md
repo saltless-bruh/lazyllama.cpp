@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- `runtime use <active runtime>` said that nothing changes after a reload that changed the env,
+  the preset or the command line of that runtime. It now restarts the runtime, and states that
+  first. A process that already holds what the config gives stays as it is (REQ-RT-010).
 - `upstream.api_key_env` and `upstream.api_key_file` were parsed and then read by nothing. In
   external mode the daemon now reads the one that is set and sends it on every router call. The
   `config migrate` hint for `infer_bearer` is now a procedure that works (REQ-SEC-003).

@@ -5,7 +5,9 @@ use super::backend::{Backend, Running, StartError};
 use super::capability::CapabilitySet;
 use super::facts::RuntimeFacts;
 use super::fingerprint::Fingerprint;
-use super::instances::Instances;
+use super::instances::{Instances, ResidentUnit};
+use super::preset;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,6 +16,8 @@ use std::sync::Arc;
 pub struct Pinned {
     pub runtime: String,
     pub executable: PathBuf,
+    /// The arguments the runtime got.
+    pub argv: Vec<OsString>,
     pub caps: CapabilitySet,
     pub fingerprint: Option<Fingerprint>,
     pub running: Running,
@@ -99,6 +103,38 @@ impl Instances {
         self.ran()
             .filter(|p| p.runtime == runtime)
             .is_some_and(|p| p.differs(&def.server, Some(&now.fingerprint)))
+    }
+
+    /// Whether the process of `current` holds what a start of `next` would give it now: the
+    /// env, the arguments, and the preset file that the router was last given (REQ-RT-010).
+    /// `caps` are those of the configured runtime now. With no live process there is nothing
+    /// to compare.
+    pub(super) fn holds_config(
+        &self,
+        current: &ResidentUnit,
+        next: &ResidentUnit,
+        caps: &CapabilitySet,
+    ) -> Result<bool, StartError> {
+        let Some(live) = self.live(&current.runtime) else {
+            return Ok(true);
+        };
+        if current.env_hash != next.env_hash {
+            return Ok(false);
+        }
+        let cfg = self.config();
+        let mut ini = self.main_cfg.router_ini.clone();
+        let mut same_preset = true;
+        if caps.has("native_router")
+            && ini.is_none()
+            && let Some(text) = self.preset_text(&cfg, next, caps)?
+        {
+            let hex = super::env::hex(&next.env_hash);
+            let file = preset::preset_path(&self.main_cfg.state_dir, &next.runtime, &hex)
+                .map_err(|e| StartError::Unit(format!("cannot name the preset: {e}")))?;
+            same_preset = std::fs::read_to_string(&file).is_ok_and(|held| held == text);
+            ini = Some(file.to_string_lossy().into_owned());
+        }
+        Ok(same_preset && self.argv_for(&cfg, next, caps, ini.as_deref())? == live.argv)
     }
 
     /// The scratch runtime of a validation that is still alive: nothing may start beside it

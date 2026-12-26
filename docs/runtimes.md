@@ -65,6 +65,9 @@ another runtime. Both need managed mode. Both check the target first, wait for t
 [cli](cli.md#switching-runtimes-and-applying-profiles). `daemon.default_runtime` names the runtime
 of the next daemon start.
 
+`runtime use` with the runtime that runs now changes nothing while the process holds what the
+config gives: the same build, env, preset and command line. Else it restarts the runtime.
+
 ## Helpers
 
 `[helpers.<id>]` describes an embedding or rerank model that is meant to run on the CPU beside the

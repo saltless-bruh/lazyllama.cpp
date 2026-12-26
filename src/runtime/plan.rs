@@ -67,16 +67,39 @@ impl Instances {
         self.shared
             .capabilities
             .publish(&unit.runtime, caps.clone());
-        let key_file = self.main_cfg.key_file.to_string_lossy().into_owned();
-        let port = self.main_cfg.port;
-        let argv = if caps.has("native_router") {
-            let ini = self.router_preset(cfg, unit, &caps)?;
-            router_args(ini.as_deref(), port, &key_file, caps.has("no_autoload"))
+        let ini = if caps.has("native_router") {
+            self.router_preset(cfg, unit, &caps)?
         } else {
             self.shared.log(format!(
                 ">>> RUNTIME: {} has no router (--models-preset, --models-max): single-model mode",
                 unit.runtime
             ));
+            None
+        };
+        let argv = self.argv_for(cfg, unit, &caps, ini.as_deref())?;
+        if caps.has("native_router") && !caps.has("no_autoload") {
+            self.shared.log(format!(
+                ">>> RUNTIME: {} does not list --no-models-autoload: a request can load a model",
+                unit.runtime
+            ));
+        }
+        Ok((argv, caps, fingerprint))
+    }
+
+    /// The arguments of `unit` on a runtime with `caps`: router mode with the preset `ini`,
+    /// else the unit's one model. Nothing is written.
+    pub(super) fn argv_for(
+        &self,
+        cfg: &ConfigV2,
+        unit: &ResidentUnit,
+        caps: &CapabilitySet,
+        ini: Option<&str>,
+    ) -> Result<Vec<OsString>, StartError> {
+        let key_file = self.main_cfg.key_file.to_string_lossy().into_owned();
+        let port = self.main_cfg.port;
+        let argv = if caps.has("native_router") {
+            router_args(ini, port, &key_file, caps.has("no_autoload"))
+        } else {
             let id = unit.profile.as_deref().ok_or_else(|| {
                 StartError::Unit(format!(
                     "runtime {:?} has no router, so a profile must say which model to serve",
@@ -88,17 +111,10 @@ impl Instances {
                 .get(id)
                 .cloned()
                 .ok_or_else(|| StartError::Unit(format!("unknown profile {id:?}")))?;
-            let args = validate::profile(&p, &caps, ServeMode::Single)?;
+            let args = validate::profile(&p, caps, ServeMode::Single)?;
             single_model_args(&p.model.to_string_lossy(), id, &args.args, port, &key_file)
         };
-        if caps.has("native_router") && !caps.has("no_autoload") {
-            self.shared.log(format!(
-                ">>> RUNTIME: {} does not list --no-models-autoload: a request can load a model",
-                unit.runtime
-            ));
-        }
-        let argv = argv.into_iter().map(Into::into).collect();
-        Ok((argv, caps, fingerprint))
+        Ok(argv.into_iter().map(Into::into).collect())
     }
 
     /// The profiles of the unit's env group, each resolved against `caps`. A setting the
