@@ -1,5 +1,6 @@
 //! A real `lazyllama daemon` process for daemon integration tests: throw-away `HOME`, a private
-//! short `XDG_RUNTIME_DIR`, output to a file, killed on drop. Never the real runtime dir.
+//! short `XDG_RUNTIME_DIR`, output to a file, killed on drop. Never the real runtime dir, and
+//! never the host's GPU: without its own `PATH` the daemon gets a fake `nvidia-smi`.
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -81,7 +82,7 @@ pub struct DaemonProc {
     log: PathBuf,
     env: Vec<(String, String)>,
     bin: PathBuf,
-    /// Directories that the rig made for this daemon's runtime; removed on drop.
+    /// Directories that the rig made for this daemon (runtime, fake `nvidia-smi`); removed on drop.
     pub rig_dirs: Vec<ShortDir>,
 }
 
@@ -140,10 +141,19 @@ impl DaemonProc {
         std::fs::create_dir_all(&cfg_dir).unwrap();
         std::fs::write(cfg_dir.join("config.toml"), config).unwrap();
         let log = home.0.join("daemon.log");
-        let env: Vec<(String, String)> = env
+        let mut env: Vec<(String, String)> = env
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
+        // Never the host's GPU (CLAUDE.md §10): a fake 12 GB nvidia-smi unless the test brings
+        // its own `PATH`.
+        let mut rig_dirs = Vec::new();
+        if !env.iter().any(|(k, _)| k == "PATH") {
+            let smi = super::runtime_rig::fake_nvidia_smi(&[1000]);
+            let host = std::env::var("PATH").unwrap_or_default();
+            env.push(("PATH".into(), format!("{}:{host}", smi.0.display())));
+            rig_dirs.push(smi);
+        }
         let child = spawn(&bin, &home, &run, &log, &env);
         DaemonProc {
             child,
@@ -153,7 +163,7 @@ impl DaemonProc {
             log,
             env,
             bin,
-            rig_dirs: Vec::new(),
+            rig_dirs,
         }
     }
 

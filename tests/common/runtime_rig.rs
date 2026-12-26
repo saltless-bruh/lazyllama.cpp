@@ -118,28 +118,17 @@ fn start_managed_full(
          est_vram_gb = 1.0\nest_ram_gb = 1.0\n",
         server.display()
     );
-    let mut env: Vec<(&str, &str)> = Vec::new();
-    // Never the host's GPU (CLAUDE.md §10): a fake 12 GB nvidia-smi unless the test brings its own.
-    let mut smi_dir = None;
-    let path;
-    if !extra_env.iter().any(|(k, _)| *k == "PATH") {
-        let smi = fake_nvidia_smi(&[1000]);
-        path = format!(
-            "{}:{}",
-            smi.0.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
-        smi_dir = Some(smi);
-        env.push(("PATH", &path));
-    }
-    env.extend(extra_env.iter().filter(|(k, _)| !k.starts_with("FAKE_")));
+    let env: Vec<(&str, &str)> = extra_env
+        .iter()
+        .filter(|(k, _)| !k.starts_with("FAKE_"))
+        .copied()
+        .collect();
     let mut d = match bin {
         Some(b) => DaemonProc::start_bin(b, free_port(), &extra, &env),
         None => DaemonProc::start_with(free_port(), &extra, &env),
     };
     // removed when the daemon is dropped, after its processes have ended
-    d.rig_dirs
-        .extend([Some(scen_dir), smi_dir].into_iter().flatten());
+    d.rig_dirs.push(scen_dir);
     Managed {
         d,
         runtime_port,
