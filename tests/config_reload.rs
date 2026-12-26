@@ -488,10 +488,12 @@ async fn external_mode_lists_no_runtime_start_setting() {
         d.log()
     );
     let r = Rig { d, upstream };
-    r.write(&base(
-        "preset_globals = { threads = \"3\" }\ncapability_overrides = { rerank = true }\n",
+    let changed = base(
+        "preset_globals = { threads = \"3\" }\ncapability_overrides = { rerank = true }\n\
+         env = { A = \"1\" }\n",
         "[runtimes.extra]\ntype = \"llama.cpp\"\nserver = \"/x/extra\"\n",
-    ));
+    );
+    r.write(&changed.replace("/x/server\"", "/x/server-b\""));
     let (code, body) = r.reload().await;
     assert_eq!(code, 200, "{body}");
     assert_eq!(body["pending_restart"], serde_json::json!([]), "{body}");

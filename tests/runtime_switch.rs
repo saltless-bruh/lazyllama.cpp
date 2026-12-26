@@ -2026,3 +2026,100 @@ async fn use_of_a_runtime_that_does_not_run_plans_a_start() {
     assert_eq!(p.change, Change::RestartProcess);
     r.stop().await;
 }
+
+/// The preset of `id` as the router of runtime `r1` lists it now, asked with the key and port
+/// that the daemon started it with.
+async fn router_preset_of(w: &World, id: &str) -> String {
+    let record = std::fs::read_to_string(&w.record1).unwrap();
+    let argv = record
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .rfind(|e| e["kind"] == "argv")
+        .unwrap();
+    let argv: Vec<&str> = argv["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let after = |flag: &str| argv[argv.iter().position(|a| *a == flag).unwrap() + 1];
+    let key = std::fs::read_to_string(after("--api-key-file")).unwrap();
+    let listing: Value = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{}/models", after("--port")))
+        .bearer_auth(key.trim())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let m = listing["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == id)
+        .unwrap_or_else(|| panic!("{id} not listed: {listing}"));
+    m["status"]["preset"].as_str().unwrap().to_string()
+}
+
+/// `r1` of `w` with the preset global `threads`, or without it, written and reloaded.
+fn set_threads(w: &World, threads: Option<u32>) {
+    let cfg = w.d.config_path();
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    let kept: Vec<&str> = text
+        .split('\n')
+        .filter(|l| !l.starts_with("preset_globals"))
+        .collect();
+    let mut text = kept.join("\n");
+    if let Some(n) = threads {
+        let line = format!("[runtimes.r1]\npreset_globals = {{ threads = \"{n}\" }}\n");
+        text = text.replace("[runtimes.r1]\n", &line);
+    }
+    std::fs::write(&cfg, text).unwrap();
+    assert_eq!(w.cli(&["config", "reload"]).status.code(), Some(0));
+}
+
+fn apply_profile(w: &World, id: &str) -> Option<i32> {
+    w.cli(&["profile", "apply", id, "--json"]).status.code()
+}
+
+/// Verifies: REQ-CFG-011/AC3
+///
+/// Preset globals that the router took with a reread preset are what it holds: they are no
+/// longer pending, and going back to the old value is pending again.
+#[tokio::test]
+async fn pending_preset_globals_follow_a_preset_that_the_router_read_again() {
+    let w = world("").await;
+    let listed = serde_json::json!(["runtimes.r1.preset_globals"]);
+    assert_eq!(apply_profile(&w, "M1"), Some(0));
+    set_threads(&w, Some(3));
+    assert_eq!(pending(&w).await, listed);
+    assert_eq!(apply_profile(&w, "M2"), Some(0));
+    let preset = router_preset_of(&w, "M2").await;
+    assert!(preset.contains("threads = 3"), "{preset}");
+    assert_eq!(
+        pending(&w).await,
+        serde_json::json!([]),
+        "the router has it"
+    );
+    set_threads(&w, None);
+    assert_eq!(pending(&w).await, listed, "the router still holds 3");
+    assert_eq!(w.starts1(), 1, "no restart happened");
+}
+
+/// Verifies: REQ-CFG-011/AC3, REQ-PROF-010/AC1
+///
+/// A router that did not take the new preset keeps the old record.
+#[tokio::test]
+async fn a_failed_reread_keeps_the_preset_globals_pending() {
+    let w = world_full("ignore_reload = true\n", "", "").await;
+    assert_eq!(apply_profile(&w, "M1"), Some(0));
+    set_threads(&w, Some(3));
+    assert_eq!(apply_profile(&w, "M2"), Some(5));
+    assert_eq!(
+        pending(&w).await,
+        serde_json::json!(["runtimes.r1.preset_globals"])
+    );
+    set_threads(&w, None);
+    assert_eq!(pending(&w).await, serde_json::json!([]));
+}

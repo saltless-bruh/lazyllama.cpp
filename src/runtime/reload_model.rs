@@ -132,7 +132,9 @@ impl Instances {
         let file = preset::preset_path(&self.main_cfg.state_dir, &unit.runtime, &hex)
             .map_err(|e| failed("cannot name the preset", e))?;
         let before = std::fs::read_to_string(&file).ok();
-        self.rewrite_preset(unit, &caps)
+        // one reading of the config: what is recorded below is what was written
+        let cfg = self.config();
+        self.rewrite_preset(&cfg, unit, &caps)
             .map_err(|e| failed("cannot write the preset", e))?;
         let written =
             std::fs::read_to_string(&file).map_err(|e| failed("cannot read the preset back", e))?;
@@ -147,6 +149,11 @@ impl Instances {
             Err(e) => Err(e),
         };
         let Err(why) = checked else {
+            // the router holds the new `[*]` keys now, without a new start (REQ-CFG-011/AC3)
+            if let Some(def) = cfg.runtimes.get(&unit.runtime) {
+                let identity = &self.shared.identity;
+                identity.preset_reread(&unit.runtime, &def.preset_globals);
+            }
             return Ok(());
         };
         let back = match &before {

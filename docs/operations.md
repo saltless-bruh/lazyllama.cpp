@@ -214,8 +214,8 @@ A valid file applies and bumps `config.revision`. These changes are live at once
 `daemon.*` keys, `upstream.*`, `oracle.*`, the other profile keys and added or removed profiles,
 the control-token and client-key settings, v1-only keys, helper `port` and `model`, and the
 active runtime's `server`, `env`, `preset_globals` and `capability_overrides`. In managed mode it
-also lists a new `[runtimes.<id>]`. In external mode it lists no new runtime, `preset_globals` or
-`capability_overrides`. A listed profile key needs no
+also lists a new `[runtimes.<id>]`. In external mode it lists no `runtimes.*` setting. Changed
+`preset_globals` leave the list when the router confirms a reread preset. A listed profile key needs no
 daemon restart: `lazyllama profile apply <id>` gives it to the runtime. Pending is relative to
 the config the daemon started with. [configuration](configuration.md) says what applies each
 key.

@@ -193,13 +193,14 @@ impl Instances {
     /// whether a file was written: the operator's own `router_ini` is never rewritten.
     pub fn rewrite_preset(
         &self,
+        cfg: &ConfigV2,
         unit: &ResidentUnit,
         caps: &CapabilitySet,
     ) -> Result<bool, StartError> {
         if self.main_cfg.router_ini.is_some() {
             return Ok(false);
         }
-        Ok(self.router_preset(&self.config(), unit, caps)?.is_some())
+        Ok(self.router_preset(cfg, unit, caps)?.is_some())
     }
 
     /// The preset file for router mode. A `router_ini` in the config is the operator's own

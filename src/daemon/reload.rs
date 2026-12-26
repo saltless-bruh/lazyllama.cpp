@@ -30,8 +30,8 @@ struct StatusInner {
 
 /// The reload's list, corrected by what the daemon knows (REQ-CFG-011/AC3).
 ///
-/// External mode: the daemon starts no runtime, and a reload gives it a new one at once, so
-/// neither a new runtime nor the start settings of one wait for a restart.
+/// External mode: the daemon starts no runtime, and its status reads every runtime table from
+/// the config as it is now, so no `runtimes.*` setting waits for a restart.
 ///
 /// Managed mode, once a runtime was started: `server` and the start settings are pending
 /// exactly while the process that runs holds other values than the config, whatever started
@@ -41,30 +41,29 @@ fn pending(s: &StatusInner, identity: &RuntimeIdentity) -> Vec<String> {
     let Some(runtimes) = s.runtimes.as_ref() else {
         return out;
     };
+    if identity.is_external() {
+        out.retain(|k| !k.starts_with("runtimes."));
+        return out;
+    }
+    let Some(last) = identity.last_start() else {
+        return out;
+    };
     let is_key = |k: &str, keys: &[&str]| {
         k.strip_prefix("runtimes.")
             .and_then(|rest| rest.rsplit_once('.'))
             .is_some_and(|(_, key)| keys.contains(&key))
     };
-    if identity.is_external() {
-        out.retain(|k| {
-            let new_runtime = k
-                .strip_prefix("runtimes.")
-                .is_some_and(|id| runtimes.contains_key(id));
-            !new_runtime && !is_key(k, &["preset_globals", "capability_overrides"])
-        });
-        return out;
-    }
-    let Some((id, started, alive)) = identity.started_server() else {
+    out.retain(|k| !is_key(k, &["server"]) && !is_key(k, &START_INPUTS));
+    let id = &last.runtime;
+    // a stopped runtime starts with the configured values
+    let Some(now) = runtimes.get(id).filter(|_| last.alive) else {
         return out;
     };
-    out.retain(|k| !is_key(k, &["server"]) && !is_key(k, &START_INPUTS));
-    let now = runtimes.get(&id);
-    if alive && now.is_some_and(|def| def.server != started) {
+    if now.server != last.server {
         out.insert(0, format!("runtimes.{id}.server"));
     }
-    if let (Some((id, held)), Some(now)) = (identity.running_def(), now) {
-        out.extend(changed_start_inputs(&id, &held, now));
+    if let Some(held) = &last.def {
+        out.extend(changed_start_inputs(id, held, now));
     }
     out
 }

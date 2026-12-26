@@ -5,6 +5,7 @@ use crate::runtime::backend::Running;
 use crate::runtime::external::External;
 use crate::runtime::fingerprint::Fingerprint;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -23,6 +24,15 @@ struct Started {
     def: Option<RuntimeDef>,
     fingerprint: Option<Fingerprint>,
     running: Running,
+}
+
+/// What the last start ran and holds.
+pub struct LastStart {
+    pub runtime: String,
+    pub server: PathBuf,
+    pub alive: bool,
+    /// The runtime's table as the process holds it.
+    pub def: Option<RuntimeDef>,
 }
 
 #[derive(Default)]
@@ -51,20 +61,24 @@ impl RuntimeIdentity {
         });
     }
 
-    /// The runtime started last, the file it was started from, and whether it is still alive.
-    pub fn started_server(&self) -> Option<(String, PathBuf, bool)> {
+    /// The last start, read at once, so that all of it is of the same process.
+    pub fn last_start(&self) -> Option<LastStart> {
         let last = self.started.read().unwrap_or_else(|p| p.into_inner());
-        last.as_ref().map(|s| {
-            let alive = s.running.exited().is_none();
-            (s.runtime.clone(), s.executable.clone(), alive)
+        last.as_ref().map(|s| LastStart {
+            runtime: s.runtime.clone(),
+            server: s.executable.clone(),
+            alive: s.running.exited().is_none(),
+            def: s.def.clone(),
         })
     }
 
-    /// The runtime that runs now and its table as the process holds it.
-    pub fn running_def(&self) -> Option<(String, RuntimeDef)> {
-        let last = self.started.read().unwrap_or_else(|p| p.into_inner());
-        let s = last.as_ref().filter(|s| s.running.exited().is_none())?;
-        Some((s.runtime.clone(), s.def.clone()?))
+    /// The router of `runtime` took a preset with these `[*]` keys without a new start.
+    pub fn preset_reread(&self, runtime: &str, globals: &BTreeMap<String, String>) {
+        let mut last = self.started.write().unwrap_or_else(|p| p.into_inner());
+        let held = last.as_mut().filter(|s| s.runtime == runtime);
+        if let Some(def) = held.and_then(|s| s.def.as_mut()) {
+            def.preset_globals = globals.clone();
+        }
     }
 
     /// External mode: what runs is the unit's choice, not known here.
