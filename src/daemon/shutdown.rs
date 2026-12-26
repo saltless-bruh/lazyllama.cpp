@@ -64,11 +64,15 @@ pub async fn drain_and_stop(
             "lazyllama: requests still in flight after {SHUTDOWN_GRACE_MS} ms are aborted"
         ));
     }
-    if matches!(rt.mode, Mode::Managed { .. })
-        && let Err(e) = rt.stop().await
-    {
-        shared.log(format!("lazyllama: {e}"));
-    }
+    // at the same time, so that a runtime that ignores SIGTERM costs one grace period, not two
+    let main = async {
+        if matches!(rt.mode, Mode::Managed { .. })
+            && let Err(e) = rt.stop().await
+        {
+            shared.log(format!("lazyllama: {e}"));
+        }
+    };
+    tokio::join!(main, shared.helpers.stop_all());
     for f in [&paths.socket, &paths.token, &paths.dir.join("runtime.key")] {
         // ignored: the file may already be gone; nothing else can be done at exit
         let _ = std::fs::remove_file(f);

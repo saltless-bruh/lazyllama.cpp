@@ -71,6 +71,7 @@ const STARTUP_COPIES: &[&str] = &[
     "upstream",
     "oracle",
     "profiles",
+    "helpers",
     "legacy",
     "security.control_token_env",
     "security.control_token_file",
@@ -113,7 +114,8 @@ fn changed_paths(
 }
 
 /// Named rules first: `daemon.port`, `upstream.port`, the active runtime's `server`, `env`,
-/// `preset_globals` and `capability_overrides`, a helper's `port` and `model`, and a new runtime. Then any other change to a startup copy.
+/// `preset_globals` and `capability_overrides`, a helper's `port` and `model`, and a new runtime.
+/// Then any other change to a startup copy, which holds every other key of a helper.
 fn pending_restart(old: &ConfigV2, new: &ConfigV2) -> Vec<String> {
     let mut out = Vec::new();
     if old.daemon.port != new.daemon.port {

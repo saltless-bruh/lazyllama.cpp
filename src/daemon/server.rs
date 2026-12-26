@@ -74,6 +74,7 @@ pub struct Shared {
     external: std::sync::OnceLock<ExternalReport>,
     /// Which runtime `/v1/status` describes.
     pub identity: RuntimeIdentity,
+    pub helpers: crate::runtime::helper_board::HelperBoard,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -100,6 +101,7 @@ impl Shared {
             capabilities: crate::runtime::board::CapabilityBoard::default(),
             external: std::sync::OnceLock::new(),
             identity: RuntimeIdentity::default(),
+            helpers: Default::default(),
         })
     }
 
@@ -311,9 +313,8 @@ impl StatusSource for Shared {
         let external = self.external.get();
         let features = external.map_or(&[][..], |e| &e.unavailable_features);
         m.insert("unavailable_features".into(), json!(features));
-        if let Some(e) = external {
-            m.insert("helpers".into(), json!(e.helpers));
-        }
+        m.extend(external.map(|e| ("helpers".into(), json!(e.helpers))));
+        m.extend(self.helpers.status_field());
         m
     }
 }

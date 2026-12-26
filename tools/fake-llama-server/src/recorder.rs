@@ -52,7 +52,8 @@ impl Recorder {
             m.insert("t_ms".into(), json!(t_ms));
         }
         if let Some(f) = g.file.as_mut() {
-            let _ = writeln!(f, "{data}");
+            // one write: processes that share the file must not mix their lines
+            let _ = f.write_all(format!("{data}\n").as_bytes());
             let _ = f.flush();
         }
         g.events.push(data);

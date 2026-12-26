@@ -5,7 +5,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Helper instances (T4.18, REQ-RT-023, REQ-CFG-014): in managed mode the daemon runs each
+  `[helpers.<id>]` as its own guarded `llama-server` on the CPU, with its own key, restarts it
+  with back-off, and reports it in `/v1/status.helpers` and `lazyllama status`. Their routes come
+  with T4.19.
+
 ### Fixed
+- The process screen's terminate and kill did not protect the runtime that the daemon itself
+  starts in managed mode. They now refuse every process of the daemon's own tree (REQ-PROC-005).
+- A reload listed only a helper's `port` and `model` as pending. It now lists each changed helper
+  key (REQ-CFG-011/AC3).
 - The API capability probe of a runtime went through an `HTTP_PROXY` or `ALL_PROXY` of the
   environment. It now asks the runtime directly (REQ-RT-003).
 - `config.pending_restart` follows `preset_globals` that the router took with a reread preset,

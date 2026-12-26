@@ -80,6 +80,9 @@ async fn main() {
             Err(e) => fail(2, &format!("cannot read --api-key-file {file}: {e}")),
         }
     }
+    if scenario.ignore_sigterm {
+        ignore_sigterm();
+    }
     let recorder = match env_or_sidecar("FAKE_RECORD", "record.jsonl") {
         Some(p) => Recorder::to_file(Path::new(&p))
             .unwrap_or_else(|e| fail(2, &format!("cannot open record file: {e}"))),
@@ -138,6 +141,14 @@ async fn main() {
     if let Err(e) = serve_on(listener, scenario, recorder, CrashMode::ExitProcess).await {
         fail(1, &e.to_string());
     }
+}
+
+/// Catch SIGTERM and do nothing with it: a runtime that does not end when asked.
+fn ignore_sigterm() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate())
+        .unwrap_or_else(|e| fail(1, &format!("cannot catch SIGTERM: {e}")));
+    tokio::spawn(async move { while term.recv().await.is_some() {} });
 }
 
 /// Value of `--name V` or `--name=V`.

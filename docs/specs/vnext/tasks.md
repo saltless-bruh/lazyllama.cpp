@@ -641,7 +641,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Files:** `docs/configuration.md`, `docs/runtimes.md`, `docs/upgrade.md`, `examples/profiles/{qwen36-safe,qwen36-agent,qwen36-long}.toml`
   - **Done when:** every v2 key is documented; the examples validate; `git grep -in qwen36 src/` finds nothing.
 
-- [ ] **T4.18 — Helper instances and config** · *test-first* *(r2.8, CR-13)*
+- [x] **T4.18 — Helper instances and config** · *test-first* *(r2.8, CR-13)*
   - **Reqs:** REQ-RT-023, REQ-CFG-014
   - **Depends:** T4.4, T4.7
   - **Files:** `src/runtime/helpers.rs`, `src/config/schema_v2.rs`, `tests/runtime_helpers.rs`, `tools/fake-llama-server` (`--embedding`/`--rerank`, `/v1/embeddings`, `/v1/rerank`)

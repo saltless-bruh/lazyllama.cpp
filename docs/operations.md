@@ -40,10 +40,10 @@ port. `service start|stop|restart` run `systemctl --user <verb> <unit>` for a us
 - **Unavailable:** `runtime_switching`, `profile_apply`, `env_control` and `pid_ownership`.
   `/v1/status.unavailable_features` and `runtime list` give each with its reason (the list is empty
   in managed mode). `runtime use` and `profile apply` are refused with `ENDPOINT_NOT_SUPPORTED`.
-- **Helpers** (`[helpers.*]`) are not started. `/v1/status.helpers` shows each as
+- **Helpers** (`[helpers.*]`) are not started in external mode. `/v1/status.helpers` shows each as
   `{"role", "state": "unavailable", "reason": "unavailable: external mode", "pid": null, "port"}`.
 
-In managed mode the runtime lives under `lazyllama runtime-guard`. If the daemon dies for any
+In managed mode the runtime, and each [helper](runtimes.md#helpers), lives under `lazyllama runtime-guard`. If the daemon dies for any
 reason (including `kill -9`), the guard kills the router **and its per-model workers** within
 2 s, so no process keeps holding VRAM. `lazyllama service stop --yes` and Ctrl+K (confirmed with `y`) stop it on
 purpose; the emergency stop reports VRAM before and after.
@@ -212,7 +212,7 @@ A valid file applies and bumps `config.revision`. These changes are live at once
 
 `config.pending_restart` lists changed settings that the reload did not apply: the other
 `daemon.*` keys, `upstream.*`, `oracle.*`, the other profile keys and added or removed profiles,
-the control-token and client-key settings, v1-only keys, helper `port` and `model`, and the
+the control-token and client-key settings, v1-only keys, added, removed or changed helpers, and the
 active runtime's `server`, `env`, `preset_globals` and `capability_overrides`. In managed mode it
 also lists a new `[runtimes.<id>]`. In external mode it lists no `runtimes.*` setting. Changed
 `preset_globals` leave the list when the router confirms a reread preset. A listed profile key needs no
@@ -229,6 +229,7 @@ you see.
 
 | Symptom | Do |
 |---|---|
+| a helper is `unavailable` or `restarting` | `lazyllama status --json` gives its `reason`; the daemon log has its output under `helper:<id>` ([runtimes](runtimes.md#helpers)) |
 | `lazyllama: daemon already running (pid N, socket S)` | one daemon per user; use the running one, or stop it (`systemctl --user stop lazyllama`) |
 | `XDG_RUNTIME_DIR is not set` | run from a login session, or use the units above |
 | `status` prints `OFFLINE` (exit 3) | the daemon is not running: `systemctl --user status lazyllama`, `journalctl --user -u lazyllama` |

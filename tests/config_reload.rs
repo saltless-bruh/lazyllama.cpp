@@ -238,6 +238,78 @@ async fn valid_reload_lists_pending_restart_items() {
     assert_eq!(c["revision"], 2);
 }
 
+/// Verifies: REQ-CFG-011/AC3, REQ-CFG-014/AC1
+///
+/// A helper is read once, at the daemon start: each of its keys waits for a restart.
+#[tokio::test]
+async fn every_helper_key_is_pending_restart() {
+    let (port, upstream) = (free_control_port(), free_control_port());
+    let base = |helpers: &str| {
+        format!(
+            "{}[runtimes.main]\ntype = \"llama.cpp\"\nserver = \"/x/server\"\n\
+             [runtimes.other]\ntype = \"llama.cpp\"\nserver = \"/x/other\"\n{helpers}",
+            config(port, upstream, "", "default_runtime = \"main\"\n")
+        )
+    };
+    let helper = |id: &str, role: &str, rt: &str, p: u16, rest: &str| {
+        format!(
+            "[helpers.{id}]\nrole = \"{role}\"\nruntime = \"{rt}\"\nmodel = \"/m/e.gguf\"\n\
+             port = {p}\n{rest}\n"
+        )
+    };
+    let start = format!(
+        "{}{}",
+        helper(
+            "embed",
+            "embedding",
+            "main",
+            18091,
+            "threads = 2\nctx_size = 256"
+        ),
+        helper("gone", "rerank", "main", 18092, "")
+    );
+    let d = DaemonProc::start_config(port, &base(&start), &ENV);
+    assert_eq!(
+        d.wait_healthz(Duration::from_secs(10)).await,
+        200,
+        "{}",
+        d.log()
+    );
+    let r = Rig { d, upstream };
+    r.write(&base(&format!(
+        "{}{}",
+        helper(
+            "embed",
+            "rerank",
+            "other",
+            18091,
+            "threads = 3\nctx_size = 512\nprocess_env = { X = \"1\" }"
+        ),
+        helper("added", "rerank", "main", 18093, "")
+    )));
+    let (code, body) = r.reload().await;
+    assert_eq!(code, 200, "{body}");
+    let mut pending: Vec<&str> = body["pending_restart"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    pending.sort_unstable();
+    assert_eq!(
+        pending,
+        [
+            "helpers.added",
+            "helpers.embed.ctx_size",
+            "helpers.embed.process_env.X",
+            "helpers.embed.role",
+            "helpers.embed.runtime",
+            "helpers.embed.threads",
+            "helpers.gone",
+        ]
+    );
+}
+
 /// Verifies: REQ-SEC-014/AC3
 #[tokio::test]
 async fn removed_key_is_rejected_after_reload() {

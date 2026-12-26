@@ -123,13 +123,7 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
         control_port(&settings),
         paths.socket.display()
     ));
-    if matches!(rt.mode, runtime::Mode::Managed { .. }) {
-        let r = rt.clone();
-        // ignored: start() logs and records every failure itself
-        tokio::spawn(async move {
-            let _ = r.start().await;
-        });
-    }
+    rt.start_in_background(&paths.dir, &tx);
     if let Some(p) = settings.toml_conf.daemon.preload_profile.clone() {
         tokio::spawn(preload::preload(api, p, shared.clone()));
     }

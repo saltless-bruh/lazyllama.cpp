@@ -73,9 +73,36 @@ config gives: the same build, env, preset and command line. Else it restarts the
 
 ## Helpers
 
-`[helpers.<id>]` describes an embedding or rerank model that is meant to run on the CPU beside the
-main runtime. This version checks the keys and **does not start helpers**, and no helper route
-answers. See [configuration](configuration.md#helpersid).
+`[helpers.<id>]` describes an embedding or rerank model that runs on the CPU beside the main
+runtime ([configuration](configuration.md#helpersid)). The routes that use it do not exist yet
+(T4.19).
+
+```
+daemon start ─▶ model readable? ─▶ flags in --help? ─▶ port free? ─▶ guard ─▶ llama-server (CPU)
+                     │ no                │ no               │ no              │
+                     ▼                   ▼                  ▼                 ▼
+                unavailable         unavailable        unavailable     starting ─▶ ready
+                (tried again)   (until the binary or   (tried again)        ▲          │ exit
+                                 the config changes)                        └ restarting ◀┘
+```
+
+- Each helper is its own process tree under `lazyllama runtime-guard`, in managed mode only. It
+  ends with the daemon, within 2 s also after `kill -9`.
+- Its command line is `--model <file> --alias <id>`, the role flag (`--embedding` or
+  `--embeddings`; `--rerank` or `--reranking` with `--pooling rank`), `--n-gpu-layers 0`,
+  `--threads` and `--ctx-size` when set, `--host 127.0.0.1`, `--port` and `--api-key-file`. The
+  flags before `--host` are passed only as `--help` of its runtime lists them, except `--model`
+  and `--alias`. A flag that is not listed gives `RUNTIME_CAPABILITY_MISSING` and no process.
+- Its env is that of the runtime plus `process_env`, and then `CUDA_VISIBLE_DEVICES=""`. A
+  variable of the runtime's `env` that the help names for GPU layers, a device or router mode is
+  left out, with one log line. In `process_env` such a variable is refused (`CONFIG_INVALID`).
+- Its key is random for each daemon start, in `$XDG_RUNTIME_DIR/lazyllama/helper-<id>.key` (0600).
+- `/v1/status.helpers.<id>` has `role`, `state`, `pid` (the guard), `port`, `health`, `restarts`
+  and `reason`. The daemon log has the command line and every output line of the helper.
+- A helper that exits, or is not healthy within `timeouts.model_load_ms`, is started again after
+  2 s, doubling to 60 s. After it was ready for longer than 60 s the delay is 2 s again.
+- Nothing that starts, stops or switches the main runtime touches a helper, and a helper never
+  makes the daemon `DEGRADED`. A helper takes a changed `[runtimes.<id>]` at its own next start.
 
 ## Validate, then promote
 

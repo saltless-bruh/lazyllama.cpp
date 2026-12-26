@@ -9,7 +9,7 @@ LazyLlama reads `$XDG_CONFIG_HOME/lazyllama/config.toml`, else
 config.toml ──┬─ [daemon] [security] [storage] [upstream] [oracle]
               ├─ [runtimes.<id>]   the llama.cpp builds
               ├─ [profiles.<id>]   what to run (or profiles/<id>.toml beside the file)
-              └─ [helpers.<id>]    checked, not started yet
+              └─ [helpers.<id>]    embedding and rerank models on the CPU
 ```
 
 `lazyllama config check` validates the file and prints the effective values, secrets redacted. An
@@ -200,20 +200,20 @@ yet (T4.13). Only `capability_overrides` can set them.
 
 ## `[helpers.<id>]`
 
-Helpers are meant for an embedding or rerank model on the CPU beside the chat model. **This
-version checks these keys and does not start a helper. No helper route answers.** In external
-mode `lazyllama status` lists each helper as `unavailable`.
+A helper is an embedding or rerank model that runs on the CPU beside the chat model. In managed
+mode the daemon starts each helper at its own start; [runtimes](runtimes.md#helpers) says how.
+**The routes `POST /v1/embeddings` and `POST /v1/rerank` do not exist yet (T4.19).** In external
+mode no helper is started, and `lazyllama status` lists each one as `unavailable`.
 
-Nothing is started from these keys, so no change needs a restart. In external mode `status`
-shows a new `role` or `port` right after a reload. `pending_restart` still lists an added or
-removed helper and a changed `port` or `model`.
+The daemon reads a helper once, at its start: a reload lists each changed, new or removed helper
+under `config.pending_restart` and applies none of them.
 
 | Key | Type | Default | Allowed | Applies by | Meaning |
 |---|---|---|---|---|---|
-| `helpers.<id>.role` | string | required | `embedding`, `rerank` | no effect | What the helper does |
-| `helpers.<id>.runtime` | string | required | a runtime ID | no effect | The build that would run it |
-| `helpers.<id>.model` | path | required | a GGUF file | no effect | Its model. A missing file is not an error |
-| `helpers.<id>.port` | integer | required | 1 to 65535, not another helper's, `daemon.port` or `upstream.port` | no effect | Its loopback port |
-| `helpers.<id>.threads` | integer | unset | 0 or more | no effect | CPU threads |
-| `helpers.<id>.ctx_size` | integer | unset | 0 or more | no effect | Context size |
-| `helpers.<id>.process_env` | table of strings | empty | any variables | no effect | Added to the helper's environment |
+| `helpers.<id>.role` | string | required | `embedding`, `rerank` | daemon restart | What the helper does |
+| `helpers.<id>.runtime` | string | required | a runtime ID | daemon restart | The build that runs it |
+| `helpers.<id>.model` | path | required | a GGUF file | daemon restart | Its model. A missing file is not an error |
+| `helpers.<id>.port` | integer | required | 1 to 65535, not another helper's, `daemon.port` or `upstream.port` | daemon restart | Its loopback port |
+| `helpers.<id>.threads` | integer | unset | 0 or more | daemon restart | CPU threads |
+| `helpers.<id>.ctx_size` | integer | unset | 0 or more | daemon restart | Context size |
+| `helpers.<id>.process_env` | table of strings | empty | any variables | daemon restart | Added to the helper's environment. An entry that would show a GPU, offload to one or make a router is refused |

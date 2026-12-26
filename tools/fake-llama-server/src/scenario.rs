@@ -67,6 +67,10 @@ pub struct Scenario {
     /// Binary only: lines printed to stderr at each chat request. Off by default.
     #[serde(default)]
     pub log_on_chat: Vec<String>,
+    /// Binary only: SIGTERM is caught and does nothing, so only SIGKILL ends the fake. Off by
+    /// default.
+    #[serde(default)]
+    pub ignore_sigterm: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -111,7 +111,10 @@ async fn signal(
     );
     let line = tokio::task::spawn_blocking(move || {
         let target = process::Target::select(&info);
-        let guard = process::Guard::current(process::runtime_tree(&svc));
+        // the unit's tree (external mode) and the daemon's own: managed runtime and helpers
+        let mut protected = process::runtime_tree(&svc);
+        protected.extend(process::own_descendants());
+        let guard = process::Guard::current(protected);
         if kill {
             process::describe_kill(&target, &process::kill_guarded(&target, &guard))
         } else {

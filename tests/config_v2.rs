@@ -343,6 +343,21 @@ fn helper_rules() {
     );
 }
 
+/// Verifies: REQ-CFG-014/AC2
+///
+/// There is no key for a bind address, so a helper cannot be put on a non-loopback one.
+#[test]
+fn a_helper_has_no_bind_address() {
+    for key in ["host", "bind", "listen"] {
+        let text = format!(
+            "[helpers.e1]\nrole = \"embedding\"\nruntime = \"rt\"\nmodel = \"/m/e.gguf\"\n\
+             port = 8091\n{key} = \"0.0.0.0\""
+        );
+        let e = parse(&with(&text)).unwrap_err().to_string();
+        assert!(e.contains(key), "{e}");
+    }
+}
+
 /// Verifies: REQ-PROF-008/AC1
 #[test]
 fn fallback_profile_accepted() {

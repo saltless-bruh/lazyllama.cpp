@@ -2,17 +2,19 @@
 //! External: systemd, through `service/`; the daemon then spawns nothing.
 use super::backend::Backend;
 use super::external::External;
+use super::helper_instances;
 use super::instances::{Instances, MainCfg};
 use super::llama_cpp::LlamaCpp;
 use super::process::Spawner;
 use super::{EmergencyReport, Mode, env};
 use crate::config::ConfigV2;
 use crate::daemon::server::Shared;
+use crate::events::Event;
 use crate::proxy::UpstreamState;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 pub struct ManagedCfg {
     pub config: ConfigV2,
@@ -139,6 +141,24 @@ impl Runtime {
         match self.mode {
             Mode::Managed { .. } => "managed",
             Mode::External { .. } => "external",
+        }
+    }
+
+    /// Managed mode, at the daemon start: start the runtime and the helpers, and wait for
+    /// neither. Helper keys go to `key_dir`.
+    pub fn start_in_background(self: &Arc<Self>, key_dir: &Path, tx: &mpsc::Sender<Event>) {
+        let Some(i) = self.instances() else {
+            return;
+        };
+        let r = self.clone();
+        // ignored: start() logs and records every failure itself
+        tokio::spawn(async move {
+            let _ = r.start().await;
+        });
+        if let Err(e) = helper_instances::start_all(&i, key_dir, tx, Default::default()) {
+            self.shared.log(format!(
+                "daemon: helpers not started: cannot make their keys: {e}"
+            ));
         }
     }
 

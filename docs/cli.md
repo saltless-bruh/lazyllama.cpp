@@ -97,7 +97,10 @@ runtime, because what the unit runs is not known), and it adds `mode: "external"
 fingerprint is of the configured file, not proof of what the unit runs) and
 `unavailable_features: [{"feature","reason"}]`. With no runtime configured it also has
 `fingerprint: null`, `capabilities: null` and `reason`. `status` lists the same features and, per
-helper, `helpers.<id>` as `unavailable`. See [operations](operations.md).
+helper, `helpers.<id>` as `unavailable`. In managed mode `status` prints one `helper:` line for each
+helper, with its state and, when there is one, the reason ([runtimes](runtimes.md#helpers)). The
+process screen's terminate and kill refuse every process that the daemon started.
+See [operations](operations.md).
 
 `change` is `none` (nothing to do), `reload_model` (the same process, the model is reloaded) or
 `restart_process` (a new process: another runtime, another effective env, a process-scope
