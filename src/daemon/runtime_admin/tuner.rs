@@ -260,7 +260,11 @@ async fn change_params(
         return preview(&ctx, &i, &id, &c).await;
     }
     let (scope, oracle) = (scope_name(c.scope), c.oracle);
-    let (file, backup) = write(&reload, c.edit).await?;
+    // a failed reload comes after the write: the log must say so, also when the client left
+    let (file, backup) = write(&reload, c.edit).await.inspect_err(|e| {
+        ctx.shared
+            .log(format!(">>> TUNER ERROR: {id}: {}", e.message))
+    })?;
     drop(edit_lock);
     if let Some(backup) = &backup {
         ctx.shared.log(format!(

@@ -565,6 +565,47 @@ mod tests {
         }
     }
 
+    /// Verifies: REQ-TUI-004/AC3, REQ-ERR-005/AC1
+    #[test]
+    fn a_success_on_one_profile_keeps_the_retry_of_another() {
+        let mut app = tuner_fixture(None);
+        sent_an_apply(&mut app);
+        app.apply_view(applied_reply(
+            "A_STD",
+            &[("ngl", Some(34))],
+            Err("written but NOT applied".into()),
+        ));
+        app.apply_view(applied_reply(
+            "B",
+            &[("ngl", Some(1))],
+            Ok(serde_json::json!({ "statement": "done" })),
+        ));
+        // and a failure of another profile does not take its place
+        app.apply_view(applied_reply("B", &[("ngl", Some(2))], Err("no".into())));
+        view_with(&mut app, |v| v["controls"][0]["value"] = 34.into());
+        let asked = press(&mut app, KeyCode::Enter);
+        match confirmed(&mut app, asked) {
+            Some(Action::ApplyTuner { params, .. }) => {
+                let got: Vec<_> = params.into_iter().collect();
+                assert_eq!(got, [("ngl".to_string(), Some(34.into()))]);
+            }
+            _ => panic!("the retry of A_STD was lost"),
+        }
+    }
+
+    /// Verifies: REQ-TUI-005/AC1, REQ-MIG-007/AC4
+    #[test]
+    fn every_help_line_is_visible_at_80_by_24() {
+        let mut app = app();
+        app.show_help = true;
+        let screen = screen_text(&mut app, 80, 24);
+        for line in crate::tui::modes::help::panel::help_lines() {
+            let text = line.to_string();
+            assert!(screen.contains(text.trim_end()), "{text:?}:\n{screen}");
+        }
+        assert!(screen.contains("[Ctrl+K]"), "{screen}");
+    }
+
     /// Verifies: REQ-TUI-004/AC2, REQ-MIG-007/AC4
     #[test]
     fn the_tuner_fits_80_columns_and_keeps_the_selected_control_in_view() {

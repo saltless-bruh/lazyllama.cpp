@@ -39,8 +39,8 @@ pub struct TunerState {
     pub waiting: Option<String>,
     /// The profile the unsaved edits belong to.
     pub edits_of: Option<String>,
-    /// What an apply that failed had sent, and for which profile.
-    pub unapplied: Option<(String, Params)>,
+    /// What a failed apply had sent, by profile.
+    pub unapplied: BTreeMap<String, Params>,
     /// The first line of the messages that the screen shows.
     pub message_scroll: usize,
     /// What the last action said.
@@ -96,11 +96,12 @@ impl TunerState {
                 .iter()
                 .any(|c| c.param == name && &c.value == value)
         };
-        let mut out: Params = self
-            .unapplied
-            .iter()
-            .filter(|(profile, _)| view.profile.as_ref() == Some(profile))
-            .flat_map(|(_, sent)| sent.iter())
+        let mut out: Params = view
+            .profile
+            .as_ref()
+            .and_then(|profile| self.unapplied.get(profile))
+            .into_iter()
+            .flatten()
             .filter(|(name, value)| held(name, value))
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
@@ -165,13 +166,13 @@ impl TunerState {
                 if self.edits_of.as_ref() == Some(&profile) {
                     self.edits.retain(|k, v| sent.get(k) != Some(v));
                 }
-                self.unapplied = None;
+                self.unapplied.remove(&profile);
                 None
             }
             Err(message) => {
                 let message = format!("{profile}: {message}");
                 self.say(vec![message.clone()]);
-                self.unapplied = Some((profile, sent));
+                self.unapplied.insert(profile, sent);
                 Some(message)
             }
         }

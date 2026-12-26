@@ -9,11 +9,9 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
-pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
-    let area = centered_rect_absolute(65, 25, screen);
-    f.render_widget(Clear, area);
-
-    let help_text = vec![
+/// The manual's text, one line per row of the popup.
+pub fn help_lines() -> Vec<Line<'static>> {
+    vec![
         Line::from(""),
         Line::from(Span::styled(
             " --- Navigation & Display ---",
@@ -25,7 +23,6 @@ pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
         Line::from("  [/] Search Logs | [Enter] Apply Search/Filter"),
         Line::from("  [g] GPU Metrics | [c] CPU & RAM Metrics"),
         Line::from("  [F1-F4] Overview/Runtime/Models/Tuner [F6] Procs [F7] Logs"),
-        Line::from(""),
         Line::from(Span::styled(
             " --- Orchestration & Tuning ---",
             Style::default()
@@ -55,9 +52,14 @@ pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
         )),
         Line::from("  [Ctrl+D] Crash Dump (Snapshot telemetry to file)"),
         Line::from("  [Ctrl+K] Kill-Switch (Force-kill llama-server)"),
-    ];
+    ]
+}
 
-    let popup_block = Paragraph::new(help_text)
+pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
+    let area = centered_rect_absolute(65, 24, screen);
+    f.render_widget(Clear, area);
+
+    let popup_block = Paragraph::new(help_lines())
         .block(
             Block::default()
                 .title(" LazyLlama Command Manual ")

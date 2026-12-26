@@ -33,18 +33,13 @@ pub fn false_writes_nothing(spec: &ParamSpec) -> bool {
         && !matches!(spec.optimization.map(|o| o.off), Some(OffValue::Flag(_)))
 }
 
-/// For a switch that the runtime may have on by default and the tuner cannot turn off.
-fn note(spec: &ParamSpec, caps: &CapabilitySet) -> Option<String> {
-    let off = spec
-        .aliases
-        .iter()
-        .find(|a| a.starts_with("--no-"))
-        .filter(|_| false_writes_nothing(spec))?;
-    Some(if caps.is_live(off) {
-        format!("default can mean on; no off switch here ({off} goes in extra_args)")
-    } else {
-        "default can mean on; this build has no off switch".to_string()
-    })
+/// For a switch that the runtime may have on by default (it has a `--no-` spelling). Neither
+/// way of setting it works: `false` writes no flag, and the config refuses the `--no-` spelling
+/// in `extra_args` because the typed param is the way to set it.
+fn note(spec: &ParamSpec) -> Option<String> {
+    let has_off = spec.aliases.iter().any(|a| a.starts_with("--no-"));
+    (has_off && false_writes_nothing(spec))
+        .then(|| "default can mean on; LazyLlama cannot turn it off".to_string())
 }
 
 /// The values a control offers, or why it offers none.
@@ -105,9 +100,7 @@ fn control_view(
             .get(c.param)
             .and_then(|v| serde_json::to_value(v).ok()),
         enabled: offered.is_ok(),
-        note: known
-            .filter(|_| offered.is_ok())
-            .and_then(|caps| note(spec, caps)),
+        note: note(spec).filter(|_| offered.is_ok()),
         reason: offered.as_ref().err().cloned(),
         choices: offered.unwrap_or_default(),
     })

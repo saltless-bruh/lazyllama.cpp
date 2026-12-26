@@ -13,7 +13,17 @@ impl Instances {
         runtime: &str,
         profile: Option<&str>,
     ) -> Result<ResidentUnit, StartError> {
-        let (_, env_hash) = self.env_of(&self.config(), runtime, profile)?;
+        self.unit_in(&self.config(), runtime, profile)
+    }
+
+    /// As `unit_for`, on a config that is not the running one yet.
+    pub(super) fn unit_in(
+        &self,
+        cfg: &ConfigV2,
+        runtime: &str,
+        profile: Option<&str>,
+    ) -> Result<ResidentUnit, StartError> {
+        let (_, env_hash) = self.env_of(cfg, runtime, profile)?;
         Ok(ResidentUnit {
             runtime: runtime.into(),
             env_hash,

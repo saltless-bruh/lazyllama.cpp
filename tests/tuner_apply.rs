@@ -24,6 +24,7 @@ const MORE_HELP: &str = "
 -np,   --parallel N                     number of parallel sequences
        --no-jinja                       do not use the jinja templates
        --context-shift                  use context shift
+-cb,   --cont-batching                  enable continuous batching
 ";
 
 fn fixture(rel: &str) -> PathBuf {
@@ -717,11 +718,14 @@ async fn a_false_that_writes_no_flag_is_refused() {
             .unwrap()["note"]
             .clone()
     };
-    // the help lists --no-jinja and no --no-context-shift
-    let jinja = note("jinja");
-    assert!(jinja.as_str().unwrap().contains("--no-jinja"), "{v}");
-    let shift = note("ctx_shift");
-    assert!(shift.as_str().unwrap().contains("no off switch"), "{v}");
+    // whether the help lists an off spelling (--no-jinja) or not, LazyLlama cannot write it
+    for name in ["jinja", "ctx_shift", "cont_batching"] {
+        assert_eq!(
+            note(name),
+            "default can mean on; LazyLlama cannot turn it off",
+            "{name}: {v}"
+        );
+    }
     assert_eq!(note("mlock"), Value::Null);
 }
 
@@ -857,5 +861,89 @@ async fn dispatch_sends_the_tuner_actions_and_brings_the_answers_back() {
     match answer(derive).await {
         ViewReply::Derived(result) => assert_eq!(result.unwrap()["derived"], "B-base"),
         other => panic!("{other:?}"),
+    }
+}
+
+/// Why the note of these switches says that they cannot be turned off: the off spelling is
+/// rejected in `extra_args` too. When the config accepts it, the note has to change.
+///
+/// Verifies: REQ-TUI-004/AC2, REQ-PROF-001/AC1
+#[tokio::test]
+async fn the_config_rejects_the_off_spellings_in_extra_args() {
+    let w = World::new(Opts::default()).await;
+    let good = w.config();
+    for (flag, param) in [
+        ("--no-jinja", "jinja"),
+        ("--no-cont-batching", "cont_batching"),
+        ("--no-context-shift", "ctx_shift"),
+    ] {
+        let bad = good.replace(
+            "[profiles.A]\n",
+            &format!("[profiles.A]\nextra_args = [\"{flag}\"]\n"),
+        );
+        assert_ne!(bad, good);
+        std::fs::write(w.d.config_path(), bad).unwrap();
+        let (code, v) = w.post("/admin/config/reload", json!({})).await;
+        assert!(code >= 400, "{flag}: {v}");
+        let message = v["error"]["message"].as_str().unwrap();
+        assert!(message.contains(&format!("`{param}`")), "{flag}: {message}");
+    }
+}
+
+/// An env param moves the profile to another env group: that group is the one that has to
+/// start, so its profiles are the ones checked.
+///
+/// Verifies: REQ-TUI-004/AC3, REQ-PROF-005/AC1
+#[tokio::test]
+async fn the_preflight_checks_the_env_group_the_change_leads_to() {
+    let w = World::new(Opts {
+        extra: "[runtimes.main.capability_overrides]\nhost_register_env = true\n\n\
+                [profiles.S]\nruntime = \"main\"\nmodel = \"/nope/s.gguf\"\n\
+                host_register = true\nrope_freq_base = 1.0\n",
+        ..Opts::default()
+    })
+    .await;
+    w.apply("A").await;
+    let before = w.config();
+    let (code, v) = w.params("A", json!({ "host_register": true })).await;
+    assert!(code >= 400, "{v}");
+    assert_eq!(v["error"]["code"], "RUNTIME_CAPABILITY_MISSING", "{v}");
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("\"S\""),
+        "{v}"
+    );
+    assert_eq!(w.config(), before);
+}
+
+/// Verifies: REQ-TUI-004/AC3, REQ-ERR-005/AC1
+#[tokio::test]
+async fn a_failed_reload_after_the_write_is_logged_with_the_backup() {
+    let keys = ShortDir::new("tk");
+    let key = keys.0.join("key");
+    std::fs::write(&key, "test-only-key\n").unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let extra = format!(
+        "[[security.keys]]\nlabel = \"t\"\nscope = \"inference\"\nfile = {}\n",
+        q(&key)
+    );
+    let w = World::new(Opts {
+        extra: &extra,
+        ..Opts::default()
+    })
+    .await;
+    w.apply("A").await;
+    // the edit is valid, but the reload cannot read the key file any more
+    std::fs::remove_file(&key).unwrap();
+    let (code, v) = w.params("A", json!({ "ctx_size": 8192 })).await;
+    assert!(code >= 400, "{v}");
+    assert_eq!(v["error"]["details"]["written"], true, "{v}");
+    let backup = v["error"]["details"]["backup"].as_str().unwrap();
+    let log = w.d.log();
+    let line = log
+        .lines()
+        .find(|l| l.contains(">>> TUNER ERROR"))
+        .unwrap_or_else(|| panic!("no tuner error line:\n{log}"));
+    for part in ["written", "NOT applied", backup] {
+        assert!(line.contains(part), "{part}: {line}");
     }
 }

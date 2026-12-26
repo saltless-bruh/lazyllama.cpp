@@ -49,7 +49,7 @@ impl Instances {
             .profiles
             .get(id)
             .ok_or_else(|| SwitchError::UnknownProfile(id.to_string()))?;
-        let unit = self.unit_for(&p.runtime, Some(id)).map_err(refuse)?;
+        let unit = self.unit_in(next, &p.runtime, Some(id)).map_err(refuse)?;
         self.preflight_with(next, &unit, caps).map_err(refuse)
     }
 

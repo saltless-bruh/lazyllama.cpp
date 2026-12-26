@@ -12,7 +12,7 @@ All notable changes to this project are documented here. The format follows
   `Del` (default), `b` (derive baseline), `p` (next profile), `r` (refresh), `PgUp`/`PgDn`
   (messages); the help screen lists them. Each control and the confirmation say whether an
   apply reloads the model or restarts the runtime. A switch whose `false` writes no flag
-  cannot be set to `false`; where the runtime may have it on by default the control says so. The tuner edits
+  cannot be set to `false`; where the runtime may have it on by default the control says that LazyLlama cannot turn it off. The tuner edits
   profile TOML through `POST /admin/profile/<id>/params`. **Breaking:** `/admin/tuner/apply` is
   removed and nothing writes `router.ini` (BD-06, BD-25); the tuner is read-only on a v1 config,
   in external mode and with an operator `router_ini`. The `defrag-thold`, `metrics` and API Key
