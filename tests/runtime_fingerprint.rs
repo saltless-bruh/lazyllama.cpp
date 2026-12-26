@@ -47,6 +47,7 @@ fn def(root: Option<&Path>, server: &Path) -> RuntimeDef {
         capability_overrides: Default::default(),
         channel: Channel::Stable,
         preset_globals: Default::default(),
+        previous: None,
     }
 }
 

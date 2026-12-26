@@ -111,6 +111,17 @@ impl Backend for LlamaCpp {
         &self.executable
     }
 
+    fn rebound(&self, executable: &Path) -> Option<Arc<dyn Backend>> {
+        Some(Arc::new(Self {
+            id: self.id.clone(),
+            executable: executable.to_path_buf(),
+            guard_exe: self.guard_exe.clone(),
+            spawner: self.spawner.clone(),
+            term_grace_ms: self.term_grace_ms,
+            http: self.http.clone(),
+        }))
+    }
+
     fn start<'a>(&'a self, spec: &'a LaunchSpec) -> BoxFuture<'a, Result<Running, StartError>> {
         Box::pin(async move {
             let mut child = self.spawner.spawn(self.guard_command(spec)).await?;

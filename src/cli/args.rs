@@ -131,8 +131,21 @@ pub enum RuntimeCmd {
         #[arg(long)]
         force: bool,
     },
-    Validate(Later),
-    Promote(Later),
+    /// Start a runtime aside, check that it answers a chat, and store a record. The main
+    /// runtime stops for that time and is restored.
+    Validate {
+        id: String,
+        /// Cancel the active streams instead of waiting for them.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Give a runtime the validated build of another one; the old build is kept as `previous`.
+    Promote {
+        candidate: String,
+        /// The runtime that gets the build.
+        #[arg(long = "to")]
+        target: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]

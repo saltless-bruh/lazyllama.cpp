@@ -1,0 +1,62 @@
+//! The resident unit of a runtime and a profile (REQ-RT-020/AC1): which backend runs it, and
+//! the env it would run with.
+use super::backend::{Backend, StartError};
+use super::instances::{Instances, ResidentUnit};
+use super::resolved::effective_env;
+use crate::config::ConfigV2;
+use std::sync::Arc;
+
+impl Instances {
+    /// The unit for `runtime` and `profile`, with the hash of the env they would run with.
+    pub fn unit_for(
+        &self,
+        runtime: &str,
+        profile: Option<&str>,
+    ) -> Result<ResidentUnit, StartError> {
+        let (_, env_hash) = self.env_of(&self.config(), runtime, profile)?;
+        Ok(ResidentUnit {
+            runtime: runtime.into(),
+            env_hash,
+            profile: profile.map(String::from),
+        })
+    }
+
+    /// The backend of `runtime`, for the server file the running config names: a reload or a
+    /// promotion that moved it takes effect at the next probe or start.
+    pub(super) fn backend(&self, runtime: &str) -> Option<Arc<dyn Backend>> {
+        let have = self.backends.get(runtime)?;
+        let config = self.config();
+        let moved = config
+            .runtimes
+            .get(runtime)
+            .filter(|def| def.server != have.executable())
+            .and_then(|def| have.rebound(&def.server));
+        Some(moved.unwrap_or_else(|| have.clone()))
+    }
+
+    pub(super) fn env_of(
+        &self,
+        cfg: &ConfigV2,
+        runtime: &str,
+        profile: Option<&str>,
+    ) -> Result<(super::env::EffectiveEnv, [u8; 32]), StartError> {
+        let p = match profile {
+            Some(id) => Some(
+                cfg.profiles
+                    .get(id)
+                    .ok_or_else(|| StartError::Unit(format!("unknown profile {id:?}")))?,
+            ),
+            None => None,
+        };
+        let (env, warnings) = effective_env(cfg, &self.daemon_env, runtime, p)
+            .map_err(|e| StartError::Unit(e.to_string()))?;
+        let mut seen = self.warned.lock().unwrap_or_else(|p| p.into_inner());
+        for w in warnings {
+            if seen.insert(w.clone()) {
+                self.shared.log(format!(">>> ENV: {w}"));
+            }
+        }
+        let hash = env.hash();
+        Ok((env, hash))
+    }
+}

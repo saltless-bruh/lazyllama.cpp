@@ -38,6 +38,23 @@ pub struct RuntimeDef {
     /// model unless a model section sets the same key (REQ-CFG-010, T4.6).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub preset_globals: BTreeMap<String, String>,
+    /// The build that `runtime promote` replaced, for a rollback by hand (REQ-RT-013/AC2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<PreviousBuild>,
+}
+
+/// `[runtimes.<id>.previous]`: the keys of a runtime that a promotion replaces. One level only.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PreviousBuild {
+    pub server: PathBuf,
+    pub bench: Option<PathBuf>,
+    pub moe_trace: Option<PathBuf>,
+    pub root: Option<PathBuf>,
+    pub branch: Option<String>,
+    pub repository: Option<String>,
+    #[serde(default)]
+    pub capability_overrides: BTreeMap<String, bool>,
 }
 
 fn yes() -> bool {

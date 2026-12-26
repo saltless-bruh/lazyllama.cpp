@@ -1,8 +1,10 @@
 //! `lazyllama runtime list|use` (REQ-CLI-001, REQ-RT-006, REQ-RT-010), and the two-step
 //! "say first, then change" flow that `profile apply` shares.
+mod channel_cmd;
+
 use super::args::RuntimeCmd;
 use super::catalog::lines;
-use super::output::{Exit, not_available, outln};
+use super::output::{Exit, outln};
 use super::session;
 use crate::client::Client;
 use serde_json::{Value, json};
@@ -18,8 +20,10 @@ pub async fn run(cmd: RuntimeCmd, config: Option<&Path>, json: bool) -> Exit {
             let body = json!({ "runtime": id, "force": force });
             change(config, json, "/admin/runtime/use", body).await
         }
-        RuntimeCmd::Validate(_) => not_available("runtime validate", json),
-        RuntimeCmd::Promote(_) => not_available("runtime promote", json),
+        RuntimeCmd::Validate { id, force } => channel_cmd::validate(config, json, &id, force).await,
+        RuntimeCmd::Promote { candidate, target } => {
+            channel_cmd::promote(config, json, &candidate, &target).await
+        }
     }
 }
 
@@ -103,7 +107,7 @@ pub(super) async fn change(config: Option<&Path>, json: bool, path: &str, body: 
     }
 }
 
-async fn announce(c: &Client, path: &str, body: &Value, json: bool) -> Result<(), Exit> {
+pub(super) async fn announce(c: &Client, path: &str, body: &Value, json: bool) -> Result<(), Exit> {
     let say = |line: String| {
         if json {
             eprintln!("{line}");

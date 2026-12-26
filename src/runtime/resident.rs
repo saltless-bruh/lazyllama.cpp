@@ -81,10 +81,7 @@ impl Instances {
         let (backend, running) = {
             let g = self.main.lock().await;
             let m = g.as_ref()?;
-            (
-                self.backends.get(&m.unit.runtime)?.clone(),
-                m.running.clone(),
-            )
+            (self.backend(&m.unit.runtime)?, m.running.clone())
         };
         Some(backend.health(&running).await)
     }

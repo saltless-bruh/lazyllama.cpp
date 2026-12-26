@@ -80,6 +80,25 @@ impl Instances {
         }
     }
 
+    /// The model the router holds READY now; `None` when none, or the listing cannot be read.
+    pub(super) async fn loaded_model(&self) -> Option<String> {
+        let listing = self.listing("", Duration::from_millis(1500)).await.ok()?;
+        super::router::ready_ids(&listing).into_iter().next()
+    }
+
+    /// Load `id` into a router that holds nothing, and wait until it is READY.
+    pub(super) async fn load_again(&self, id: &str) -> Result<(), String> {
+        let base = format!("http://127.0.0.1:{}", self.main_cfg.port);
+        let was_ours = self.loaded_by_us.begin(id);
+        let key = Some(self.main_cfg.api_key.as_str());
+        if let Err(e) = load_via_router(&self.http, &base, key, id, budget()).await {
+            self.loaded_by_us.failed(id, was_ours);
+            return Err(e);
+        }
+        self.loaded_by_us.only(id);
+        Ok(())
+    }
+
     /// Unload what is resident, load the target, wait until READY, then record it as applied.
     pub(super) async fn load_target(self: &Arc<Self>, target: &Target) -> Result<(), SwitchError> {
         let Some((id, hash)) = &target.load else {

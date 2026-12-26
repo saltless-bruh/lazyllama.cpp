@@ -106,6 +106,12 @@ pub(crate) fn expand_paths(cfg: &mut ConfigV2, file: &Path, env: Env) -> Result<
         expand_opt(&mut r.bench, &k("bench"), file, env)?;
         expand_opt(&mut r.moe_trace, &k("moe_trace"), file, env)?;
         expand_opt(&mut r.root, &k("root"), file, env)?;
+        if let Some(p) = &mut r.previous {
+            expand_buf(&mut p.server, &k("previous.server"), file, env)?;
+            expand_opt(&mut p.bench, &k("previous.bench"), file, env)?;
+            expand_opt(&mut p.moe_trace, &k("previous.moe_trace"), file, env)?;
+            expand_opt(&mut p.root, &k("previous.root"), file, env)?;
+        }
     }
     for (id, p) in &mut cfg.profiles {
         expand_buf(&mut p.model, &format!("profiles.{id}.model"), file, env)?;

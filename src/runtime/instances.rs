@@ -6,7 +6,6 @@ use super::backend::{Backend, Running, StartError, StopError};
 use super::fingerprint::Fingerprint;
 use super::launch::LaunchSpec;
 use super::logs::{LOG_RING_LINES, LogRing};
-use super::resolved::effective_env;
 use super::router::LoadedModels;
 use crate::config::ConfigV2;
 use crate::daemon::server::Shared;
@@ -82,7 +81,7 @@ pub struct Instances {
     pub(super) main: Mutex<Option<MainInstance>>,
     pub(super) ready: watch::Sender<UpstreamState>,
     pub(super) ring: LogRing,
-    warned: StdMutex<BTreeSet<String>>,
+    pub(super) warned: StdMutex<BTreeSet<String>>,
     /// The unit that started last, and the fingerprint of its runtime computed at that start
     /// (REQ-RT-007/AC1). Both change together, only when a start has succeeded.
     pub(super) last_unit: StdMutex<Option<(ResidentUnit, Option<Fingerprint>)>>,
@@ -91,6 +90,10 @@ pub struct Instances {
     /// Set at each start: the models the runtime holds at its first health answer are its own.
     pub(super) baseline_pending: AtomicBool,
     pub(super) http: reqwest::Client,
+    /// Held while the main tree is started or stopped, and by a validation for as long as its
+    /// scratch runtime may live: one runtime tree at a time (REQ-RT-020/AC1). Taken before the
+    /// `main` slot, and after the ensure lock.
+    pub(super) tree: Arc<Mutex<()>>,
     /// One lock for the proxy's ensures and the switch (DEC-03); the proxy shares it.
     ensure_lock: Arc<Mutex<()>>,
     /// Streams of the main runtime; a switch waits for them (REQ-RT-010/AC1).
@@ -125,6 +128,7 @@ impl Instances {
             loaded_by_us: LoadedModels::default(),
             baseline_pending: AtomicBool::new(false),
             http: super::health::loopback_client()?,
+            tree: Arc::default(),
             ensure_lock: Arc::new(Mutex::new(())),
             in_flight: InFlight::new(),
             stops: watch::channel(0).0,
@@ -170,50 +174,6 @@ impl Instances {
         self.loaded_by_us.clone()
     }
 
-    /// The unit for `runtime` and `profile`, with the hash of the env they would run with.
-    pub fn unit_for(
-        &self,
-        runtime: &str,
-        profile: Option<&str>,
-    ) -> Result<ResidentUnit, StartError> {
-        let (_, env_hash) = self.env_of(&self.config(), runtime, profile)?;
-        Ok(ResidentUnit {
-            runtime: runtime.into(),
-            env_hash,
-            profile: profile.map(String::from),
-        })
-    }
-
-    pub(super) fn backend(&self, runtime: &str) -> Option<Arc<dyn Backend>> {
-        self.backends.get(runtime).cloned()
-    }
-
-    pub(super) fn env_of(
-        &self,
-        cfg: &ConfigV2,
-        runtime: &str,
-        profile: Option<&str>,
-    ) -> Result<(super::env::EffectiveEnv, [u8; 32]), StartError> {
-        let p = match profile {
-            Some(id) => Some(
-                cfg.profiles
-                    .get(id)
-                    .ok_or_else(|| StartError::Unit(format!("unknown profile {id:?}")))?,
-            ),
-            None => None,
-        };
-        let (env, warnings) = effective_env(cfg, &self.daemon_env, runtime, p)
-            .map_err(|e| StartError::Unit(e.to_string()))?;
-        let mut seen = self.warned.lock().unwrap_or_else(|p| p.into_inner());
-        for w in warnings {
-            if seen.insert(w.clone()) {
-                self.shared.log(format!(">>> ENV: {w}"));
-            }
-        }
-        let hash = env.hash();
-        Ok((env, hash))
-    }
-
     /// A start that did not happen: CRASHED from STARTING (after a manual start), else DEGRADED.
     fn start_failed(&self, msg: &str) {
         self.shared.log(format!("runtime: {msg}"));
@@ -234,6 +194,7 @@ impl Instances {
     /// Start `unit` as the main instance. The same unit already running keeps its process; a
     /// different unit ends the old tree first. Returns the guard's PID.
     pub async fn start_main(self: &Arc<Self>, unit: ResidentUnit) -> Result<u32, StartError> {
+        let _tree = self.tree.lock().await;
         let mut slot = self.main.lock().await;
         if let Some(m) = slot.as_ref()
             && m.running.exited().is_none()
@@ -247,6 +208,7 @@ impl Instances {
 
     /// End the main instance, then start `unit`: a new process even for the same unit.
     pub async fn restart_main(self: &Arc<Self>, unit: ResidentUnit) -> Result<u32, StartError> {
+        let _tree = self.tree.lock().await;
         let mut slot = self.main.lock().await;
         self.replace_locked(&mut slot, unit).await
     }
@@ -258,6 +220,16 @@ impl Instances {
         unit: ResidentUnit,
         stop: &watch::Receiver<u64>,
     ) -> Result<Option<u32>, StartError> {
+        let _tree = self.tree.lock().await;
+        self.restart_held(unit, stop).await
+    }
+
+    /// `restart_unless` for a caller that holds `tree`.
+    pub(super) async fn restart_held(
+        self: &Arc<Self>,
+        unit: ResidentUnit,
+        stop: &watch::Receiver<u64>,
+    ) -> Result<Option<u32>, StartError> {
         let mut slot = self.main.lock().await;
         if stop.has_changed().unwrap_or(true) {
             return Ok(None);
@@ -265,7 +237,14 @@ impl Instances {
         self.replace_locked(&mut slot, unit).await.map(Some)
     }
 
+    /// Returns once the main tree is gone, and a scratch runtime that a stop cancelled too.
     pub async fn stop_main(&self) -> Result<(), StopError> {
+        let _tree = self.tree.lock().await;
+        self.stop_held().await
+    }
+
+    /// `stop_main` for a caller that holds `tree`.
+    pub(super) async fn stop_held(&self) -> Result<(), StopError> {
         let mut slot = self.main.lock().await;
         self.end_locked(&mut slot).await
     }
@@ -299,10 +278,8 @@ impl Instances {
         cfg: &ConfigV2,
     ) -> Result<u32, StartError> {
         let backend = self
-            .backends
-            .get(&unit.runtime)
-            .ok_or_else(|| StartError::Unit(format!("unknown runtime {:?}", unit.runtime)))?
-            .clone();
+            .backend(&unit.runtime)
+            .ok_or_else(|| StartError::Unit(format!("unknown runtime {:?}", unit.runtime)))?;
         if self.shared.state() == DaemonState::Crashed {
             self.shared.apply(Input::ManualStart);
         }
@@ -368,7 +345,7 @@ impl Instances {
         };
         m.stopping.store(true, Ordering::SeqCst);
         self.loaded_by_us.clear();
-        let result = match self.backends.get(&m.unit.runtime) {
+        let result = match self.backend(&m.unit.runtime) {
             Some(b) => b.stop(&m.running).await,
             None => Ok(()),
         };

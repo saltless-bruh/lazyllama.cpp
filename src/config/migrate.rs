@@ -42,6 +42,7 @@ fn runtime_def(server: &str) -> RuntimeDef {
         env: BTreeMap::new(),
         capability_overrides: BTreeMap::new(),
         channel: Channel::Stable,
+        previous: None,
         preset_globals: BTreeMap::new(),
     }
 }

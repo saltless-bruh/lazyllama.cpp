@@ -2,6 +2,8 @@
 //! apply` (`show|derive-baseline` are in `profile_admin`), and the request counts a client shows before it asks for a change
 //! that interrupts or delays requests (REQ-TUI-013). Changes are managed mode only: an
 //! external runtime belongs to systemd, so there `runtime list` only reports (design 6.5).
+mod channels;
+
 use super::admin::AdminCtx;
 use crate::config::RuntimeDef;
 use crate::error::{ApiError, ErrorCode};
@@ -50,6 +52,7 @@ pub fn routes() -> axum::Router<Arc<AdminCtx>> {
         .route("/admin/runtime/use", post(use_runtime))
         .route("/admin/profile/apply", post(apply))
         .merge(super::profile_admin::routes())
+        .merge(channels::routes())
 }
 
 #[derive(Debug, Deserialize)]

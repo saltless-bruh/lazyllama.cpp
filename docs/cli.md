@@ -43,6 +43,8 @@ command stops quietly with exit 0. Any other write error (for example a full dis
 | `lazyllama profile derive-baseline <id> --as <new>` | `POST /admin/profile/derive-baseline` | `{"profile","derived","file","backup","reloaded","reload_error"}` |
 | `lazyllama runtime list` | `GET /admin/runtimes` | `{"active", "runtimes":[{"id","type","server","active","available","reason","fingerprint":{"commit","commit_source","branch","branch_source","binary_sha256","binary_sha256_source","build"},"capabilities":{"<name>":{"present","variant","provenance","evidence"}}}]}`; a value that was not measured is `null` and its `_source` says why |
 | `lazyllama runtime use <id> [--force]` | `POST /admin/runtime/use` | as `profile apply`, without `oracle` |
+| `lazyllama runtime validate <id> [--force]` | `POST /admin/runtime/validate` | `{"runtime","profile","pass","binary_sha256","record","checks":[{"id","ok","detail"}],"failure","restored","restore_error","note"}`; `restored` is `restored`, `not_running`, `operator_stop` or `failed`. Exit 0: passed and restored; 6: a check failed (the record is stored); 1: the restore failed |
+| `lazyllama runtime promote <candidate> --to <target>` | `POST /admin/runtime/promote` | `{"candidate","target","changed","binary_sha256","record","damaged_records","file","backup","previous","env_differs","env_note","active","next","reloaded","reload_error"}`; `active` is `null` in external mode; when the target has the build already, `changed` is `false`, nothing is written and `backup` and `previous` are `null` |
 | `lazyllama service start\|restart` | `POST /admin/runtime/{verb}` | `{"ok", "verb", "mode"}` |
 | `lazyllama service stop --yes` | `POST /admin/runtime/stop` | as above |
 | `lazyllama process list` | `GET /admin/processes` | `[{"pid","name","memory_bytes","gpu_memory_bytes","gpu_memory_reason","command","start_time_ticks","uid"}]` |
@@ -53,7 +55,23 @@ command stops quietly with exit 0. Any other write error (for example a full dis
 the systemd unit in external mode. `process term|kill` send the start time and UID from the
 daemon's own table; the daemon re-checks them and signals the exact PID.
 
-Not available in this version (exit 1): `runtime validate|promote`, `bench …`, `trace`, `tune …`.
+Not available in this version (exit 1): `bench …`, `trace`, `tune …`.
+
+## Validating and promoting a runtime
+
+See [runtimes](runtimes.md). `runtime validate` needs managed mode (external mode:
+`ENDPOINT_NOT_SUPPORTED`, exit 5). It states first what it will stop, as `runtime use` does, and
+with `--json` that statement goes to stderr. It refuses before anything stops (exit 5):
+`RUNTIME_NOT_FOUND`, `RUNTIME_CAPABILITY_MISSING`, `MODEL_NOT_FOUND`, `ORACLE_REJECTED`,
+`CONFIG_INVALID` (no served profile) or `RUNTIME_START_FAILED` (the candidate cannot be probed
+or hashed). A run that gives no verdict (operator stop, the main runtime did not stop, no port)
+is `RUNTIME_START_FAILED`, exit 5, and stores no record.
+
+`runtime promote` works in both modes and restarts nothing. It refuses (exit 5) with
+`VALIDATION_REQUIRED` (no matching record, a later failure or a damaged later record),
+`RUNTIME_NOT_FOUND`, or `CONFIG_INVALID` (a v1 file: run `config migrate`; candidate and target
+are the same; the file changed while it was promoted; the file cannot be rewritten without
+changing other bytes).
 
 ## Switching runtimes and applying profiles
 

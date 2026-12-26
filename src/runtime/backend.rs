@@ -96,6 +96,11 @@ impl Running {
 pub trait Backend: Send + Sync {
     fn id(&self) -> &str;
     fn executable(&self) -> &Path;
+    /// This backend for another server file, when the config moved it. `None`: it cannot, and
+    /// keeps the file it was made with.
+    fn rebound(&self, _executable: &Path) -> Option<std::sync::Arc<dyn Backend>> {
+        None
+    }
     /// Spawn the runtime with `spec` under its own guard and process group.
     fn start<'a>(&'a self, spec: &'a LaunchSpec) -> BoxFuture<'a, Result<Running, StartError>>;
     /// End the tree: SIGTERM the guard, which ends the group and kills what is left.

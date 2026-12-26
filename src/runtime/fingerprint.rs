@@ -101,6 +101,43 @@ fn hash_libs(server: &Path) -> Sourced<Vec<(String, String)>> {
     Sourced::found(libs, src)
 }
 
+/// What makes two builds the same build for validation and promotion: the executable and the
+/// llama/ggml libraries beside it (a rebuild can leave the executable unchanged).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Build {
+    pub server_sha256: String,
+    /// `(file name, SHA-256)`, sorted by name.
+    pub libs: Vec<(String, String)>,
+}
+
+/// The build at `server`, hashed now and never from a cache. A link is followed, so the
+/// libraries are those beside the real file. `Err` says what cannot be measured (INV-18).
+pub async fn build_identity(server: &Path) -> Result<Build, String> {
+    let server = server.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let real = std::fs::canonicalize(&server)
+            .map_err(|e| format!("cannot read {}: {e}", server.display()))?;
+        let exe = hash_server(&real);
+        let libs = hash_libs(&real);
+        Ok(Build {
+            server_sha256: exe.value.ok_or(exe.source)?,
+            libs: libs.value.ok_or(libs.source)?,
+        })
+    })
+    .await
+    .map_err(|e| format!("the hash task failed: {e}"))?
+}
+
+/// The SHA-256 of a large file, read in chunks on the blocking pool.
+pub async fn hash_file(path: &Path) -> Result<String, String> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        sha256_file(&path).map_err(|e| format!("cannot hash {}: {e}", path.display()))
+    })
+    .await
+    .map_err(|e| format!("the hash task failed: {e}"))?
+}
+
 /// One field of the `--version` text: the first line that `pick` reads a value from.
 fn version_line(
     caps: &CapabilitySet,

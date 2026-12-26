@@ -617,7 +617,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** the operator builds `thecodacus/llama.cpp` `perf` into `~/ai-runtimes/codacus-testing` and captures `--help`/`--version` for `llama-server`, `llama-bench`, and `llama-moe-trace`. The agent maps capabilities **only** from names present in these fixtures — including the async-default-on variant (`--no-sched-async-cpu`) and the cache capacity unit (slots) — and records confirmed and missing names under OQ-02 in `CHANGE_REQUESTS.md`.
   - **Done when:** fixture tests assert the Codacus capability set and variants, and REQ-PROF-006/AC2 holds against the real fixture (the baseline passes `--no-sched-async-cpu` if the fixture confirms it).
 
-- [ ] **T4.14 — Channels, validation (smoke), promotion**
+- [x] **T4.14 — Channels, validation (smoke), promotion**
   - **Reqs:** REQ-RT-011, REQ-RT-012, REQ-RT-013, REQ-CLI-001
   - **Depends:** T4.12
   - **Files:** `src/runtime/channels.rs`, `examples/runtimes/build-codacus.sh` (operator-run)

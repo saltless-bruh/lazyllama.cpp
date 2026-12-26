@@ -107,7 +107,7 @@ pub(super) fn failed(what: &str, e: impl std::fmt::Display) -> SwitchError {
 }
 
 /// Run `work` unless the operator stops the runtime first.
-async fn unless_stopped<T>(
+pub(super) async fn unless_stopped<T>(
     stop: &mut watch::Receiver<u64>,
     work: impl Future<Output = T>,
 ) -> Result<T, SwitchError> {

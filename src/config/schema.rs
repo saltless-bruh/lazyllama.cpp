@@ -21,6 +21,12 @@ pub const HEALTH_PROBE_MS: u64 = 2_000;
 pub const HASH_PREFIX_CHARS: usize = 12;
 /// §6 `timeouts.model_load_ms`: how long a runtime start may take to become healthy.
 pub const MODEL_LOAD_MS: u64 = 300_000;
+/// `max_tokens` of the validation chat: enough for one delta, also from a reasoning model.
+pub const SMOKE_MAX_TOKENS: u32 = 32;
+/// Ports tried for a scratch runtime when another process takes the chosen one.
+pub const SCRATCH_PORT_ATTEMPTS: u32 = 3;
+/// Pause between two `/health` probes while a scratch runtime starts.
+pub const SCRATCH_HEALTH_POLL_MS: u64 = 100;
 /// §6 recovery.backoff_initial_ms: first wait before a crashed runtime restarts.
 pub const RECOVERY_BACKOFF_INITIAL_MS: u64 = 2_000;
 /// §6 recovery.backoff_max_ms: the cap on that wait.

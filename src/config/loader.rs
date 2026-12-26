@@ -153,7 +153,7 @@ pub fn parse_v2(text: &str, file: &Path, env: Env) -> Result<ConfigV2, ConfigErr
     Ok(cfg)
 }
 
-fn load_v2(text: &str, file: &Path, env: Env) -> Result<ConfigV2, ConfigError> {
+pub(crate) fn load_v2(text: &str, file: &Path, env: Env) -> Result<ConfigV2, ConfigError> {
     let mut cfg = parse_v2_raw(text, file)?;
     let files = read_profile_files(file)?;
     let name = file

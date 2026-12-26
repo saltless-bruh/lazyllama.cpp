@@ -6,6 +6,7 @@ pub mod board;
 pub mod capability;
 mod capability_help;
 mod capability_probe;
+pub mod channels;
 pub mod env;
 pub mod external;
 pub mod facts;
@@ -28,10 +29,15 @@ mod reconcile;
 mod reload_model;
 mod resident;
 pub mod resolved;
+mod restore;
 pub mod router;
+pub mod scratch;
+pub mod smoke;
 pub mod switch;
 pub mod switch_target;
+mod unit_env;
 pub mod validate;
+pub mod validation_run;
 
 pub use launch::router_args;
 pub use lifecycle::{ManagedCfg, Runtime};
@@ -113,6 +119,7 @@ mod tests {
                 env: Default::default(),
                 capability_overrides: Default::default(),
                 channel: crate::config::Channel::Stable,
+                previous: None,
                 preset_globals: Default::default(),
             },
         );
@@ -147,6 +154,7 @@ mod tests {
                 env: Default::default(),
                 capability_overrides: Default::default(),
                 channel: crate::config::Channel::Stable,
+                previous: None,
                 preset_globals: Default::default(),
             };
             c.runtimes.insert(id.into(), def);

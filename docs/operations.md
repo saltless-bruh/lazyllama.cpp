@@ -64,6 +64,11 @@ The generated preset carries each profile's typed params and its `extra_args` (`
 cannot carry (a stray value in `extra_args`, the same key twice, a param whose flag the runtime has
 not been probed for) stops the start with an error that names it.
 
+A new build reaches a runtime through validation and promotion: see [runtimes](runtimes.md).
+After a config reload that moves a runtime's `server`, the next probe or start of that runtime uses
+the new file. The reload still lists `runtimes.<id>.server` of the default runtime under
+`pending_restart` until the daemon restarts.
+
 Before each start the daemon probes the runtime (REQ-RT-003): `--help` and `--version` run with the
 runtime's own hermetic env and the `STARTUP_MS` budget (a probe that does not answer is killed, and the
 start fails with `RUNTIME_START_FAILED` and the reason), the `moe_trace` executable is looked for, and

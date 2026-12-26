@@ -51,8 +51,7 @@ impl Instances {
         cfg: &ConfigV2,
     ) -> Result<(Vec<OsString>, Option<Fingerprint>), StartError> {
         let backend = self
-            .backends
-            .get(&unit.runtime)
+            .backend(&unit.runtime)
             .ok_or_else(|| StartError::Unit(format!("unknown runtime {:?}", unit.runtime)))?;
         let (caps, fingerprint) = self
             .capabilities(&unit.runtime, backend.executable(), env, cfg)

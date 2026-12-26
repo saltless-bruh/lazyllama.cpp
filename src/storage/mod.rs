@@ -4,4 +4,5 @@ pub mod config_files;
 pub mod crash_dump;
 pub mod history;
 pub mod presets;
+pub mod records;
 pub mod router_ini;
