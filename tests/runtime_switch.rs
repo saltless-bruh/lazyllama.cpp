@@ -2006,3 +2006,23 @@ async fn pending_restart_names_the_runtime_that_runs_now() {
         "the new process holds them"
     );
 }
+
+/// Verifies: REQ-RT-010/AC1
+///
+/// The active runtime that the operator stopped, or that ended by itself, is started again, and
+/// the start is stated.
+#[tokio::test]
+async fn use_of_a_runtime_that_does_not_run_plans_a_start() {
+    let r = rig();
+    r.apply("M1").await;
+    r.stop().await;
+    let p = prepare_runtime(&r.inst, "r1").await.unwrap();
+    assert_eq!(p.change, Change::RestartProcess);
+    let pid = r.run(&p, false).await.pid_after.unwrap();
+    let guard = rustix::process::Pid::from_raw(pid as i32).unwrap();
+    rustix::process::kill_process(guard, rustix::process::Signal::TERM).unwrap();
+    gone(pid).await;
+    let p = prepare_runtime(&r.inst, "r1").await.unwrap();
+    assert_eq!(p.change, Change::RestartProcess);
+    r.stop().await;
+}

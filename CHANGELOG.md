@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- `runtime use <active runtime>` could say that nothing changes when the process had just ended.
+  It now states and does a start (REQ-RT-010).
 - `config.pending_restart` now lists the `preset_globals` and `capability_overrides` of the
   runtime that runs, also after `runtime use`, and no new runtime in external mode, where a reload
   adds it (REQ-CFG-011/AC3).

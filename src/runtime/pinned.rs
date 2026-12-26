@@ -110,8 +110,8 @@ impl Instances {
 
     /// Whether the process of `current` holds what a start of `next` would give it now: the
     /// env, the arguments, and the preset file that the router was last given (REQ-RT-010).
-    /// `caps` are those of the configured runtime now. With no live process there is nothing
-    /// to compare.
+    /// `caps` are those of the configured runtime now. A process that does not run holds
+    /// nothing.
     pub(super) fn holds_config(
         &self,
         current: &ResidentUnit,
@@ -119,7 +119,7 @@ impl Instances {
         caps: &CapabilitySet,
     ) -> Result<bool, StartError> {
         let Some(live) = self.live(&current.runtime) else {
-            return Ok(true);
+            return Ok(false);
         };
         if current.env_hash != next.env_hash {
             return Ok(false);
@@ -160,5 +160,43 @@ impl Instances {
 
     pub(super) fn hold_scratch(&self, running: Option<Running>) {
         *self.scratch.lock().unwrap_or_else(|p| p.into_inner()) = running;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
+    use super::*;
+    use crate::daemon::server::{HostFacts, RuntimeModeName, Shared};
+    use crate::runtime::instances::MainCfg;
+
+    /// Verifies: REQ-RT-010/AC1
+    ///
+    /// The process can end between the look at the slot and this comparison: what does not run
+    /// holds nothing, so `runtime use` plans a start and never says that nothing changes.
+    #[test]
+    fn a_process_that_does_not_run_holds_no_config() {
+        let text = "schema_version = 2\n[runtimes.r]\ntype = \"llama.cpp\"\nserver = \"/x\"\n";
+        let cfg = crate::config::parse_v2(text, Path::new("c.toml"), &|_| None).unwrap();
+        let host = HostFacts {
+            cpu_name: "cpu".into(),
+            cpu_cores: 1,
+            ram_total_gb: 1.0,
+            gpu_name: "none".into(),
+            vram_total_gb: 0.0,
+            has_nvidia: false,
+        };
+        let main = MainCfg {
+            port: 1,
+            router_ini: None,
+            state_dir: "/nonexistent".into(),
+            key_file: "/nonexistent".into(),
+            api_key: "k".into(),
+        };
+        let shared = Shared::new(host, RuntimeModeName::Managed);
+        let i = Instances::new(cfg, BTreeMap::new(), Vec::new(), main, shared).unwrap();
+        let unit = i.unit_for("r", None).unwrap();
+        let caps = CapabilitySet::default();
+        assert!(!i.holds_config(&unit, &unit, &caps).unwrap());
     }
 }
