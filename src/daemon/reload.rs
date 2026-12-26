@@ -5,6 +5,7 @@ use super::server::Shared;
 use crate::config::reload::{ReloadOutcome, apply};
 use crate::config::{self, ConfigError, ConfigV2, ResolvedKey};
 use crate::proxy::keys::KeyStore;
+use crate::runtime::external::External;
 use crate::runtime::instances::Instances;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -72,6 +73,8 @@ pub struct ReloadCtx {
     pub(super) edit: tokio::sync::Mutex<()>,
     /// The managed runtime, which starts and switches from the running config.
     instances: std::sync::OnceLock<Arc<Instances>>,
+    /// External mode: the report of the configured runtimes follows the running config.
+    external: std::sync::OnceLock<Arc<External>>,
     /// The control API's profile table, swapped on a reload so `serve` and model paths apply.
     catalog: std::sync::OnceLock<crate::proxy::Catalog>,
 }
@@ -93,6 +96,7 @@ impl ReloadCtx {
             gate: tokio::sync::Mutex::new(()),
             edit: tokio::sync::Mutex::new(()),
             instances: std::sync::OnceLock::new(),
+            external: std::sync::OnceLock::new(),
             catalog: std::sync::OnceLock::new(),
         })
     }
@@ -107,6 +111,12 @@ impl ReloadCtx {
     pub fn attach_instances(&self, instances: Arc<Instances>) {
         // ignored: a second attach would be the same instances; the first one stays
         let _ = self.instances.set(instances);
+    }
+
+    /// Give the reload the external-mode report (set once).
+    pub fn attach_external(&self, external: Arc<External>) {
+        // ignored: as above
+        let _ = self.external.set(external);
     }
 
     /// The key table the proxy checks.
@@ -174,6 +184,9 @@ pub async fn reload_config(ctx: &ReloadCtx) -> Result<Reloaded, String> {
             let cfg = Arc::new(cfg);
             if let Some(i) = ctx.instances.get() {
                 i.set_config(cfg.clone());
+            }
+            if let Some(e) = ctx.external.get() {
+                e.set_config(cfg.clone());
             }
             *ctx.current.write().await = cfg;
             let revision = ctx.shared.config.applied(pending_restart.clone());

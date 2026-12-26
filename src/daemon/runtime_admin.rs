@@ -33,6 +33,9 @@ pub(super) fn bind_runtime(
     if let Some(l) = rt.loaded_models() {
         api = api.loaded_models(l);
     }
+    if let Some(e) = rt.external_probe() {
+        reload.attach_external(e);
+    }
     if let Some(i) = rt.instances() {
         reload.attach_instances(i.clone());
         api = api.gate(i.ensure_lock(), i.in_flight());
@@ -135,7 +138,7 @@ fn fingerprint_json(f: &Fingerprint, caps: &CapabilitySet) -> Value {
 /// fingerprint. A value that was not measured is `null` with its reason (INV-18).
 async fn list(State(ctx): State<Arc<AdminCtx>>) -> Response {
     if let Some(external) = ctx.runtime.as_ref().and_then(|r| r.external_probe()) {
-        return Json(list_external(external).await).into_response();
+        return Json(list_external(&external).await).into_response();
     }
     let i = match managed(&ctx).await {
         Ok(i) => i,
@@ -191,7 +194,7 @@ async fn list_external(external: &External) -> Value {
         "runtimes": rows,
         "active": null,
         "note": external.note(),
-        "unavailable_features": report(cfg).unavailable_features,
+        "unavailable_features": report(&cfg).unavailable_features,
     });
     if cfg.default_runtime().is_none() {
         v["fingerprint"] = Value::Null;

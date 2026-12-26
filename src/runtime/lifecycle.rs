@@ -33,7 +33,7 @@ pub struct Runtime {
     /// External mode: where the unit lives (user or system manager).
     pub scope: crate::service::systemd::Scope,
     managed: Option<(Arc<Instances>, String)>,
-    external: Option<External>,
+    external: Option<Arc<External>>,
     shared: Arc<Shared>,
 }
 
@@ -44,7 +44,7 @@ impl Runtime {
         shared: Arc<Shared>,
         config: ConfigV2,
     ) -> Arc<Runtime> {
-        let external = External::new(unit.clone(), config, env::daemon_env());
+        let external = Arc::new(External::new(unit.clone(), config, env::daemon_env()));
         Arc::new(Runtime {
             mode: Mode::External { unit },
             scope,
@@ -119,8 +119,8 @@ impl Runtime {
     }
 
     /// External mode: the configured binary, probed on demand. `None` in managed mode.
-    pub fn external_probe(&self) -> Option<&External> {
-        self.external.as_ref()
+    pub fn external_probe(&self) -> Option<Arc<External>> {
+        self.external.clone()
     }
 
     /// The fingerprint of the runtime the daemon runs, or why there is none (REQ-RT-007/AC1).

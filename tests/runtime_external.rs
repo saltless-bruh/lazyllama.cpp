@@ -372,3 +372,27 @@ async fn helpers_unavailable_in_external_mode() {
         "{text}"
     );
 }
+
+/// Verifies: REQ-RT-019/AC1
+///
+/// The report is of the config as it is now: a reload adds a runtime to it.
+#[tokio::test]
+async fn external_mode_reports_a_reloaded_config() {
+    let w = world(true, false).await;
+    let mut cfg = std::fs::read_to_string(w.d.config_path()).unwrap();
+    cfg = cfg.replace("[upstream]", "default_runtime = \"r\"\n[upstream]");
+    cfg.push_str(&format!(
+        "[runtimes.s]\ntype = \"llama.cpp\"\nserver = \"{}\"\n",
+        w.server.display()
+    ));
+    std::fs::write(w.d.config_path(), cfg).unwrap();
+    assert_eq!(w.admin_post("/admin/config/reload", json!({})).await, 200);
+    let list = w.cli_json(&["runtime", "list", "--json"]);
+    let ids: Vec<&str> = list["runtimes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["r", "s"], "{list}");
+}
