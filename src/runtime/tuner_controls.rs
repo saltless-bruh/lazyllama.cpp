@@ -33,13 +33,13 @@ pub fn false_writes_nothing(spec: &ParamSpec) -> bool {
         && !matches!(spec.optimization.map(|o| o.off), Some(OffValue::Flag(_)))
 }
 
-/// For a switch that the runtime may have on by default (it has a `--no-` spelling). Neither
-/// way of setting it works: `false` writes no flag, and the config refuses the `--no-` spelling
+/// For a switch that the runtime may have on by default (it has a `--no-` spelling). The tuner
+/// cannot turn it off: `false` writes no flag, and the config refuses the `--no-` spelling
 /// in `extra_args` because the typed param is the way to set it.
 fn note(spec: &ParamSpec) -> Option<String> {
     let has_off = spec.aliases.iter().any(|a| a.starts_with("--no-"));
     (has_off && false_writes_nothing(spec))
-        .then(|| "default can mean on; LazyLlama cannot turn it off".to_string())
+        .then(|| "default can mean on; the tuner cannot turn it off".to_string())
 }
 
 /// The values a control offers, or why it offers none.

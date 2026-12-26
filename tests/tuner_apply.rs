@@ -718,11 +718,11 @@ async fn a_false_that_writes_no_flag_is_refused() {
             .unwrap()["note"]
             .clone()
     };
-    // whether the help lists an off spelling (--no-jinja) or not, LazyLlama cannot write it
+    // whether the help lists an off spelling (--no-jinja) or not, the tuner cannot write it
     for name in ["jinja", "ctx_shift", "cont_batching"] {
         assert_eq!(
             note(name),
-            "default can mean on; LazyLlama cannot turn it off",
+            "default can mean on; the tuner cannot turn it off",
             "{name}: {v}"
         );
     }
@@ -864,7 +864,7 @@ async fn dispatch_sends_the_tuner_actions_and_brings_the_answers_back() {
     }
 }
 
-/// Why the note of these switches says that they cannot be turned off: the off spelling is
+/// Why the note of these switches says that the tuner cannot turn them off: the off spelling is
 /// rejected in `extra_args` too. When the config accepts it, the note has to change.
 ///
 /// Verifies: REQ-TUI-004/AC2, REQ-PROF-001/AC1
