@@ -18,7 +18,7 @@ Buffer {
         "│  build      9105 (8cef8201a)                                                                     │",
         "│  features   jinja, native_router                                                                 │",
         "│  running    DIFFERS from the configured build: /opt/llama/old/llama-server (sha256 aa01, commit  │",
-        "│n/a)                                                                                              │",
+        "│n/a: no git tree)                                                                                 │",
         "│                                                                                                  │",
         "│next (not active)                                                                                 │",
         "│  backend    llama.cpp                                                                            │",
