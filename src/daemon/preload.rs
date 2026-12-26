@@ -28,11 +28,13 @@ pub(super) async fn preload(
         profile: profile.clone(),
         force: None,
     };
+    let events = api.events();
     let outcome = api.ensure(req, &crate::proxy::ProgressSink::None).await;
     let failure = match outcome {
         crate::proxy::EnsureOutcome::Loaded { .. } => None,
         crate::proxy::EnsureOutcome::AlreadyResident { .. } => {
-            shared.absorb(Event::ActiveModelSet(profile.clone()));
+            // ignored: send fails only when the hub is gone, so there is no status left to set
+            let _ = events.send(Event::ActiveModelSet(profile.clone())).await;
             None
         }
         crate::proxy::EnsureOutcome::Oom(_) => {
@@ -40,5 +42,7 @@ pub(super) async fn preload(
         }
         crate::proxy::EnsureOutcome::Bad(e) | crate::proxy::EnsureOutcome::Err(e) => Some(e),
     };
-    shared.set_residency(failure.map_or(Ok(()), Err));
+    let result = failure.map_or(Ok(()), Err);
+    // ignored: as above
+    let _ = events.send(Event::StartupResidency(result)).await;
 }

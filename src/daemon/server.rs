@@ -169,6 +169,19 @@ impl Shared {
             .unwrap_or_else(|p| p.into_inner()) = reason;
     }
 
+    fn residency(&self) -> (&'static str, Option<String>) {
+        let state = *self
+            .startup_residency
+            .read()
+            .unwrap_or_else(|p| p.into_inner());
+        let reason = self
+            .startup_residency_reason
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        (state, reason)
+    }
+
     pub fn recent_logs(&self) -> Vec<String> {
         lock(&self.logs).iter().cloned().collect()
     }
@@ -192,6 +205,7 @@ impl Shared {
                 r.profile = Some(p.clone());
                 r.since = Some(jiff::Timestamp::now().to_string());
             }
+            Event::StartupResidency(r) => self.set_residency(r.clone()),
             Event::LoadStarted { .. } => {
                 // After an OOM, the next load is the fallback (Appendix E: OOM_RECOVERY → MODEL_LOADING).
                 self.apply(if self.state() == DaemonState::OomRecovery {
@@ -254,6 +268,9 @@ impl Shared {
 
 impl StatusSource for Shared {
     fn status_fields(&self) -> Map<String, Value> {
+        // Residency first: its writer sets the resident profile before it (REQ-DMN-012/AC1),
+        // so an answer that says "preloaded" also names the profile.
+        let (residency, residency_reason) = self.residency();
         let resident = self
             .resident
             .read()
@@ -281,8 +298,8 @@ impl StatusSource for Shared {
                 "since": resident.since,
             },
             "telemetry": self.telemetry(),
-            "startup_residency": *self.startup_residency.read().unwrap_or_else(|p| p.into_inner()),
-            "startup_residency_reason": self.startup_residency_reason.read().unwrap_or_else(|p| p.into_inner()).clone(),
+            "startup_residency": residency,
+            "startup_residency_reason": residency_reason,
             "tasks": tasks,
             "config": self.config.snapshot(),
         });

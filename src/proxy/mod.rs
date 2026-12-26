@@ -180,6 +180,11 @@ impl ControlApi {
         self.in_flight.counts()
     }
 
+    /// The channel this API reports on: what is sent on it arrives in order with its events.
+    pub(crate) fn events(&self) -> mpsc::Sender<Event> {
+        self.tx.clone()
+    }
+
     /// The profile table, shared with the config reload.
     pub fn catalog(&self) -> Catalog {
         self.profiles.clone()

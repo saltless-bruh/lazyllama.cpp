@@ -47,6 +47,9 @@ pub enum Event {
     PortAudit(String),
     /// Control API → the currently-resident model changed (reflects headless swaps in the TUI)
     ActiveModelSet(String),
+    /// How the startup preload ended (REQ-DMN-012/AC2). It goes through the event channel so
+    /// that the resident profile is in the daemon state before "preloaded" is.
+    StartupResidency(Result<(), String>),
     /// A supervised daemon task ended (REQ-ERR-004/AC2); `restartable` says whether it restarts.
     TaskFailed {
         name: String,

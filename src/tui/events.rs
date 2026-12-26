@@ -81,7 +81,7 @@ pub fn apply_event(app: &mut App, event: Event) {
             app.last_error = Some(format!("{source}: {message}"));
             app.add_log(format!(">>> ERROR [{source}]: {message}"));
         }
-        Event::Tick => {}
+        Event::Tick | Event::StartupResidency(_) => {}
     }
 }
 
