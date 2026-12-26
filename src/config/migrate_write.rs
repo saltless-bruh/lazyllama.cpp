@@ -94,7 +94,12 @@ pub fn write(
             "the llama-server path: every v2 profile belongs to a runtime",
             "not set",
         );
-        e.hint = Some("set `llama_server` in the v1 file, then run `config migrate` again".into());
+        e.hint = Some(
+            "add one of these to the v1 file, then run `config migrate` again. `llama_server` \
+             with `runtime_process_mode = \"external\"` stays in external mode. `llama_server` \
+             alone changes to managed mode: the daemon starts its own llama-server"
+                .into(),
+        );
         return Err(e);
     }
     cfg.legacy = LegacyV1::default();

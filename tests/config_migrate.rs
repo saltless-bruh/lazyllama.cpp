@@ -830,6 +830,26 @@ fn router_sections_need_a_runtime_to_belong_to() {
 }
 
 /// Verifies: REQ-CFG-010/AC1
+///
+/// The refusal names both ways out, so that an external-mode operator does not change to
+/// managed mode, and a second `llama-server`, without knowing it.
+#[test]
+fn the_llama_server_refusal_names_external_and_managed_mode() {
+    let site = Site::new(
+        |ini| format!("control_port = 8765\nrouter_ini = \"{}\"\n", ini.display()),
+        "[A]\nmodel = /m/a.gguf\n",
+    );
+    let said = site.migrate().unwrap_err().to_string();
+    for part in [
+        "`llama_server` with `runtime_process_mode = \"external\"` stays in external mode",
+        "`llama_server` alone changes to managed mode",
+        "starts its own llama-server",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+}
+
+/// Verifies: REQ-CFG-010/AC1
 #[test]
 fn a_v1_profile_without_a_router_section_is_kept_and_a_model_clash_is_noted() {
     let text = "control_port = 8765\nllama_server = \"/x/ls\"\n\n\

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- The `config migrate` refusal for a missing `llama_server` names both ways: with
+  `runtime_process_mode = "external"` the install stays external, else it changes to managed mode.
 - `config.pending_restart` listed settings that a reload applies at once
   (`daemon.fallback_profile`, a profile's `est_vram_gb`, `est_ram_gb`, `description`, `tags`),
   and did not list a new `[runtimes.<id>]`, which needs a daemon restart. `profile list` now
