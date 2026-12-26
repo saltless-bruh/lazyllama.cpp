@@ -1,6 +1,6 @@
 //! The `runtime` object of `/v1/status` (REQ-PRX-015/AC1): filled from facts the daemon
 //! already holds. Status never starts a probe; what is not known is `null` with a reason.
-use crate::config::HASH_PREFIX_CHARS;
+use crate::config::{HASH_PREFIX_CHARS, RuntimeDef};
 use crate::runtime::backend::Running;
 use crate::runtime::external::External;
 use crate::runtime::fingerprint::Fingerprint;
@@ -19,6 +19,8 @@ const DETAIL: &str = "`runtime list` (admin) has the detail";
 struct Started {
     runtime: String,
     executable: PathBuf,
+    /// The runtime's table as this process holds it.
+    def: Option<RuntimeDef>,
     fingerprint: Option<Fingerprint>,
     running: Running,
 }
@@ -38,10 +40,12 @@ impl RuntimeIdentity {
         executable: &Path,
         fingerprint: Option<Fingerprint>,
         running: Running,
+        def: Option<RuntimeDef>,
     ) {
         *self.started.write().unwrap_or_else(|p| p.into_inner()) = Some(Started {
             runtime: runtime.into(),
             executable: executable.into(),
+            def,
             fingerprint,
             running,
         });
@@ -54,6 +58,13 @@ impl RuntimeIdentity {
             let alive = s.running.exited().is_none();
             (s.runtime.clone(), s.executable.clone(), alive)
         })
+    }
+
+    /// The runtime that runs now and its table as the process holds it.
+    pub fn running_def(&self) -> Option<(String, RuntimeDef)> {
+        let last = self.started.read().unwrap_or_else(|p| p.into_inner());
+        let s = last.as_ref().filter(|s| s.running.exited().is_none())?;
+        Some((s.runtime.clone(), s.def.clone()?))
     }
 
     /// External mode: what runs is the unit's choice, not known here.

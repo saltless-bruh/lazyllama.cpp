@@ -3,8 +3,8 @@
 //! and the labeled keys in one step. An invalid file changes nothing.
 use super::runtime_identity::RuntimeIdentity;
 use super::server::Shared;
-use crate::config::reload::{ReloadOutcome, apply};
-use crate::config::{self, ConfigError, ConfigV2, ResolvedKey};
+use crate::config::reload::{ReloadOutcome, START_INPUTS, apply, changed_start_inputs};
+use crate::config::{self, ConfigError, ConfigV2, ResolvedKey, RuntimeDef};
 use crate::proxy::keys::KeyStore;
 use crate::runtime::external::External;
 use crate::runtime::instances::Instances;
@@ -23,31 +23,48 @@ pub struct ConfigStatus {
 struct StatusInner {
     revision: u64,
     pending_restart: Vec<String>,
-    /// The `server` of each runtime in the running config; `None` before the first reload.
-    servers: Option<BTreeMap<String, PathBuf>>,
+    /// The runtimes of the running config; `None` before the first reload.
+    runtimes: Option<BTreeMap<String, RuntimeDef>>,
     last_error: Option<String>,
 }
 
-/// Once a runtime was started, `runtimes.<id>.server` is pending exactly while the process that
-/// runs is not the configured file, whatever started it: a stopped runtime starts the configured
-/// one (REQ-CFG-011/AC3). Before any start, and in external mode, the reload's list stands.
+/// The reload's list, corrected by what the daemon knows (REQ-CFG-011/AC3).
+///
+/// External mode: the daemon starts no runtime, and a reload gives it a new one at once, so
+/// neither a new runtime nor the start settings of one wait for a restart.
+///
+/// Managed mode, once a runtime was started: `server` and the start settings are pending
+/// exactly while the process that runs holds other values than the config, whatever started
+/// it: a stopped runtime starts with the configured ones. Before any start the list stands.
 fn pending(s: &StatusInner, identity: &RuntimeIdentity) -> Vec<String> {
     let mut out = s.pending_restart.clone();
-    let servers = s.servers.as_ref().filter(|_| !identity.is_external());
-    let (Some(servers), Some((id, started, alive))) = (servers, identity.started_server()) else {
+    let Some(runtimes) = s.runtimes.as_ref() else {
         return out;
     };
-    let is_server = |k: &str| {
+    let is_key = |k: &str, keys: &[&str]| {
         k.strip_prefix("runtimes.")
-            .is_some_and(|rest| rest.ends_with(".server"))
+            .and_then(|rest| rest.rsplit_once('.'))
+            .is_some_and(|(_, key)| keys.contains(&key))
     };
-    out.retain(|k| !is_server(k));
-    if alive
-        && servers
-            .get(&id)
-            .is_some_and(|configured| configured != &started)
-    {
+    if identity.is_external() {
+        out.retain(|k| {
+            let new_runtime = k
+                .strip_prefix("runtimes.")
+                .is_some_and(|id| runtimes.contains_key(id));
+            !new_runtime && !is_key(k, &["preset_globals", "capability_overrides"])
+        });
+        return out;
+    }
+    let Some((id, started, alive)) = identity.started_server() else {
+        return out;
+    };
+    out.retain(|k| !is_key(k, &["server"]) && !is_key(k, &START_INPUTS));
+    let now = runtimes.get(&id);
+    if alive && now.is_some_and(|def| def.server != started) {
         out.insert(0, format!("runtimes.{id}.server"));
+    }
+    if let (Some((id, held)), Some(now)) = (identity.running_def(), now) {
+        out.extend(changed_start_inputs(&id, &held, now));
     }
     out
 }
@@ -67,12 +84,7 @@ impl ConfigStatus {
         let mut s = self.lock();
         s.revision += 1;
         s.pending_restart = raw;
-        let servers = cfg.runtimes.iter();
-        s.servers = Some(
-            servers
-                .map(|(k, v)| (k.clone(), v.server.clone()))
-                .collect(),
-        );
+        s.runtimes = Some(cfg.runtimes.clone());
         s.last_error = None;
         (s.revision, pending(&s, identity))
     }

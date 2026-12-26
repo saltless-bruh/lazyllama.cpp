@@ -31,8 +31,11 @@ relative path starts at the directory of `config.toml`. The path params of a pro
 
 `lazyllama status` lists under `config.pending_restart` the changed settings that a reload does
 not apply. A listed profile key needs no daemon restart: `profile apply` gives it to the runtime.
-The list does not name every runtime key: of the active runtime it names only `server` and `env`,
-so use the table for the other keys. `profile apply` and `runtime use` need managed mode: in external mode
+Of the active runtime it names `server`, `env`, `preset_globals` and `capability_overrides`,
+until the process holds the new values. The active runtime is the one that runs now, also after
+`runtime use`; before a start it is `daemon.default_runtime`. In external mode the daemon starts
+no runtime and lists no `preset_globals`, `capability_overrides` or new runtime. For the other
+runtime keys use the table. `profile apply` and `runtime use` need managed mode: in external mode
 your systemd unit sets what `llama-server` runs.
 
 A key that is `unset` is absent from the file. In the tables, the text in brackets after `unset`
@@ -94,8 +97,9 @@ A secret is never written in the file. Name an environment variable (`env`) or a
 ## `[runtimes.<id>]`
 
 One llama.cpp build. See [runtimes](runtimes.md) for channels, validation and promotion. A change
-to a runtime that does not run applies when you switch to it. A new `[runtimes.<id>]` table needs
-a daemon restart, and `pending_restart` lists it as `runtimes.<id>`.
+to a runtime that does not run applies when you switch to it. In managed mode a new
+`[runtimes.<id>]` table needs a daemon restart, and `pending_restart` lists it as
+`runtimes.<id>`. In external mode a reload adds it.
 
 | Key | Type | Default | Allowed | Applies by | Meaning |
 |---|---|---|---|---|---|

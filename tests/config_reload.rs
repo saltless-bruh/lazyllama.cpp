@@ -461,3 +461,42 @@ async fn live_profile_settings_are_listed_at_once_and_a_new_runtime_is_pending()
     let rows: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(rows[0]["est_vram_gb"], 5.0, "{rows}");
 }
+
+/// Verifies: REQ-CFG-011/AC3
+///
+/// In external mode a reload gives the daemon a new runtime at once, and the daemon starts no
+/// runtime: neither it nor the start settings of a runtime wait for a restart.
+#[tokio::test]
+async fn external_mode_lists_no_runtime_start_setting() {
+    let (port, upstream) = (free_control_port(), free_control_port());
+    let base = |main: &str, extra: &str| {
+        format!(
+            "{}[runtimes.main]\ntype = \"llama.cpp\"\nserver = \"/x/server\"\n{main}{extra}",
+            config(
+                port,
+                upstream,
+                "",
+                "default_runtime = \"main\"\nruntime_process_mode = \"external\"\n"
+            )
+        )
+    };
+    let d = DaemonProc::start_config(port, &base("", ""), &ENV);
+    assert_eq!(
+        d.wait_healthz(Duration::from_secs(10)).await,
+        200,
+        "{}",
+        d.log()
+    );
+    let r = Rig { d, upstream };
+    r.write(&base(
+        "preset_globals = { threads = \"3\" }\ncapability_overrides = { rerank = true }\n",
+        "[runtimes.extra]\ntype = \"llama.cpp\"\nserver = \"/x/extra\"\n",
+    ));
+    let (code, body) = r.reload().await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["pending_restart"], serde_json::json!([]), "{body}");
+    assert_eq!(
+        r.config_status().await["pending_restart"],
+        body["pending_restart"]
+    );
+}

@@ -1963,3 +1963,46 @@ async fn cli_use_of_the_active_runtime_applies_a_reloaded_env() {
     w.healthy().await;
     assert_eq!(w.starts1(), 2);
 }
+
+// ------------------------------------------------ pending_restart follows what runs (T4.3)
+
+async fn pending(w: &World) -> Value {
+    w.status().await["config"]["pending_restart"].clone()
+}
+
+/// Verifies: REQ-CFG-011/AC3
+///
+/// The active runtime is the one that runs, also after `runtime use`: its env, preset globals
+/// and capability overrides are pending until it starts again. Those of a runtime that does
+/// not run are not.
+#[tokio::test]
+async fn pending_restart_names_the_runtime_that_runs_now() {
+    let w = world("").await;
+    assert_eq!(w.cli(&["runtime", "use", "r2"]).status.code(), Some(0));
+    w.healthy().await;
+    let cfg = w.d.config_path();
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    let edited = text
+        .replacen("env = { ", "env = { GGML_USE_MARK = \"1\", ", 1)
+        .replace(
+            "[runtimes.r2]\n",
+            "[runtimes.r2]\npreset_globals = { threads = \"3\" }\n\
+             capability_overrides = { rerank = true }\n",
+        );
+    std::fs::write(&cfg, edited).unwrap();
+    assert_eq!(w.cli(&["config", "reload"]).status.code(), Some(0));
+    assert_eq!(
+        pending(&w).await,
+        serde_json::json!([
+            "runtimes.r2.preset_globals",
+            "runtimes.r2.capability_overrides"
+        ])
+    );
+    assert_eq!(w.cli(&["service", "restart"]).status.code(), Some(0));
+    w.healthy().await;
+    assert_eq!(
+        pending(&w).await,
+        serde_json::json!([]),
+        "the new process holds them"
+    );
+}

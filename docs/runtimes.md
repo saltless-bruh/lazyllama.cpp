@@ -38,8 +38,8 @@ marks a finished directory and does not build it again. It prints the `server`, 
 `moe_trace` and `root` lines for the testing runtime; `server` in the example above is then
 `~/ai-runtimes/codacus-testing/build-<commit>/bin/llama-server`.
 
-A new `[runtimes.<id>]` table needs a daemon restart: a reload alone does not add it.
-`config.pending_restart` lists it.
+In managed mode a new `[runtimes.<id>]` table needs a daemon restart: a reload alone does not add
+it, and `config.pending_restart` lists it. In external mode a reload adds it.
 
 ## Capabilities
 

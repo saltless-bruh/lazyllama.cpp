@@ -2,11 +2,11 @@
 //! The caller loads and validates with the same loader the daemon used at startup; this module
 //! only compares. A setting that still uses its startup copy is listed as pending and is not
 //! applied. Live today, read from the running config at each use: `security.keys`,
-//! `security.require_auth`, `daemon.fallback_profile` (`runtime::channels`) and the profile
-//! keys in `LIVE_PROFILE_KEYS`. Never pending, because nothing reads them: `storage`, the
-//! other sections without a consumer, and a changed runtime that is not the active one (the
-//! next probe or switch reads it). A new runtime is pending: the backends are built at startup
-//! (`runtime::lifecycle`).
+//! `security.require_auth`, `daemon.fallback_profile` (`runtime::channels`), `storage.data_dir`
+//! (`storage::records`) and the profile keys in `LIVE_PROFILE_KEYS`. Never pending: the
+//! sections that nothing reads, and a changed runtime that is not the active one (the next
+//! probe or switch reads it). The daemon knows more than this comparison and corrects the list
+//! (`daemon::reload`): which runtime runs and what it was started with, and the mode.
 
 use super::schema_v2::ConfigV2;
 use super::schema_v2_defs::RuntimeDef;
@@ -44,6 +44,24 @@ fn active(cfg: &ConfigV2) -> Option<(&str, &RuntimeDef)> {
         None => return None,
     };
     cfg.runtimes.get(id).map(|r| (id, r))
+}
+
+/// The keys of `[runtimes.<id>]` that a running process took at its start.
+pub const START_INPUTS: [&str; 3] = ["env", "preset_globals", "capability_overrides"];
+
+/// The `START_INPUTS` of runtime `id` that differ between `held` and `now`, as dotted paths.
+pub fn changed_start_inputs(id: &str, held: &RuntimeDef, now: &RuntimeDef) -> Vec<String> {
+    let differs = [
+        held.env != now.env,
+        held.preset_globals != now.preset_globals,
+        held.capability_overrides != now.capability_overrides,
+    ];
+    START_INPUTS
+        .iter()
+        .zip(differs)
+        .filter(|(_, d)| *d)
+        .map(|(key, _)| format!("runtimes.{id}.{key}"))
+        .collect()
 }
 
 /// Settings whose consumers read a copy made at startup. A change under one of these prefixes
@@ -94,8 +112,8 @@ fn changed_paths(
     }
 }
 
-/// Named rules first: `daemon.port`, `upstream.port`, the active runtime's `server` and `env`,
-/// a helper's `port` and `model`, and a new runtime. Then any other change to a startup copy.
+/// Named rules first: `daemon.port`, `upstream.port`, the active runtime's `server`, `env`,
+/// `preset_globals` and `capability_overrides`, a helper's `port` and `model`, and a new runtime. Then any other change to a startup copy.
 fn pending_restart(old: &ConfigV2, new: &ConfigV2) -> Vec<String> {
     let mut out = Vec::new();
     if old.daemon.port != new.daemon.port {
@@ -109,9 +127,7 @@ fn pending_restart(old: &ConfigV2, new: &ConfigV2) -> Vec<String> {
             if ra.server != rb.server {
                 out.push(format!("runtimes.{a}.server"));
             }
-            if ra.env != rb.env {
-                out.push(format!("runtimes.{a}.env"));
-            }
+            out.extend(changed_start_inputs(a, ra, rb));
         }
         (None, None) => {}
         _ => out.push("daemon.default_runtime".to_string()),
@@ -290,6 +306,26 @@ port = 9003
         assert_eq!(pending_between(&old, &live), Vec::<String>::new());
         let waits = format!("{old}ctx_size = 1024\n");
         assert_eq!(pending_between(&old, &waits), ["profiles.p.ctx_size"]);
+    }
+
+    /// Verifies: REQ-CFG-011/AC3
+    #[test]
+    fn preset_globals_and_overrides_of_the_active_runtime_are_pending() {
+        let with = |server: &str| {
+            BASE.replacen(
+                server,
+                &format!("{server}\npreset_globals = {{ threads = \"3\" }}\ncapability_overrides = {{ rerank = true }}"),
+                1,
+            )
+        };
+        assert_eq!(
+            pending(&with("server = \"/x/a\"")),
+            [
+                "runtimes.main.preset_globals",
+                "runtimes.main.capability_overrides"
+            ]
+        );
+        assert!(pending(&with("server = \"/x/o\"")).is_empty(), "not active");
     }
 
     /// Verifies: REQ-CFG-011/AC3

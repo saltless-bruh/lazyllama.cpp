@@ -91,16 +91,24 @@ impl Instances {
         let stopping = Arc::new(AtomicBool::new(false));
         self.ready.send_replace(UpstreamState::Starting);
         self.baseline_pending.store(true, Ordering::SeqCst);
+        // a build that is not probed again keeps the overrides it was probed with
+        let mut def = cfg.runtimes.get(&unit.runtime).cloned();
+        if let (Some(def), Some(known)) = (def.as_mut(), known) {
+            def.capability_overrides = known.overrides.clone();
+        }
+        let overrides = def.as_ref().map(|d| d.capability_overrides.clone());
         self.shared.identity.started(
             &unit.runtime,
             backend.executable(),
             fingerprint.clone(),
             running.clone(),
+            def,
         );
         self.pin(super::pinned::Pinned {
             runtime: unit.runtime.clone(),
             executable: backend.executable().to_path_buf(),
             argv,
+            overrides: overrides.unwrap_or_default(),
             caps,
             fingerprint: fingerprint.clone(),
             running: running.clone(),

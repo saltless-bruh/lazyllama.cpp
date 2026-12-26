@@ -7,6 +7,7 @@ use super::facts::RuntimeFacts;
 use super::fingerprint::Fingerprint;
 use super::instances::{Instances, ResidentUnit};
 use super::preset;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,6 +19,8 @@ pub struct Pinned {
     pub executable: PathBuf,
     /// The arguments the runtime got.
     pub argv: Vec<OsString>,
+    /// The `capability_overrides` that `caps` were made with.
+    pub overrides: BTreeMap<String, bool>,
     pub caps: CapabilitySet,
     pub fingerprint: Option<Fingerprint>,
     pub running: Running,

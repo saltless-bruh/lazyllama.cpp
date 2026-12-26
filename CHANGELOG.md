@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- `config.pending_restart` now lists the `preset_globals` and `capability_overrides` of the
+  runtime that runs, also after `runtime use`, and no new runtime in external mode, where a reload
+  adds it (REQ-CFG-011/AC3).
 - The TUI's hot-swap and interrogator requests, with their keys, went to an `HTTP_PROXY` or
   `ALL_PROXY` of the environment. They now go to the target directly (REQ-SEC-012).
 - The `config migrate` refusal for a missing `llama_server` names both ways: with
