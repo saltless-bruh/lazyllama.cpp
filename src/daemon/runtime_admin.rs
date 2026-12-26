@@ -4,6 +4,8 @@
 //! external runtime belongs to systemd, so there `runtime list` only reports (design 6.5).
 mod channels;
 mod tuner;
+mod tuner_check;
+mod tuner_view;
 
 use super::admin::AdminCtx;
 use crate::config::RuntimeDef;
@@ -56,6 +58,7 @@ pub fn routes() -> axum::Router<Arc<AdminCtx>> {
         .merge(super::profile_admin::routes())
         .merge(channels::routes())
         .merge(tuner::routes())
+        .merge(tuner_view::routes())
 }
 
 #[derive(Debug, Deserialize)]
