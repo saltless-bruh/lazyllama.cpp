@@ -8,6 +8,19 @@ use std::collections::BTreeMap;
 
 const GPU_ENV: &str = "CUDA_VISIBLE_DEVICES";
 
+/// What shows a GPU to the other backends: HIP and ROCm, Vulkan, SYCL and Level Zero.
+/// Sources: rocm.docs.amd.com/en/latest/reference/env-variables.html; `getenv` in llama.cpp's
+/// ggml/src/ggml-vulkan/ggml-vulkan.cpp; intel/llvm sycl/doc/EnvironmentVariables.md; the
+/// Level Zero specification, "Affinity Mask".
+const OTHER_GPU_ENV: [&str; 6] = [
+    "HIP_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "GPU_DEVICE_ORDINAL",
+    "GGML_VK_VISIBLE_DEVICES",
+    "ONEAPI_DEVICE_SELECTOR",
+    "ZE_AFFINITY_MASK",
+];
+
 /// Why a helper is not started, as `<ERROR CODE>: <text>`. No host path (REQ-RT-023/AC1).
 pub(super) fn refusal(code: ErrorCode, why: impl std::fmt::Display) -> String {
     format!("{}: {why}", code.as_str())
@@ -72,7 +85,7 @@ pub(super) fn role_args(def: &HelperDef, caps: &CapabilitySet) -> Result<Vec<Str
 /// Would this variable show a GPU to a helper, offload to one, or make a router of it? The
 /// runtime's help says which option each of its variables sets.
 fn breaks_cpu_only(caps: &CapabilitySet, name: &str, value: &str) -> bool {
-    if name == GPU_ENV {
+    if name == GPU_ENV || OTHER_GPU_ENV.contains(&name) {
         return !value.is_empty();
     }
     if !name.starts_with("LLAMA_") {

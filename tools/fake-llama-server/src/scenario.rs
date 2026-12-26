@@ -76,6 +76,9 @@ pub struct Scenario {
     /// default.
     #[serde(default)]
     pub ignore_sigterm: bool,
+    /// Binary only: stay alive and never listen on the port. Off by default.
+    #[serde(default)]
+    pub no_listen: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

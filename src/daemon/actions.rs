@@ -90,6 +90,7 @@ async fn signal(
     };
     let svc = ctx.upstream.service_name.clone();
     let grace_ms = ctx.settings.term_grace_ms;
+    let helpers = ctx.shared.helpers.pids();
     let kill = match verb.as_str() {
         "term" => false,
         "kill" => true,
@@ -114,7 +115,11 @@ async fn signal(
         // the unit's tree (external mode) and the daemon's own: managed runtime and helpers
         let mut protected = process::runtime_tree(&svc);
         protected.extend(process::own_descendants());
-        let guard = process::Guard::current(protected);
+        let mut guard = process::Guard::current(protected);
+        for (id, pid) in helpers {
+            let tree = process::tree_of(pid).into_iter();
+            guard.helper_pids.extend(tree.map(|p| (p, id.clone())));
+        }
         if kill {
             process::describe_kill(&target, &process::kill_guarded(&target, &guard))
         } else {

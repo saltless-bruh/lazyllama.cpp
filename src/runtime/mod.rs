@@ -18,6 +18,8 @@ pub mod health;
 pub mod helper_board;
 pub mod helper_instances;
 mod helper_launch;
+mod helper_prepare;
+mod helper_tree;
 pub mod instances;
 pub mod launch;
 mod lifecycle;

@@ -17,6 +17,10 @@ All notable changes to this project are documented here. The format follows
   preset (REQ-CFG-011/AC3).
 - The process screen's terminate and kill did not protect the runtime that the daemon itself
   starts in managed mode. They now refuse every process of the daemon's own tree (REQ-PROC-005).
+- The process screen refuses a helper's processes with a text that names the helper (it said
+  Ctrl+K, which does not stop a helper). A helper is `ready` only when its own process answers on
+  its port, gets no visibility variable of any GPU backend, and is killed if it does not stop.
+  A changed runtime table that a running helper holds is listed as pending.
 - A reload listed only a helper's `port` and `model` as pending. It now lists each changed helper
   key (REQ-CFG-011/AC3).
 - The API capability probe of a runtime went through an `HTTP_PROXY` or `ALL_PROXY` of the

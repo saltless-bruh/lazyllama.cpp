@@ -95,14 +95,23 @@ daemon start ─▶ model readable? ─▶ flags in --help? ─▶ port free? �
   and `--alias`. A flag that is not listed gives `RUNTIME_CAPABILITY_MISSING` and no process.
 - Its env is that of the runtime plus `process_env`, and then `CUDA_VISIBLE_DEVICES=""`. A
   variable of the runtime's `env` that the help names for GPU layers, a device or router mode is
-  left out, with one log line. In `process_env` such a variable is refused (`CONFIG_INVALID`).
+  left out, with one log line. In `process_env` such a variable is refused (`CONFIG_INVALID`),
+  and the helper stays `unavailable` until a daemon restart.
+- The same holds for a non-empty visibility variable of another GPU backend:
+  `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES`, `GPU_DEVICE_ORDINAL`, `GGML_VK_VISIBLE_DEVICES`,
+  `ONEAPI_DEVICE_SELECTOR`, `ZE_AFFINITY_MASK`. Only CUDA devices are hidden; on another build
+  the helper can still see a device, and offloads no layer to it.
 - Its key is random for each daemon start, in `$XDG_RUNTIME_DIR/lazyllama/helper-<id>.key` (0600).
 - `/v1/status.helpers.<id>` has `role`, `state`, `pid` (the guard), `port`, `health`, `restarts`
   and `reason`. The daemon log has the command line and every output line of the helper.
-- A helper that exits, or is not healthy within `timeouts.model_load_ms`, is started again after
+- A helper is `ready` only when the process that answers on its port is one of its own. The
+  daemon asks `ss`; if `ss` cannot tell, the helper is not `ready` and `reason` says so.
+- A helper that exits, or is not `ready` within the load timeout (a fixed 300 s, not a config
+  key), is started again after
   2 s, doubling to 60 s. After it was ready for longer than 60 s the delay is 2 s again.
 - Nothing that starts, stops or switches the main runtime touches a helper, and a helper never
-  makes the daemon `DEGRADED`. A helper takes a changed `[runtimes.<id>]` at its own next start.
+  makes the daemon `DEGRADED`. A helper takes a changed `[runtimes.<id>]` at its own next start;
+  until then a reload lists `runtimes.<id>.<key> (helper <id>)` in `pending_restart`.
 
 ## Validate, then promote
 

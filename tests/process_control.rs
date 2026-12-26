@@ -123,6 +123,7 @@ fn protected_targets_are_refused_with_a_reason() {
         own_uids: vec![],
         self_pid: std::process::id(),
         runtime_pids: vec![],
+        helper_pids: Default::default(),
     };
     assert!(
         matches!(check(&Target::select(&info(&c)), &g), Err(ProcessError::Protected(r)) if r.contains("owned by uid"))
@@ -131,6 +132,7 @@ fn protected_targets_are_refused_with_a_reason() {
         own_uids: own_guard().own_uids,
         self_pid: std::process::id(),
         runtime_pids: vec![c.id()],
+        helper_pids: Default::default(),
     };
     assert!(
         matches!(check(&Target::select(&info(&c)), &g), Err(ProcessError::Protected(r)) if r.contains("runtime"))
@@ -335,6 +337,7 @@ fn a_thread_of_a_runtime_process_is_protected_as_the_runtime() {
         own_uids: own_guard().own_uids,
         self_pid: 1, // pretend we are not this process: only the runtime list names it
         runtime_pids: vec![std::process::id()],
+        helper_pids: Default::default(),
     };
     let t = Target::without_pidfd(&info_for(tids[0]));
     let e = check(&t, &g).unwrap_err();

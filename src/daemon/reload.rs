@@ -7,6 +7,7 @@ use crate::config::reload::{ReloadOutcome, START_INPUTS, apply, changed_start_in
 use crate::config::{self, ConfigError, ConfigV2, ResolvedKey, RuntimeDef};
 use crate::proxy::keys::KeyStore;
 use crate::runtime::external::External;
+use crate::runtime::helper_board::HelperBoard;
 use crate::runtime::instances::Instances;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -36,7 +37,15 @@ struct StatusInner {
 /// Managed mode, once a runtime was started: `server` and the start settings are pending
 /// exactly while the process that runs holds other values than the config, whatever started
 /// it: a stopped runtime starts with the configured ones. Before any start the list stands.
-fn pending(s: &StatusInner, identity: &RuntimeIdentity) -> Vec<String> {
+fn pending(s: &StatusInner, identity: &RuntimeIdentity, helpers: &HelperBoard) -> Vec<String> {
+    let mut out = main_pending(s, identity);
+    if let Some(runtimes) = s.runtimes.as_ref() {
+        out.extend(helpers.pending_changes(runtimes));
+    }
+    out
+}
+
+fn main_pending(s: &StatusInner, identity: &RuntimeIdentity) -> Vec<String> {
     let mut out = s.pending_restart.clone();
     let Some(runtimes) = s.runtimes.as_ref() else {
         return out;
@@ -79,24 +88,25 @@ impl ConfigStatus {
         raw: Vec<String>,
         cfg: &ConfigV2,
         identity: &RuntimeIdentity,
+        helpers: &HelperBoard,
     ) -> (u64, Vec<String>) {
         let mut s = self.lock();
         s.revision += 1;
         s.pending_restart = raw;
         s.runtimes = Some(cfg.runtimes.clone());
         s.last_error = None;
-        (s.revision, pending(&s, identity))
+        (s.revision, pending(&s, identity, helpers))
     }
 
     fn rejected(&self, error: String) {
         self.lock().last_error = Some(error);
     }
 
-    pub fn snapshot(&self, identity: &RuntimeIdentity) -> serde_json::Value {
+    pub fn snapshot(&self, identity: &RuntimeIdentity, helpers: &HelperBoard) -> serde_json::Value {
         let s = self.lock();
         serde_json::json!({
             "revision": s.revision,
-            "pending_restart": pending(&s, identity),
+            "pending_restart": pending(&s, identity, helpers),
             "last_error": s.last_error,
         })
     }
@@ -247,10 +257,12 @@ pub async fn reload_config(ctx: &ReloadCtx) -> Result<Reloaded, String> {
             }
             *ctx.current.write().await = cfg;
             let running = ctx.current.read().await.clone();
-            let (revision, pending_restart) =
-                ctx.shared
-                    .config
-                    .applied(pending_restart, &running, &ctx.shared.identity);
+            let (revision, pending_restart) = ctx.shared.config.applied(
+                pending_restart,
+                &running,
+                &ctx.shared.identity,
+                &ctx.shared.helpers,
+            );
             let pending = if pending_restart.is_empty() {
                 "none".to_string()
             } else {

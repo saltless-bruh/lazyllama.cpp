@@ -25,6 +25,19 @@ use tokio::sync::mpsc;
 
 const WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(25);
+/// What the runtime env of that test sets and a helper must not get.
+const GPU_NAMES: [&str; 9] = [
+    "LLAMA_ARG_N_GPU_LAYERS",
+    "LLAMA_ARG_DEVICE",
+    "LLAMA_ARG_MODELS_DIR",
+    "HIP_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "GPU_DEVICE_ORDINAL",
+    "GGML_VK_VISIBLE_DEVICES",
+    "ONEAPI_DEVICE_SELECTOR",
+    "ZE_AFFINITY_MASK",
+];
+const RESET_LINE: &str = "the back-off starts again";
 
 /// The help of the captured upstream build: it lists every flag and env name a helper needs.
 fn upstream(file: &str) -> String {
@@ -367,7 +380,10 @@ async fn helper_argv_and_env_have_no_gpu() {
     );
     // the runtime's env would show a GPU and offload to it
     let gpu = ", CUDA_VISIBLE_DEVICES = \"0\", LLAMA_ARG_N_GPU_LAYERS = \"99\", \
-               LLAMA_ARG_DEVICE = \"CUDA0\", LLAMA_ARG_MODELS_DIR = \"/nowhere\"";
+               LLAMA_ARG_DEVICE = \"CUDA0\", LLAMA_ARG_MODELS_DIR = \"/nowhere\", \
+               HIP_VISIBLE_DEVICES = \"0\", ROCR_VISIBLE_DEVICES = \"0\", GPU_DEVICE_ORDINAL = \"0\", \
+               GGML_VK_VISIBLE_DEVICES = \"0\", ONEAPI_DEVICE_SELECTOR = \"level_zero:0\", \
+               ZE_AFFINITY_MASK = \"0\"";
     let run = site.start(gpu, &helpers);
     let embed = run.ready("embed").await;
     let rank = run.ready("rank").await;
@@ -404,11 +420,7 @@ async fn helper_argv_and_env_have_no_gpu() {
     for pid in [server, rank_server] {
         let env = run.site.h.env_of(pid);
         assert_eq!(env["CUDA_VISIBLE_DEVICES"], "", "{env}");
-        for gone in [
-            "LLAMA_ARG_N_GPU_LAYERS",
-            "LLAMA_ARG_DEVICE",
-            "LLAMA_ARG_MODELS_DIR",
-        ] {
+        for gone in GPU_NAMES {
             assert!(env.get(gone).is_none(), "{gone} reached a helper: {env}");
         }
     }
@@ -463,6 +475,12 @@ async fn a_process_env_that_would_show_a_gpu_refuses_that_helper() {
         ("layers", "LLAMA_ARG_N_GPU_LAYERS", "4"),
         ("device", "LLAMA_ARG_DEVICE", "CUDA0"),
         ("router", "LLAMA_ARG_MODELS_PRESET", "/x.ini"),
+        ("hip", "HIP_VISIBLE_DEVICES", "0"),
+        ("rocr", "ROCR_VISIBLE_DEVICES", "0"),
+        ("ordinal", "GPU_DEVICE_ORDINAL", "0"),
+        ("vulkan", "GGML_VK_VISIBLE_DEVICES", "0"),
+        ("oneapi", "ONEAPI_DEVICE_SELECTOR", "level_zero:0"),
+        ("zero", "ZE_AFFINITY_MASK", "0"),
     ];
     let mut helpers = one_embed(&site, free_port());
     for (id, key, value) in entries {
@@ -543,11 +561,24 @@ async fn helper_pid_survives_main_switch_and_main_crash() {
         &["service", "restart"],
         &["service", "stop", "--yes"],
         &["service", "start"],
+        &["runtime", "promote", "r2", "--to", "r1"],
     ] {
         let (code, text) = run.cli(args).await;
         assert_eq!(code, Some(0), "{args:?}: {text}\n{}", run.d.log());
         same(&args.join(" ")).await;
     }
+    let token = std::fs::read_to_string(run.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
+    let answer = reqwest::Client::new()
+        .post(run.d.url("/admin/runtime/emergency-stop"))
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .unwrap();
+    assert!(answer.status().is_success(), "{answer:?}");
+    same("kill-switch").await;
+    let (code, text) = run.cli(&["service", "start"]).await;
+    assert_eq!(code, Some(0), "{text}");
+    same("start after the kill-switch").await;
     run.main_healthy().await;
     let started = [&run.site.r1, &run.site.r2];
     let main = started
@@ -764,6 +795,17 @@ async fn the_process_guard_protects_helpers_and_the_main_runtime() {
             line.contains("refused PROCESS_PROTECTED"),
             "{pid}: {answer}"
         );
+        if pid == main {
+            assert!(line.contains("through its lifecycle (Ctrl+K)"), "{line}");
+        } else {
+            for part in [
+                "helper \"embed\"",
+                "Ctrl+K and `service stop` do not stop it",
+                "restart the daemon",
+            ] {
+                assert!(line.contains(part), "{part} in {line}");
+            }
+        }
         assert!(alive(pid), "{pid} was killed");
     }
 }
@@ -780,16 +822,39 @@ struct Direct {
 }
 
 fn direct(scenario: &str, timing: Timing) -> Direct {
+    direct_with(Setup::default(), scenario, timing)
+}
+
+/// What a test changes of the one helper.
+#[derive(Default)]
+struct Setup {
+    /// The help of the runtime; empty: the captured one.
+    help: String,
+    /// More keys of `[helpers.embed]`.
+    extra: &'static str,
+    /// A directory where the key file belongs, so that it cannot be written.
+    key_blocked: bool,
+}
+
+fn direct_with(setup: Setup, scenario: &str, timing: Timing) -> Direct {
     let root = ShortDir::new("hd");
-    let rt = FakeRt::new(&root.0, "h", &upstream("help.txt"), scenario);
+    let help = match setup.help.as_str() {
+        "" => upstream("help.txt"),
+        h => h.to_string(),
+    };
+    if setup.key_blocked {
+        std::fs::create_dir(root.0.join("helper-embed.key")).unwrap();
+    }
+    let rt = FakeRt::new(&root.0, "h", &help, scenario);
     let model = root.0.join("helper.gguf");
     gguf(&model);
     let text = format!(
         "schema_version = 2\n\n{}[helpers.embed]\nrole = \"embedding\"\nruntime = \"h\"\n\
-         model = {}\nport = {}\n",
+         model = {}\nport = {}\n{}\n",
         rt.table("h", "", ""),
         qp(&model),
-        free_port()
+        free_port(),
+        setup.extra
     );
     let cfg = parse_v2(&text, &root.0.join("config.toml"), &|_| None).unwrap();
     let backend = LlamaCpp::new(
@@ -826,7 +891,7 @@ fn direct(scenario: &str, timing: Timing) -> Direct {
     )
     .unwrap();
     let (tx, events) = mpsc::channel(64);
-    start_all(&inst, &root.0, &tx, timing).unwrap();
+    start_all(&inst, &root.0, &tx, timing);
     Direct {
         root,
         rt,
@@ -926,11 +991,175 @@ async fn the_back_off_starts_again_after_a_long_ready_time() {
     assert!(endpoint.key == key, "the key of the file");
     // longer than the maximum delay: this is what is being waited for, not a readiness
     tokio::time::sleep(max + Duration::from_millis(300)).await;
+    let resets = || {
+        let all = d.shared.recent_logs();
+        all.iter().filter(|l| l.contains(RESET_LINE)).count()
+    };
+    assert_eq!(resets(), 0, "a short ready time does not reset");
     let after = d.crash().await;
-    assert!(after < Duration::from_millis(1400), "not reset: {after:?}");
+    assert!(after >= Duration::from_millis(200), "{after:?}");
+    assert_eq!(resets(), 1, "{:?}", d.shared.recent_logs());
     d.until("ready", |s| s.state == HelperState::Ready).await;
     d.shared.helpers.stop_all().await;
     for (pid, _) in d.rt.starts() {
         assert!(!alive(pid), "pid {pid} is left");
     }
+}
+
+const FAST: Timing = Timing {
+    load_budget: Duration::from_secs(20),
+    backoff_initial: Duration::from_millis(50),
+    backoff_max: Duration::from_millis(100),
+};
+
+/// The supervised task of the helper: how often it was run again, and why.
+fn task(d: &Direct) -> (u32, Option<String>) {
+    let all = d.shared.tasks.snapshot();
+    let t = all.iter().find(|t| t.name == "helper:embed").unwrap();
+    (t.restarts, t.last_error.clone())
+}
+
+/// Many back-off delays: what is waited for is that nothing happens.
+async fn quiet() {
+    tokio::time::sleep(FAST.backoff_max * 15).await;
+}
+
+/// Verifies: REQ-RT-023/AC3
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_capability_is_not_tried_again() {
+    let setup = Setup {
+        help: without_option(&upstream("help.txt"), "--embedding"),
+        ..Setup::default()
+    };
+    let d = direct_with(setup, "", FAST);
+    d.until("unavailable", |s| s.state == HelperState::Unavailable)
+        .await;
+    quiet().await;
+    assert_eq!(task(&d), (0, None), "one attempt");
+    assert!(d.rt.starts().is_empty(), "no spawn");
+    d.shared.helpers.stop_all().await;
+}
+
+/// Verifies: REQ-RT-023/AC2
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_process_env_is_not_tried_again() {
+    let setup = Setup {
+        extra: "process_env = { CUDA_VISIBLE_DEVICES = \"0\" }",
+        ..Setup::default()
+    };
+    let d = direct_with(setup, "", FAST);
+    d.until("unavailable", |s| s.state == HelperState::Unavailable)
+        .await;
+    quiet().await;
+    assert_eq!(task(&d), (0, None), "one attempt");
+    assert!(d.rt.starts().is_empty(), "no spawn");
+    let now = d.shared.helpers.get("embed").unwrap();
+    assert_eq!(now.state, HelperState::Unavailable);
+    d.shared.helpers.stop_all().await;
+}
+
+/// Verifies: REQ-RT-023/AC1
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_that_cannot_be_written_makes_the_helper_unavailable() {
+    let setup = Setup {
+        key_blocked: true,
+        ..Setup::default()
+    };
+    let d = direct_with(setup, "", FAST);
+    let h = d.shared.helpers.get("embed").expect("the helper is listed");
+    assert_eq!(h.state, HelperState::Unavailable);
+    let why = h.reason.unwrap();
+    assert!(why.contains("key"), "{why}");
+    assert!(!why.contains(&d.root.0.display().to_string()), "{why}");
+    assert!(d.rt.starts().is_empty());
+}
+
+/// Answer 200 to every request on the port, as some other local server would.
+fn squat(port: u16) -> tokio::task::JoinHandle<()> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut c, _)) = listener.accept().await {
+            let mut request = [0u8; 1024];
+            if c.read(&mut request).await.is_ok() {
+                let ok = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                let _ = c.write_all(ok).await;
+            }
+        }
+    })
+}
+
+/// Verifies: REQ-RT-023/AC3, REQ-SEC-009/AC2
+///
+/// Another process answers on the helper's port: the helper is not ready and gives no key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_health_answer_of_another_process_does_not_make_a_helper_ready() {
+    let d = direct("no_listen = true\n", FAST);
+    let port = d.until("started", |s| s.pid.is_some()).await.port;
+    until("the start record", String::new, async || {
+        (!d.rt.starts().is_empty()).then_some(())
+    })
+    .await;
+    let other = squat(port);
+    let h = d
+        .until("an answer was seen", |s| {
+            s.state == HelperState::Ready || s.reason.as_deref().is_some_and(|r| r.contains("port"))
+        })
+        .await;
+    assert_eq!(h.state, HelperState::Starting, "{h:?}");
+    let why = h.reason.unwrap();
+    assert!(why.contains("not this helper"), "{why}");
+    assert!(d.shared.helpers.ready_endpoint("embed").is_none());
+    d.shared.helpers.stop_all().await;
+    other.abort();
+}
+
+/// Verifies: REQ-RT-023/AC5
+///
+/// A guard that does not obey in time is killed: no second process, and `stop_all` returns
+/// only when the tree is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tree_that_does_not_stop_is_killed_before_stop_all_returns() {
+    let d = direct("", FAST);
+    let guard = d
+        .until("ready", |s| s.state == HelperState::Ready)
+        .await
+        .pid
+        .unwrap();
+    let server = d.rt.starts()[0].0;
+    let pid = rustix::process::Pid::from_raw(guard as i32).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::STOP).unwrap();
+    let stuck = d.shared.helpers.stop_all().await;
+    let left: Vec<u32> = [guard, server].into_iter().filter(|p| alive(*p)).collect();
+    for pid in &left {
+        kill(*pid); // a failed run leaves no stopped process behind
+    }
+    assert!(left.is_empty(), "left after stop_all: {left:?}");
+    assert!(stuck.is_empty(), "{stuck:?}");
+}
+
+/// Verifies: REQ-CFG-011/AC3
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_runtime_of_a_running_helper_is_pending_until_it_starts_again() {
+    const ENTRY: &str = "runtimes.h.env (helper embed)";
+    let site = Site::new(PLAIN);
+    let helpers = one_embed(&site, free_port());
+    let run = site.start("", &helpers);
+    let (_, server) = run.pids("embed").await;
+    let changed = run.site.config(", HELPER_NEW = \"1\"", &helpers);
+    std::fs::write(run.d.config_path(), changed).unwrap();
+    let (code, text) = run.cli(&["config", "reload"]).await;
+    assert_eq!(code, Some(0), "{text}");
+    let pending = |v: &Value| v["config"]["pending_restart"].to_string();
+    let now = run.status().await;
+    assert!(pending(&now).contains(ENTRY), "{now}");
+    kill(server);
+    run.helper("embed", "ready again", |h| {
+        h["state"] == "ready" && h["restarts"] == 1
+    })
+    .await;
+    let now = run.status().await;
+    assert!(!pending(&now).contains(ENTRY), "{now}");
 }

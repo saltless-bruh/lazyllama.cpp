@@ -33,13 +33,34 @@ pub async fn port_free(port: u16) -> Result<(), Option<u32>> {
     if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
         return Ok(());
     }
+    Err(holder_pid(&listeners(port).await))
+}
+
+/// The `ss -ltnp` lines of the listeners on `port`; empty when `ss` cannot tell.
+async fn listeners(port: u16) -> String {
     let out = tokio::process::Command::new("ss")
         .args(["-ltnpH", &format!("sport = :{port}")])
         .output()
         .await;
-    Err(out
-        .ok()
-        .and_then(|o| holder_pid(&String::from_utf8_lossy(&o.stdout))))
+    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// The PIDs that hold a listener which a connection to `127.0.0.1:<port>` can reach. Empty
+/// when there is none, or when one of them has no PID that `ss` can tell.
+pub async fn loopback_holders(port: u16) -> Vec<u32> {
+    loopback_holder_pids(&listeners(port).await, port)
+}
+
+fn loopback_holder_pids(ss: &str, port: u16) -> Vec<u32> {
+    let here = ["127.0.0.1", "0.0.0.0", "*"].map(|a| format!("{a}:{port}"));
+    let reached = ss
+        .lines()
+        .filter(|l| l.split_whitespace().any(|f| here.iter().any(|h| h == f)));
+    reached
+        .map(holder_pid)
+        .collect::<Option<Vec<u32>>>()
+        .unwrap_or_default()
 }
 
 /// The first `pid=N` in `ss -ltnp` output.
@@ -63,5 +84,19 @@ mod tests {
             r#"LISTEN 0 1024 127.0.0.1:8080 0.0.0.0:* users:(("llama-server",pid=1448,fd=3))"#;
         assert_eq!(holder_pid(line), Some(1448));
         assert_eq!(holder_pid("LISTEN 0 1024 127.0.0.1:8080 0.0.0.0:*"), None);
+    }
+
+    /// Verifies: REQ-RT-023/AC3
+    #[test]
+    fn only_listeners_that_loopback_reaches_count_and_each_needs_a_pid() {
+        let line = |local: &str, pid: &str| format!("LISTEN 0 9 {local} 0.0.0.0:* {pid}\n");
+        let ours = line("127.0.0.1:90", r#"users:(("a",pid=7,fd=3))"#);
+        let v6 = line("[::1]:90", r#"users:(("b",pid=8,fd=3))"#);
+        let any = line("0.0.0.0:90", r#"users:(("c",pid=9,fd=3))"#);
+        assert_eq!(loopback_holder_pids(&format!("{ours}{v6}"), 90), [7]);
+        assert_eq!(loopback_holder_pids(&format!("{ours}{any}"), 90), [7, 9]);
+        let unknown = format!("{ours}{}", line("*:90", ""));
+        assert!(loopback_holder_pids(&unknown, 90).is_empty());
+        assert!(loopback_holder_pids(&v6, 90).is_empty());
     }
 }

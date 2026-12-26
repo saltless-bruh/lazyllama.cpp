@@ -155,11 +155,7 @@ impl Runtime {
         tokio::spawn(async move {
             let _ = r.start().await;
         });
-        if let Err(e) = helper_instances::start_all(&i, key_dir, tx, Default::default()) {
-            self.shared.log(format!(
-                "daemon: helpers not started: cannot make their keys: {e}"
-            ));
-        }
+        helper_instances::start_all(&i, key_dir, tx, Default::default());
     }
 
     /// Managed: start the guard and the runtime, then watch health. External: `systemctl start`.

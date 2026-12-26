@@ -8,7 +8,9 @@ use serde_json::{Map, Value, json};
 const DEFAULT_HELP: &str = include_str!("../fixtures/help-default.txt");
 const DEFAULT_VERSION: &str = include_str!("../fixtures/version-default.txt");
 /// Only these environment variables are recorded, so secrets never reach the JSONL.
-const ENV_PREFIXES: &[&str] = &["LLAMA_", "GGML_", "CUDA_", "HIP_", "FAKE_"];
+const ENV_PREFIXES: &[&str] = &[
+    "LLAMA_", "GGML_", "CUDA_", "HIP_", "ROCR_", "GPU_", "ONEAPI_", "ZE_", "FAKE_",
+];
 /// Set on the forked worker copy so it does not fork again (`Scenario::fork_worker`).
 const WORKER_MARKER: &str = "FAKE_WORKER_CHILD";
 
@@ -107,6 +109,10 @@ async fn main() {
             "llama_init_from_model: failed to initialize the context: failed to allocate buffer"
         );
         std::process::exit(1);
+    }
+
+    if scenario.no_listen {
+        std::future::pending::<()>().await;
     }
 
     // A real router takes a while to bind; tests that race its start set this.

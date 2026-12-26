@@ -1,7 +1,8 @@
 //! What the daemon knows about its helpers (REQ-RT-023/AC1): the live state of each, for
 //! `/v1/status.helpers`; where a ready one listens, with its key; and the stop of all of them.
 //! Nothing here takes a lock of the main runtime.
-use crate::config::{self, ConfigV2, HelperRole};
+use crate::config::reload::changed_start_inputs;
+use crate::config::{self, ConfigV2, HelperRole, RuntimeDef};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -70,6 +71,9 @@ pub struct HelperEndpoint {
 
 struct Entry {
     status: HelperStatus,
+    runtime: String,
+    /// The runtime table that the newest process was started with.
+    held: Option<RuntimeDef>,
     key: String,
     key_file: PathBuf,
 }
@@ -78,15 +82,37 @@ pub struct HelperBoard {
     entries: Mutex<BTreeMap<String, Entry>>,
     stop: watch::Sender<bool>,
     /// Helper process trees that are not confirmed gone.
-    live: watch::Sender<usize>,
+    live: watch::Sender<LiveTrees>,
+}
+
+#[derive(Default)]
+struct LiveTrees {
+    count: usize,
+    /// Those that SIGKILL did not end, by helper.
+    stuck: BTreeMap<String, u32>,
 }
 
 /// Counts one helper process tree as alive until it is dropped.
-pub(super) struct LiveTree<'a>(&'a watch::Sender<usize>);
+pub(super) struct LiveTree<'a> {
+    live: &'a watch::Sender<LiveTrees>,
+    id: String,
+}
+
+impl LiveTree<'_> {
+    /// This tree did not end: `stop_all` reports it instead of waiting for it.
+    pub(super) fn stuck(&self, pid: u32) {
+        self.live.send_modify(|l| {
+            l.stuck.insert(self.id.clone(), pid);
+        });
+    }
+}
 
 impl Drop for LiveTree<'_> {
     fn drop(&mut self) {
-        self.0.send_modify(|n| *n = n.saturating_sub(1));
+        self.live.send_modify(|l| {
+            l.count = l.count.saturating_sub(1);
+            l.stuck.remove(&self.id);
+        });
     }
 }
 
@@ -95,7 +121,7 @@ impl Default for HelperBoard {
         HelperBoard {
             entries: Mutex::default(),
             stop: watch::channel(false).0,
-            live: watch::channel(0).0,
+            live: watch::channel(LiveTrees::default()).0,
         }
     }
 }
@@ -108,10 +134,9 @@ impl HelperBoard {
     /// Take every configured helper, before any of them is looked at.
     pub(super) fn register(&self, cfg: &ConfigV2, keys: BTreeMap<String, (String, PathBuf)>) {
         let mut entries = self.entries();
-        for (id, (key, key_file)) in keys {
-            let Some(def) = cfg.helpers.get(&id) else {
-                continue;
-            };
+        for (id, def) in &cfg.helpers {
+            // no key: it is never started, and never ready
+            let (key, key_file) = keys.get(id).cloned().unwrap_or_default();
             let status = HelperStatus {
                 role: def.role,
                 state: HelperState::Starting,
@@ -123,10 +148,12 @@ impl HelperBoard {
             };
             let entry = Entry {
                 status,
+                runtime: def.runtime.clone(),
+                held: None,
                 key,
                 key_file,
             };
-            entries.insert(id, entry);
+            entries.insert(id.clone(), entry);
         }
     }
 
@@ -134,6 +161,46 @@ impl HelperBoard {
         if let Some(e) = self.entries().get_mut(id) {
             change(&mut e.status);
         }
+    }
+
+    /// The process of `id` that starts now was built from this runtime table.
+    pub(super) fn holds(&self, id: &str, def: Option<RuntimeDef>) {
+        if let Some(e) = self.entries().get_mut(id) {
+            e.held = def;
+        }
+    }
+
+    /// The settings that a running helper holds with another value than `now`, each with the
+    /// helper's name (REQ-CFG-011/AC3).
+    pub fn pending_changes(&self, now: &BTreeMap<String, RuntimeDef>) -> Vec<String> {
+        let mut out = Vec::new();
+        for (id, e) in self.entries().iter() {
+            let held = e.held.as_ref().filter(|_| e.status.pid.is_some());
+            let (Some(held), Some(now)) = (held, now.get(&e.runtime)) else {
+                continue;
+            };
+            let server =
+                (held.server != now.server).then(|| format!("runtimes.{}.server", e.runtime));
+            // `preset_globals` are for the router, which a helper is not
+            let inputs = changed_start_inputs(&e.runtime, held, now)
+                .into_iter()
+                .filter(|k| !k.ends_with(".preset_globals"));
+            out.extend(
+                server
+                    .into_iter()
+                    .chain(inputs)
+                    .map(|k| format!("{k} (helper {id})")),
+            );
+        }
+        out
+    }
+
+    /// The guard of each helper that has a process.
+    pub fn pids(&self) -> Vec<(String, u32)> {
+        let entries = self.entries();
+        let all = entries.iter();
+        all.filter_map(|(id, e)| Some((id.clone(), e.status.pid?)))
+            .collect()
     }
 
     pub fn get(&self, id: &str) -> Option<HelperStatus> {
@@ -163,22 +230,84 @@ impl HelperBoard {
         self.stop.subscribe()
     }
 
-    pub(super) fn live_tree(&self) -> LiveTree<'_> {
-        self.live.send_modify(|n| *n += 1);
-        LiveTree(&self.live)
+    pub(super) fn live_tree(&self, id: &str) -> LiveTree<'_> {
+        self.live.send_modify(|l| l.count += 1);
+        LiveTree {
+            live: &self.live,
+            id: id.to_string(),
+        }
     }
 
     /// The daemon ends: every helper is stopped, and no new one is started. Returns once their
-    /// trees are gone and their key files removed.
-    pub async fn stop_all(&self) {
+    /// trees are gone and their key files removed. A tree that SIGKILL did not end is not
+    /// waited for: it is returned, with its helper.
+    pub async fn stop_all(&self) -> Vec<(String, u32)> {
         self.stop.send_replace(true);
         let mut live = self.live.subscribe();
         // ignored: Err means the sender is gone, and `self` holds it
-        let _ = live.wait_for(|n| *n == 0).await;
-        for e in self.entries().values_mut() {
-            e.status.without_process(HelperState::Stopped, None);
+        let _ = live.wait_for(|l| l.count == l.stuck.len()).await;
+        let stuck = self.live.borrow().stuck.clone();
+        for (id, e) in self.entries().iter_mut() {
+            match stuck.get(id) {
+                Some(pid) => {
+                    e.status.state = HelperState::Unavailable;
+                    e.status.reason = Some(format!("its process tree (pid {pid}) did not stop"));
+                }
+                None => e.status.without_process(HelperState::Stopped, None),
+            }
             // ignored: the file may already be gone; nothing else can be done at exit
             let _ = std::fs::remove_file(&e.key_file);
         }
+        stuck.into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
+    use super::*;
+
+    fn board() -> HelperBoard {
+        let text = "schema_version = 2\n[runtimes.h]\ntype = \"llama.cpp\"\nserver = \"/x/a\"\n\
+                    [helpers.embed]\nrole = \"embedding\"\nruntime = \"h\"\nmodel = \"/m\"\nport = 9003\n";
+        let cfg = config::parse_v2(text, std::path::Path::new("c.toml"), &|_| None).unwrap();
+        let board = HelperBoard::default();
+        board.register(&cfg, BTreeMap::new());
+        board.holds("embed", cfg.runtimes.get("h").cloned());
+        board
+    }
+
+    /// Verifies: REQ-RT-023/AC5
+    #[tokio::test]
+    async fn stop_all_reports_a_tree_that_did_not_end() {
+        let board = board();
+        let tree = board.live_tree("embed");
+        tree.stuck(42);
+        assert_eq!(board.stop_all().await, [("embed".to_string(), 42)]);
+        let after = board.get("embed").unwrap();
+        assert_eq!(after.state, HelperState::Unavailable);
+        assert!(after.reason.unwrap().contains("pid 42"));
+        drop(tree);
+        assert!(board.stop_all().await.is_empty());
+    }
+
+    /// Verifies: REQ-CFG-011/AC3
+    #[test]
+    fn a_running_helper_holds_server_env_and_overrides_but_no_preset_globals() {
+        let board = board();
+        let mut now: BTreeMap<String, RuntimeDef> = BTreeMap::new();
+        let mut def = board.entries()["embed"].held.clone().unwrap();
+        def.server = "/x/b".into();
+        def.env.insert("A".into(), "1".into());
+        now.insert("h".into(), def);
+        assert!(board.pending_changes(&now).is_empty(), "no process");
+        board.set("embed", |s| s.pid = Some(1));
+        assert_eq!(
+            board.pending_changes(&now),
+            [
+                "runtimes.h.server (helper embed)",
+                "runtimes.h.env (helper embed)"
+            ]
+        );
     }
 }

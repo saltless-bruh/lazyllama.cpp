@@ -212,8 +212,9 @@ A valid file applies and bumps `config.revision`. These changes are live at once
 
 `config.pending_restart` lists changed settings that the reload did not apply: the other
 `daemon.*` keys, `upstream.*`, `oracle.*`, the other profile keys and added or removed profiles,
-the control-token and client-key settings, v1-only keys, added, removed or changed helpers, and the
-active runtime's `server`, `env`, `preset_globals` and `capability_overrides`. In managed mode it
+the control-token and client-key settings, v1-only keys, added, removed or changed helpers, the
+`server`, `env` or `capability_overrides` of a runtime that a running helper was started with,
+and the active runtime's `server`, `env`, `preset_globals` and `capability_overrides`. In managed mode it
 also lists a new `[runtimes.<id>]`. In external mode it lists no `runtimes.*` setting. Changed
 `preset_globals` leave the list when the router confirms a reread preset. A listed profile key needs no
 daemon restart: `lazyllama profile apply <id>` gives it to the runtime. Pending is relative to

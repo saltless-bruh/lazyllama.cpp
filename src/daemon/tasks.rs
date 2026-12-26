@@ -85,6 +85,18 @@ pub struct Backoff {
     pub reset: Arc<AtomicBool>,
 }
 
+impl Backoff {
+    /// How long to wait now; `delay` moves on to the next one.
+    fn take(&self, delay: &mut Duration) -> Duration {
+        if self.reset.swap(false, Ordering::SeqCst) {
+            *delay = self.initial;
+        }
+        let now = *delay;
+        *delay = (now * 2).min(self.max);
+        now
+    }
+}
+
 impl Default for Backoff {
     fn default() -> Self {
         Backoff {
@@ -153,11 +165,7 @@ where
             let Some(b) = &backoff else {
                 return;
             };
-            if b.reset.swap(false, Ordering::SeqCst) {
-                delay = b.initial;
-            }
-            tokio::time::sleep(delay).await;
-            delay = (delay * 2).min(b.max);
+            tokio::time::sleep(b.take(&mut delay)).await;
             reg.update(&name, |t| {
                 t.restarts += 1;
                 t.state = TaskRun::Running;
@@ -272,6 +280,21 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
+    /// Verifies: REQ-RT-023/AC4
+    #[test]
+    fn a_delay_doubles_to_the_maximum_and_a_reset_starts_it_again() {
+        let b = Backoff {
+            initial: Duration::from_secs(2),
+            max: Duration::from_secs(5),
+            reset: Arc::default(),
+        };
+        let mut delay = b.initial;
+        let mut next = || b.take(&mut delay).as_secs();
+        assert_eq!([next(), next(), next(), next()], [2, 4, 5, 5]);
+        b.reset.store(true, Ordering::SeqCst);
+        assert_eq!([next(), next()], [2, 4]);
+    }
+
     /// Verifies: REQ-RT-023/AC4, REQ-ERR-004/AC2
     ///
     /// A task with its own name and delays: each delay doubles up to the maximum, and a task
@@ -309,7 +332,6 @@ mod tests {
         for (gap, delay) in gaps.iter().zip([200, 400, 500, 500, 200]) {
             assert!(*gap >= delay, "{gaps:?}");
         }
-        assert!(gaps[4] < 450, "the delay did not start again: {gaps:?}");
         let status = &reg.snapshot()[0];
         assert_eq!(status.name, "helper:embed");
         assert_eq!(status.last_error.as_deref(), Some("run 5 ended"));

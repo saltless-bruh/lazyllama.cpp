@@ -303,7 +303,7 @@ impl StatusSource for Shared {
             "startup_residency": residency,
             "startup_residency_reason": residency_reason,
             "tasks": tasks,
-            "config": self.config.snapshot(&self.identity),
+            "config": self.config.snapshot(&self.identity, &self.helpers),
         });
         let mut m = match v {
             Value::Object(m) => m,
