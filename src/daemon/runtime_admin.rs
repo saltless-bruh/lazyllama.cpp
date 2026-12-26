@@ -3,6 +3,7 @@
 //! that interrupts or delays requests (REQ-TUI-013). Changes are managed mode only: an
 //! external runtime belongs to systemd, so there `runtime list` only reports (design 6.5).
 mod channels;
+mod tuner;
 
 use super::admin::AdminCtx;
 use crate::config::RuntimeDef;
@@ -54,6 +55,7 @@ pub fn routes() -> axum::Router<Arc<AdminCtx>> {
         .route("/admin/profile/apply", post(apply))
         .merge(super::profile_admin::routes())
         .merge(channels::routes())
+        .merge(tuner::routes())
 }
 
 #[derive(Debug, Deserialize)]
@@ -135,6 +137,8 @@ fn fingerprint_json(f: &Fingerprint, caps: &CapabilitySet) -> Value {
         "binary_sha256": f.server_sha256.value,
         "binary_sha256_source": f.server_sha256.source,
         "build": caps.build(),
+        "cuda_version": f.cuda_version.value,
+        "cuda_source": f.cuda_version.source,
     })
 }
 
@@ -142,7 +146,9 @@ fn fingerprint_json(f: &Fingerprint, caps: &CapabilitySet) -> Value {
 /// fingerprint. A value that was not measured is `null` with its reason (INV-18).
 async fn list(State(ctx): State<Arc<AdminCtx>>) -> Response {
     if let Some(external) = ctx.runtime.as_ref().and_then(|r| r.external_probe()) {
-        return Json(list_external(&external).await).into_response();
+        let mut v = list_external(&external).await;
+        v["health"] = json!(health(&ctx));
+        return Json(v).into_response();
     }
     let i = match managed(&ctx).await {
         Ok(i) => i,
@@ -160,7 +166,17 @@ async fn list(State(ctx): State<Arc<AdminCtx>>) -> Response {
         }
         rows.push(entry);
     }
-    Json(json!({ "runtimes": rows, "active": active })).into_response()
+    let health = health(&ctx);
+    Json(json!({ "runtimes": rows, "active": active, "health": health })).into_response()
+}
+
+/// The last health probe of the running runtime; `None` before the first one.
+fn health(ctx: &AdminCtx) -> Option<String> {
+    ctx.shared
+        .runtime_health
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
 }
 
 fn row(id: &str, def: &RuntimeDef, active: Value, facts: Result<RuntimeFacts, String>) -> Value {

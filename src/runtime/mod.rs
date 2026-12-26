@@ -7,6 +7,7 @@ pub mod capability;
 mod capability_help;
 mod capability_probe;
 pub mod channels;
+pub mod edit_apply;
 pub mod env;
 pub mod external;
 pub mod facts;

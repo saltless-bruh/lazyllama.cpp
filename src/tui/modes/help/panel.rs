@@ -24,7 +24,7 @@ pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
         Line::from("  [q] Quit        | [PgUp/PgDn] Scroll Logs"),
         Line::from("  [/] Search Logs | [Enter] Apply Search/Filter"),
         Line::from("  [g] GPU Metrics | [c] CPU & RAM Metrics"),
-        Line::from("  [F1] Overview   | [F6] Processes | [F7] Logs"),
+        Line::from("  [F1-F4] Overview/Runtime/Models/Tuner [F6] Procs [F7] Logs"),
         Line::from(""),
         Line::from(Span::styled(
             " --- Orchestration & Tuning ---",
@@ -33,7 +33,7 @@ pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from("  [Tab] Toggle Bottom Deck (Interrogator vs Hot-Swap)"), // <-- UPDATED
-        Line::from("  [t] Config Tuner (ngl, ctx, threads, batch, parallel)"),
+        Line::from("  [t] or [F4] Profile Tuner (Enter applies, asks y/N)"),
         Line::from("  [i] Focus Active Deck (Press Esc to cancel)"), // <-- UPDATED
         Line::from("  [Up/Dn] Cycle Logs / Payloads / Sniper Targets"), // <-- UPDATED
         Line::from("  [x] Terminate target (SIGTERM) | [X] Kill (asks y/N)"),

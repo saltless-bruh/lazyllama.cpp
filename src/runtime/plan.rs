@@ -190,6 +190,27 @@ impl Instances {
         if let Some(ini) = &self.main_cfg.router_ini {
             return Ok(Some(ini.clone()));
         }
+        let Some(text) = self.preset_text(cfg, unit, caps)? else {
+            return Ok(None);
+        };
+        let path = preset::write(
+            &self.main_cfg.state_dir,
+            &unit.runtime,
+            &env::hex(&unit.env_hash),
+            &text,
+        )?;
+        self.shared
+            .log(format!(">>> RUNTIME: preset written to {}", path.display()));
+        Ok(Some(path.to_string_lossy().into_owned()))
+    }
+
+    /// The preset that the profiles of this env group give; `None` when there are none.
+    pub(super) fn preset_text(
+        &self,
+        cfg: &ConfigV2,
+        unit: &ResidentUnit,
+        caps: &CapabilitySet,
+    ) -> Result<Option<String>, StartError> {
         let resolved = self.group_args(cfg, unit, caps)?;
         if resolved.is_empty() {
             return Ok(None);
@@ -203,16 +224,8 @@ impl Instances {
             .get(&unit.runtime)
             .map(|r| r.preset_globals.clone().into_iter().collect())
             .unwrap_or_default();
-        let text = preset::render(PresetFormat::UPSTREAM_ROUTER, &entries, &globals)
-            .map_err(|e| StartError::Unit(format!("cannot build the preset: {e}")))?;
-        let path = preset::write(
-            &self.main_cfg.state_dir,
-            &unit.runtime,
-            &env::hex(&unit.env_hash),
-            &text,
-        )?;
-        self.shared
-            .log(format!(">>> RUNTIME: preset written to {}", path.display()));
-        Ok(Some(path.to_string_lossy().into_owned()))
+        preset::render(PresetFormat::UPSTREAM_ROUTER, &entries, &globals)
+            .map(Some)
+            .map_err(|e| StartError::Unit(format!("cannot build the preset: {e}")))
     }
 }

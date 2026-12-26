@@ -4,6 +4,9 @@
 //! Bounds are sign limits only: Appendix D states no ranges (to be confirmed against fixtures).
 //! A `-1` minimum is the runtime's "auto" value.
 
+use super::controls::Page::{Compute, ContextKv, Server, Speculation};
+use super::controls::Step::{Add, AddFloat, Double};
+use super::controls::{Control, control};
 use super::params::FlagSpec::{Env, Flag, Variant};
 use super::params::Kind::{Bool, Enum, Float, Int, List, Path};
 use super::params::OffValue::{Flag as OffFlag, Unset, Value};
@@ -132,6 +135,35 @@ pub static PARAMS: &[ParamSpec] = &[
     )
     .needs("expert_prefetch_env")
     .off(Unset),
+];
+
+/// The tuner's controls (REQ-TUI-004): each is one registry param with its page and, for a
+/// number, its step. No flag is named here. The params of the MoE page of BP §16.3 (CPU MoE
+/// layers, host registration, expert prefetch, MoE cache and profile, async CPU split) have no
+/// control until P8.
+pub static CONTROLS: &[Control] = &[
+    control("ngl", Compute, Some(Add(1))),
+    control("override_tensor", Compute, None),
+    control("threads", Compute, Some(Add(1))),
+    control("threads_batch", Compute, Some(Add(1))),
+    control("batch", Compute, Some(Double(512))),
+    control("ubatch", Compute, Some(Double(128))),
+    control("mlock", Compute, None),
+    control("no_mmap", Compute, None),
+    control("ctx_size", ContextKv, Some(Add(1024))),
+    control("flash_attention", ContextKv, None),
+    control("cache_type_k", ContextKv, None),
+    control("cache_type_v", ContextKv, None),
+    control("ctx_shift", ContextKv, None),
+    control("rope_freq_base", ContextKv, Some(AddFloat(10000.0))),
+    control("rope_freq_scale", ContextKv, Some(AddFloat(0.5))),
+    control("draft_model", Speculation, None),
+    control("draft_max", Speculation, Some(Add(1))),
+    control("draft_min", Speculation, Some(Add(1))),
+    control("spec_type", Speculation, None),
+    control("parallel", Server, Some(Add(1))),
+    control("cont_batching", Server, None),
+    control("jinja", Server, None),
 ];
 
 /// Keys that only a router preset section takes: they are not command-line options, so the

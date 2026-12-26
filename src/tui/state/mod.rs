@@ -1,6 +1,8 @@
 //! TUI state: `App` and `ProcPane`.
+mod panels;
 mod processes;
 use crate::process::{ProcessInfo, Target};
+pub use panels::{Panels, TunerState};
 use ratatui::widgets::ListState;
 use std::collections::{HashMap, VecDeque};
 
@@ -80,40 +82,13 @@ pub struct App {
     pub is_searching: bool,
     pub search_query: String,
 
-    // Config Tuner State
-    pub show_tuner: bool,
-    pub tuner_page: usize,
-    pub tuner_selected: usize,
-
-    // Page 1: Compute & Memory
+    // What the hot-swap deck shows and records about the model it would load.
     pub current_ngl: i32,
     pub current_ctx: i32,
-    pub current_threads: usize,
-    pub current_batch: i32,
-    pub current_parallel: i32,
-    pub flash_attn: bool,
-    pub mlock: bool,
-    pub no_mmap: bool,
-    pub cache_k_idx: usize,
-    pub cache_v_idx: usize,
 
-    // Page 2: Context & Speculation
-    pub rope_base: i32,
-    pub rope_scale: f32,
-    pub defrag_thold: f32,
-    pub draft_max: i32,
-    pub draft_min: i32,
-    pub draft_model_idx: usize,
+    /// The data and cursors of the F2, F3 and F4 screens.
+    pub panels: Panels,
 
-    // Page 3: Orchestration & Security
-    pub threads_batch: usize,
-    pub ubatch_size: i32,
-    pub cont_batching: bool,
-    pub ctx_shift: bool,
-    pub metrics: bool,
-    pub api_key: bool,
-    /// Router preset INI the tuner edits; `None` makes the tuner refuse (REQ-SEC-013).
-    pub router_ini: Option<String>,
     /// Bearer from the env var named by `client_key_env`; never a literal (REQ-SEC-013).
     pub client_bearer: Option<String>,
     /// The raw router's own `--api-key` (`infer_bearer`), used only for the direct hot-swap call.
@@ -156,11 +131,14 @@ pub struct App {
     pub offline: Option<Vec<String>>,
 }
 
-/// The F-key screens that exist in this version: F1 Overview, F6 Processes, F7 Logs.
+/// The F-key screens that exist in this version: F1 to F4, F6 Processes, F7 Logs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Screen {
     #[default]
     Overview,
+    Runtime,
+    Models,
+    Tuner,
     Processes,
     Logs,
 }
@@ -199,7 +177,6 @@ impl App {
             ..Self::default()
         };
         app.init_telemetry();
-        app.init_tuner();
         app.init_console();
         app.init_deck();
         app
@@ -220,22 +197,6 @@ impl App {
         self.term_grace_ms = crate::config::ProcessCfg::default().term_grace_ms;
         self.auto_scroll = true;
         self.log_state.select(Some(0));
-    }
-
-    /// Tuner defaults derived from the host's core count plus the fixed first-run values.
-    fn init_tuner(&mut self) {
-        self.current_threads = self.cpu_core_count.saturating_sub(1).max(1);
-        self.current_batch = 512;
-        self.current_parallel = 1;
-        self.rope_base = 10000;
-        self.rope_scale = 1.0;
-        self.defrag_thold = -1.0;
-        self.draft_max = 16;
-        self.draft_min = 5;
-        self.threads_batch = self.cpu_core_count;
-        self.ubatch_size = 128;
-        self.cont_batching = true;
-        self.ctx_shift = true;
     }
 
     /// Console input line, history from disk, and the Interrogator placeholder text.
@@ -267,7 +228,6 @@ impl App {
         self.host = c.host.clone();
         self.port = c.port;
         self.service_name = c.service_name.clone();
-        self.router_ini = c.router_ini.clone();
         self.term_grace_ms = c.term_grace_ms;
         self.control_port = c.control_port;
         if self.logs.is_empty() {

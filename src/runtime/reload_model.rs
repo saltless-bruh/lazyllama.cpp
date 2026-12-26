@@ -19,7 +19,7 @@ fn budget() -> Duration {
 }
 
 impl Instances {
-    async fn listing(&self, query: &str, timeout: Duration) -> Result<Value, String> {
+    pub(super) async fn listing(&self, query: &str, timeout: Duration) -> Result<Value, String> {
         let url = format!("http://127.0.0.1:{}/models{query}", self.main_cfg.port);
         let answer = self
             .http

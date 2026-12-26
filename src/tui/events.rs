@@ -60,16 +60,23 @@ pub fn apply_event(app: &mut App, event: Event) {
             app.cpu_history.push(cpu_load);
         }
         Event::LogLine(line) => {
+            // the daemon's only notice of a reload is this line
+            app.panels.stale |= line.starts_with("config reloaded:");
             app.add_log(line);
         }
+        Event::View(reply) => app.apply_view(*reply),
         Event::ActiveModelSet(m) => {
+            app.panels.stale = true;
             app.active_model = m.clone();
             app.add_log(format!(">>> EXTERNAL: resident model is now {}", m));
         }
         // Daemon-side bookkeeping: the TUI sees its effects through log lines and status.
         Event::TaskFailed { .. } | Event::LoadStarted { .. } | Event::LoadFinished { .. } => {}
         Event::Offline(tried) => app.offline = Some(tried),
-        Event::Online(session) => app.apply_session(&session),
+        Event::Online(session) => {
+            app.panels.stale = true;
+            app.apply_session(&session);
+        }
         Event::Error { source, message } => {
             if source == "interrogator" {
                 // Show why the strike failed in the deck instead of leaving "Sending payload...".

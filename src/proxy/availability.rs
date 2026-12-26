@@ -40,7 +40,7 @@ fn settle<T>(r: Result<T, tokio::task::JoinError>) -> Result<T, String> {
 impl ControlApi {
     /// The availability of every profile now. A model file can appear or vanish while the
     /// daemon runs, so it is read per request, not once at start.
-    pub(super) async fn profile_checks(&self) -> Result<BTreeMap<String, Check>, String> {
+    pub(crate) async fn profile_checks(&self) -> Result<BTreeMap<String, Check>, String> {
         let targets: Vec<Target> = self
             .profiles
             .snapshot()

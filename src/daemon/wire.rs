@@ -137,7 +137,8 @@ impl WireEvent {
             | Event::Offline(_)
             | Event::Online(_)
             | Event::Requests { .. }
-            | Event::StartupResidency(_) => return None,
+            | Event::StartupResidency(_)
+            | Event::View(_) => return None,
         })
     }
 }

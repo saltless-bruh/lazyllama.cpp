@@ -1,4 +1,5 @@
 //! Terminal setup/teardown and the render-and-event loop.
+use super::action::Action;
 use super::dispatch::{DispatchCtx, dispatch};
 use super::events::apply_event;
 use super::keys::route_key;
@@ -36,7 +37,13 @@ fn handle(app: &mut App, ev: Event, ctx: &DispatchCtx) {
                 dispatch(a, app, ctx);
             }
         }
-        other => apply_event(app, other),
+        other => {
+            apply_event(app, other);
+            // an event can make the open screen's data old
+            if let Some(f) = app.take_refetch() {
+                dispatch(Action::Fetch(f), app, ctx);
+            }
+        }
     }
 }
 

@@ -62,6 +62,8 @@ pub struct CapabilitySet {
     removed: BTreeSet<String>,
     /// Every preset key the help accepts: spellings without dashes and env names.
     keys: BTreeMap<String, PresetKey>,
+    /// The values the help gives for an option, by flag spelling.
+    choices: BTreeMap<String, Vec<String>>,
     /// The build line of `--version`, for example `9105 (8cef8201a)`.
     build: Option<String>,
     /// The whole `--version` text: the fingerprint reads the compiler and the like from it.
@@ -142,6 +144,15 @@ impl CapabilitySet {
     /// The listing form of a preset key, when the help has a line for it.
     pub fn preset_key(&self, key: &str) -> Option<&PresetKey> {
         self.keys.get(key)
+    }
+
+    /// The values the help lists for `flag`; `None` when it gives no list.
+    pub fn choices(&self, flag: &str) -> Option<&[String]> {
+        self.choices.get(flag).map(Vec::as_slice)
+    }
+
+    pub(super) fn set_choices(&mut self, choices: BTreeMap<String, Vec<String>>) {
+        self.choices = choices;
     }
 
     pub(super) fn set_keys(&mut self, keys: BTreeMap<String, PresetKey>) {

@@ -13,7 +13,7 @@ pub mod screens;
 pub mod state;
 pub mod widgets;
 
-use modes::{console, dashboard, help, hotswap, inspectors, tuner};
+use modes::{console, dashboard, help, hotswap, inspectors, models, runtime, tuner};
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout},
@@ -52,6 +52,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     match app.screen {
         state::Screen::Processes => return screens::render_processes(f, app),
         state::Screen::Logs => return screens::render_logs(f, app),
+        state::Screen::Runtime => return runtime::panel::render(f, app),
+        state::Screen::Models => return models::panel::render(f, app),
+        state::Screen::Tuner => {
+            tuner::panel::render(f, app);
+            return disruption::render(f, app);
+        }
         state::Screen::Overview => {}
     }
 
@@ -93,16 +99,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     // 5. Hotkeys
     widgets::footer::render(f, main_chunks[3]);
 
-    // 6. Config Tuner Popup
-    if app.show_tuner {
-        tuner::panel::render(f, f.area(), app);
-    }
-
-    // 7. Interactive Help Overlay
+    // 6. Interactive Help Overlay
     if app.show_help {
         help::panel::render(f, f.area(), app);
     }
 
-    // 8. Confirmation of a disruptive action (REQ-TUI-013)
+    // 7. Confirmation of a disruptive action (REQ-TUI-013)
     disruption::render(f, app);
 }

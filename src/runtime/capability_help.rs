@@ -192,6 +192,54 @@ fn decide(rule: &Rule, opts: &[HelpOption]) -> (bool, Option<String>, String) {
     }
 }
 
+/// The values that the help gives for an option: `[a|b]` or `{a,b}` after its flags, else the
+/// list after `allowed values:`. A placeholder such as `N` or `<a|b>` text is not a list.
+fn choices_of(o: &HelpOption) -> Vec<String> {
+    let value = |part: &str| {
+        let v = part.trim().trim_matches('\'');
+        let plain = !v.is_empty()
+            && v.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        plain.then(|| v.to_string())
+    };
+    let list = |text: &str, by: char| -> Vec<String> {
+        text.split(by)
+            .map(value)
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default()
+    };
+    let head = o
+        .line
+        .split_whitespace()
+        .find(|t| !is_flag(t.trim_end_matches(',')));
+    let bracketed = head.and_then(|t| {
+        let square = t.strip_prefix('[').and_then(|t| t.strip_suffix(']'));
+        let curly = t.strip_prefix('{').and_then(|t| t.strip_suffix('}'));
+        square
+            .map(|t| list(t, '|'))
+            .or_else(|| curly.map(|t| list(t, ',')))
+    });
+    if let Some(found) = bracketed.filter(|v| v.len() > 1) {
+        return found;
+    }
+    o.text
+        .lines()
+        .find_map(|l| l.split_once("allowed values:"))
+        .map(|(_, rest)| list(rest.trim().trim_end_matches(','), ','))
+        .unwrap_or_default()
+}
+
+fn flag_choices(opts: &[HelpOption]) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    for o in opts.iter().filter(|o| !o.removed()) {
+        let found = choices_of(o);
+        if !found.is_empty() {
+            out.extend(o.flags.iter().map(|f| (f.clone(), found.clone())));
+        }
+    }
+    out
+}
+
 /// The build line of `--version`: `version: 9105 (8cef8201a)` gives `9105 (8cef8201a)`.
 fn build_line(version: &str) -> Option<String> {
     version
@@ -225,6 +273,7 @@ pub fn from_help(help: &str, version: &str) -> CapabilitySet {
     }
     set.set_flags(live, removed);
     set.set_keys(preset_keys(&opts));
+    set.set_choices(flag_choices(&opts));
     set.set_build(build_line(version));
     set.set_version_text(version);
     set

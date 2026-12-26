@@ -16,6 +16,7 @@ mod loader;
 pub mod migrate;
 mod migrate_profiles;
 mod migrate_write;
+pub mod param_write;
 mod profile_files;
 pub mod profile_write;
 pub mod promote_write;

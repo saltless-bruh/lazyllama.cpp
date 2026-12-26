@@ -16,7 +16,7 @@ pub struct OomInfo {
 }
 
 /// The oracle's decision on one profile, with the numbers it used (REQ-PROF-005/AC1).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 pub struct OracleVerdict {
     pub ok: bool,
     pub need_vram_gb: f64,

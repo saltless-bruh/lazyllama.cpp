@@ -1,5 +1,16 @@
 # Upgrading
 
+## The tuner no longer edits router.ini (v0.4)
+
+The tuner now changes profiles, not the router preset. Nothing writes your `router.ini`.
+
+- With a v1 config the tuner is read-only. Run `lazyllama config migrate` (managed mode).
+- In external mode the tuner is read-only: edit the arguments of your systemd unit or your
+  `router.ini` yourself.
+- The fields `defrag-thold`, `metrics` and the API Key toggle are gone. Put a flag that has no
+  control in the profile's `extra_args`. The hot-swap's warm-up call now always sends
+  `infer_bearer` to a loopback router.
+
 ## Saltnitor → LazyLlama (after v0.3.0)
 
 The project is now **LazyLlama** (GitHub repo `lazyllama.cpp`, command `lazyllama`; CR-15).

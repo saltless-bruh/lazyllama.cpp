@@ -528,35 +528,6 @@ async fn health_ignores_proxy_environment() {
     wait_healthy(&m).await;
 }
 
-/// Verifies: REQ-ERR-005/AC1
-#[tokio::test]
-async fn failed_tuner_restart_is_reported() {
-    let m = start_managed("", &[]);
-    ready(&m).await;
-    wait_healthy(&m).await;
-    assert_eq!(admin(&m).send().await.unwrap().status(), 200);
-    let holder = std::net::TcpListener::bind(("127.0.0.1", m.runtime_port)).unwrap();
-    let token = std::fs::read_to_string(m.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
-    let r = reqwest::Client::new()
-        .post(m.d.url("/admin/tuner/apply"))
-        .bearer_auth(token.trim())
-        .json(&serde_json::json!({"section": "A", "kv": [["ctx-size", "4096"]]}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 200);
-    let end = Instant::now() + Duration::from_secs(10);
-    while !m.d.log().contains("TUNER ERROR: runtime restart failed") {
-        assert!(
-            Instant::now() < end,
-            "restart failure not reported:\n{}",
-            m.d.log()
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    drop(holder);
-}
-
 /// Verifies: REQ-SVC-005/AC1
 #[tokio::test]
 async fn runtime_restarts_after_the_daemon_binary_is_replaced() {

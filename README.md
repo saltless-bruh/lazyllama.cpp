@@ -23,10 +23,9 @@ Designed for developers running `llama.cpp` on Linux, LazyLlama provides hardwar
 - **Live Model Orchestration (Dual-Mode Bottom Deck)**:
     - **Hot-Swap**: Cycle the available `.gguf` models. A **VRAM oracle** estimates the footprint (from the file name, or from `est_vram_gb` / `est_ram_gb` in the profile) and warns before you swap. It is an estimate: it does not yet account for VRAM held by other processes.
 
-    - **Router tuner (`t`)**: A paginated editor that writes the tuned flags into the active model's `[section]` of the `router.ini` named by `router_ini` in `config.toml`, then restarts the unit. Without `router_ini` the tuner refuses to apply. Only these keys are written: `ngl`, `ctx-size`, `batch-size`, `ubatch-size`, `threads`, `threads-batch`, `parallel`, `flash-attn`, `cache-type-k`, `cache-type-v`, `cont-batching`, `rope-freq-base`, `rope-freq-scale`, `defrag-thold`, `mlock`, `no-mmap`.
-        - *Page 1 (Compute & Memory)*: `ngl`, `ctx`, threads, batch, parallel slots, Flash Attention, `mlock`, `no_mmap`, KV cache types.
-        - *Page 2 (Context & Speculation)*: RoPE scaling, defrag threshold, and the draft-model controls. The draft-model controls are displayed but **not yet written** to `router.ini` (BD-17).
-        - *Page 3 (Orchestration)*: threads per batch, u-batch, continuous batching, plus context-shift, metrics and API Key toggles. Context shift and metrics are **not yet written** (BD-17). The API Key toggle only decides whether the hot-swap's direct warm-up call to the router sends `infer_bearer` (never the client key, never to a non-loopback `host`); it does not change the router.
+    - **Profile tuner (`t` or `F4`)**: pages Compute, Context/KV, Speculation and Server. Each control is one typed profile param. A change is written to the profile's TOML (comments kept, one backup) and then applied: the resident model is reloaded, other profiles use it at their next load. Controls the runtime does not support are disabled with the reason. The tuner is read-only for a v1 config, in external mode and with your own `router_ini`; it never writes `router.ini`.
+        - The keys on the screen: `Tab` page, `Up`/`Down` field, `Left`/`Right` change, `Del` back to the default, `Enter` apply (asks `y/N`), `p` next profile. A value the profile does not set reads `default`.
+        - `b` derives a baseline profile (every optimization off) under a new ID. Also `F2` (runtimes: build, hash, features, health) and `F3` (profiles: availability and the oracle forecast).
 
 - **API Interrogator (`i`)**: A mini-console that sends a request through LazyLlama's own endpoint (`http://127.0.0.1:<control_port>/v1/chat/completions`) with the client key.
     - **Metrics**: Client-side time-to-first-token, and prompt / generation tokens-per-second taken from the runtime's `timings`. When the runtime sends no timings the rate is shown as an estimate (`est.`) or `n/a`, never as `0`.
@@ -62,7 +61,7 @@ Designed for developers running `llama.cpp` on Linux, LazyLlama provides hardwar
    [docs/cli.md](docs/cli.md) for the commands):
     ```bash
     ./target/release/lazyllama daemon &   # or: systemctl --user start lazyllama
-    ./target/release/lazyllama            # the TUI; F1 overview, F6 processes, F7 logs
+    ./target/release/lazyllama            # the TUI; F1-F4 screens, F6 processes, F7 logs
     ./target/release/lazyllama status     # from any shell, also over SSH
     ```
 
@@ -114,7 +113,7 @@ LazyLlama reads `--config <path>`, else `$XDG_CONFIG_HOME/lazyllama/config.toml`
 ```toml
 control_port = 8765
 router_base  = "http://127.0.0.1:8080"
-router_ini   = "/home/you/llama.cpp/router.ini"   # required for the tuner (Enter) to write anything
+router_ini   = "/home/you/llama.cpp/router.ini"   # your own preset: read, never written; the tuner is then read-only
 infer_bearer = "<router api-key if the router runs with --api-key>"   # only if the router uses --api-key
 reserve_vram_gb = 0.8
 reserve_ram_gb  = 1.0
@@ -164,9 +163,10 @@ Set one agent/model to `fast` and another to `deep`, and **switching agents swit
 | `q` | Quit Program |
 | `h` | Open Interactive Command Manual |
 | `PgUp / PgDn` | Scroll Log Streamer History |
-| `t` | Open Deep Engine Tuner |
+| `F1`–`F4`, `F6`, `F7` | Overview, Runtime, Models, Tuner, Processes, Logs |
+| `t` | Open the profile tuner (same as `F4`) |
 | `Tab` | Toggle Bottom Deck (Interrogator vs Hot-Swap) |
-| `Enter` | Apply Tuner (write `router.ini` section + restart) / Fire Payload / Pin Model |
+| `Enter` | Apply the tuner's changes to the profile (asks `y/N`) / Fire Payload / Pin Model |
 | `i` | Focus Active Bottom Deck (Insert Mode) |
 | `Esc` | Exit Insert Mode |
 | `Up / Down` | Cycle History / Inspector Process Selection |

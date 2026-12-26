@@ -2,6 +2,7 @@
 //! profile that the target would run is validated against it, and the change is planned
 //! (REQ-PROF-005/AC1, REQ-RT-010/AC1). A refusal here leaves the running process untouched.
 use super::backend::StartError;
+use super::capability::CapabilitySet;
 use super::instances::Instances;
 use super::switch::{Change, SwitchError, Target, plan};
 use super::validate::{self, ServeMode};
@@ -36,7 +37,7 @@ impl Prepared {
 }
 
 /// A start error that is a capability refusal keeps its code; any other is a refusal that says why.
-fn refuse(e: StartError) -> SwitchError {
+pub(super) fn refuse(e: StartError) -> SwitchError {
     match e {
         StartError::Capability(c) => SwitchError::Capability(c),
         other => SwitchError::Refused(other),
@@ -51,6 +52,25 @@ fn mode(router: bool) -> ServeMode {
     }
 }
 
+/// What profile `id` of `runtime` is judged by. A model reload works on the live process and
+/// is judged by what that was started with; anything that restarts it is judged by the
+/// configured file.
+pub(super) async fn caps_for(
+    i: &Arc<Instances>,
+    runtime: &str,
+    id: &str,
+) -> Result<CapabilitySet, SwitchError> {
+    let current = i.current_unit().await;
+    let env_hash = i.unit_for(runtime, Some(id)).map_err(refuse)?.env_hash;
+    let kept = i.live(runtime).filter(|l| {
+        l.caps.has("native_router") && current.as_ref().is_some_and(|c| c.env_hash == env_hash)
+    });
+    match kept {
+        Some(l) => Ok(l.caps.clone()),
+        None => Ok(i.runtime_facts(runtime).await.map_err(refuse)?.caps),
+    }
+}
+
 /// Plan `profile apply <id>`: validate against the profile's runtime, resolve it, compare it
 /// with what the process holds.
 pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, SwitchError> {
@@ -60,17 +80,8 @@ pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, S
         .profiles
         .get(id)
         .ok_or_else(|| SwitchError::UnknownProfile(id.to_string()))?;
-    // a model reload works on the live process and is judged by what that was started with;
-    // anything that restarts it is judged by the configured file
     let current = i.current_unit().await;
-    let env_hash = i.unit_for(&p.runtime, Some(id)).map_err(refuse)?.env_hash;
-    let kept = i.live(&p.runtime).filter(|l| {
-        l.caps.has("native_router") && current.as_ref().is_some_and(|c| c.env_hash == env_hash)
-    });
-    let caps = match kept {
-        Some(l) => l.caps.clone(),
-        None => i.runtime_facts(&p.runtime).await.map_err(refuse)?.caps,
-    };
+    let caps = caps_for(i, &p.runtime, id).await?;
     let router = caps.has("native_router");
     if router && i.main_cfg.router_ini.is_some() {
         return Err(SwitchError::OperatorPreset);

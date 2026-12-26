@@ -28,7 +28,7 @@ struct DeriveBody {
 
 /// The facts of `runtime`: of the managed instances, else of the configured binary. A binary
 /// that cannot be probed refuses with the probe's reason.
-async fn source_facts(ctx: &AdminCtx, runtime: &str) -> Result<RuntimeFacts, ApiError> {
+pub(super) async fn source_facts(ctx: &AdminCtx, runtime: &str) -> Result<RuntimeFacts, ApiError> {
     let facts = match ctx.runtime.as_ref().and_then(|r| r.external_probe()) {
         Some(e) => e.facts(runtime).await.map_err(StartError::Unit),
         None => managed(ctx).await?.runtime_facts(runtime).await,
@@ -62,6 +62,16 @@ async fn derive(State(ctx): State<Arc<AdminCtx>>, Json(b): Json<DeriveBody>) -> 
         Err(e) => return e.into_response(),
     };
     let mut base = crate::model::params::derive_baseline(source, &facts.caps);
+    let runtime_env = cfg
+        .runtimes
+        .get(&source.runtime)
+        .map(|r| r.env.clone())
+        .unwrap_or_default();
+    let not_expressed: Vec<Value> =
+        crate::model::params::baseline_gaps(&base, &facts.caps, &runtime_env)
+            .into_iter()
+            .map(|(param, reason)| json!({ "param": param, "reason": reason }))
+            .collect();
     if base.description.is_none() {
         base.description = Some(format!("baseline of {}", b.profile));
     }
@@ -105,6 +115,7 @@ async fn derive(State(ctx): State<Arc<AdminCtx>>, Json(b): Json<DeriveBody>) -> 
         "backup": added.backup,
         "reloaded": reloaded.as_ref().map(|r| r.revision).ok(),
         "reload_error": reloaded.err(),
+        "not_expressed": not_expressed,
     }))
     .into_response()
 }

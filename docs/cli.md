@@ -40,8 +40,8 @@ command stops quietly with exit 0. Any other write error (for example a full dis
 | `lazyllama profile list` | `GET /admin/profiles` | `[{"id","model","offload","est_vram_gb","est_ram_gb"}]` |
 | `lazyllama profile show <id>` | `GET /admin/profile/<id>` | `{"id","runtime","model","serve","description","est_vram_gb","est_ram_gb","params","extra_args","process_env","resolved":{"args","env_hash","resolved_hash"},"resolved_note"}`; secret-looking env values are `"<withheld>"` |
 | `lazyllama profile apply <id> [--force]` | `POST /admin/profile/apply` | `{"change","statement","runtime","profile","pid_before","pid_after","active_at_start","cancelled","dry_run","forced","oracle":{"ok","need_vram_gb","total_vram_gb","need_ram_gb","total_ram_gb","reserve_vram_gb","reserve_ram_gb"},"oracle_note"}` |
-| `lazyllama profile derive-baseline <id> --as <new>` | `POST /admin/profile/derive-baseline` | `{"profile","derived","file","backup","reloaded","reload_error"}` |
-| `lazyllama runtime list` | `GET /admin/runtimes` | `{"active", "runtimes":[{"id","type","server","active","available","reason","fingerprint":{"commit","commit_source","branch","branch_source","binary_sha256","binary_sha256_source","build"},"capabilities":{"<name>":{"present","variant","provenance","evidence"}}}]}`; a value that was not measured is `null` and its `_source` says why. The row of a runtime whose process is alive also has `running_build{server,binary_sha256,commit,differs_from_configured}`; `fingerprint` is always the configured file's |
+| `lazyllama profile derive-baseline <id> --as <new>` | `POST /admin/profile/derive-baseline` | `{"profile","derived","file","backup","reloaded","reload_error","not_expressed":[{"param","reason"}]}`; `not_expressed` lists the optimizations that could not be switched off for that runtime |
+| `lazyllama runtime list` | `GET /admin/runtimes` | `{"active", "health", "runtimes":[{"id","type","server","active","available","reason","fingerprint":{"commit","commit_source","branch","branch_source","binary_sha256","binary_sha256_source","build","cuda_version","cuda_source"},"capabilities":{"<name>":{"present","variant","provenance","evidence"}}}]}`; a value that was not measured is `null` and its `_source` says why. The row of a runtime whose process is alive also has `running_build{server,binary_sha256,commit,differs_from_configured}`; `fingerprint` is always the configured file's |
 | `lazyllama runtime use <id> [--force]` | `POST /admin/runtime/use` | as `profile apply`, without `oracle` |
 | `lazyllama runtime validate <id> [--force]` | `POST /admin/runtime/validate` | `{"runtime","profile","pass","binary_sha256","record","checks":[{"id","ok","detail"}],"failure","restored","restore_error","restore_warning","note"}`; `restored` is `restored`, `not_running`, `operator_stop` or `failed`. Exit 0: passed and restored; 1: the restore failed (also when a check failed too; the output shows both); else 6: a check failed (the record is stored) |
 | `lazyllama runtime promote <candidate> --to <target>` | `POST /admin/runtime/promote` | `{"candidate","target","changed","binary_sha256","record","damaged_records","file","backup","previous","env_differs","env_note","active","next","shared_note","previous_note","reloaded","reload_error"}`; `active` is `null` in external mode; when the target has the build already, `changed` is `false`, nothing is written and `backup` and `previous` are `null` |
@@ -50,6 +50,16 @@ command stops quietly with exit 0. Any other write error (for example a full dis
 | `lazyllama process list` | `GET /admin/processes` | `[{"pid","name","memory_bytes","gpu_memory_bytes","gpu_memory_reason","command","start_time_ticks","uid"}]` |
 | `lazyllama process term <pid>` | `POST /admin/processes/<pid>/term` | `{"accepted", "result"}` |
 | `lazyllama process kill <pid> --yes` | `POST /admin/processes/<pid>/kill` | as above |
+
+## Admin routes of the TUI screens
+
+These have no CLI command. All need the admin scope.
+
+| Route | Answer |
+|---|---|
+| `GET /admin/tuner?profile=<id>` | `{"profile","profiles","runtime","read_only","resident","controls":[{"param","page","kind","step","min","max","scope","value","enabled","reason","choices"}]}`; an unknown ID gives the first profile; `value` is `null` when the profile does not set the param |
+| `POST /admin/profile/<id>/params` with `{"params":{"<name>":value or null},"dry_run","force"}` | `{"profile","dry_run","written","applied","resident","change","statement","scope","file","backup","active_at_start","cancelled","oracle"}`; `dry_run` answers with `active` and `queued` and writes nothing; `null` removes a param. A refusal writes nothing. An error with `details.written = true` means the file holds the new values and the runtime does not |
+| `GET /admin/models` | `[{"id","runtime","model","serve","available","code","reason","oracle","oracle_note"}]` |
 
 `service` acts on the runtime's owner: the daemon's child in managed mode (`llama_server` set),
 the systemd unit in external mode. `process term|kill` send the start time and UID from the

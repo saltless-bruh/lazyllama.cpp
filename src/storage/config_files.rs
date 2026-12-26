@@ -34,6 +34,34 @@ pub fn backup_numbered(src: &Path, dest_dir: &Path, stem: &str) -> std::io::Resu
     Err(std::io::Error::other("no free backup name"))
 }
 
+/// Keep one copy of `src` beside it as `<name>.bak`, with `src`'s mode; an earlier one is
+/// replaced (REQ-CFG-012/AC1). The rename means a link at that name is never written through.
+pub fn backup_single(src: &Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let name = src
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("the config path has no file name"))?
+        .to_string_lossy();
+    let dest = src.with_file_name(format!("{name}.bak"));
+    let tmp = src.with_file_name(format!(".{name}.bak.{}.tmp", std::process::id()));
+    let bytes = std::fs::read(src)?;
+    let mode = std::fs::metadata(src)?.permissions().mode() & 0o777;
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &dest)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp); // ignored: the write error is what is reported
+    }
+    written.map(|()| dest)
+}
+
 /// Replace `path` with `text`: a temp file in the same directory is written with `path`'s mode,
 /// synced and renamed over it, then the directory is synced. A reader sees the old or the new
 /// file, never half of one.

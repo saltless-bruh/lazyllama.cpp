@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Changed
+- Tuner rework and new screens (T4.15, REQ-TUI-003, -004, REQ-CFG-012, REQ-PROF-006). `F2`
+  Runtime, `F3` Models and `F4` Tuner are new; `t` opens the tuner screen (it was a popup).
+  Tuner keys: `Tab`, `Up`, `Down`, `Left`, `Right`, `Enter`, `t`, `Esc` as before, and new
+  `Del` (default), `b` (derive baseline), `p` (next profile), `r` (refresh). The tuner edits
+  profile TOML through `POST /admin/profile/<id>/params`. **Breaking:** `/admin/tuner/apply` is
+  removed and nothing writes `router.ini` (BD-06, BD-25); the tuner is read-only on a v1 config,
+  in external mode and with an operator `router_ini`. The `defrag-thold`, `metrics` and API Key
+  controls are gone; the hot-swap's warm-up call always sends `infer_bearer` to a loopback
+  router. New `GET /admin/tuner`, `GET /admin/models`; `/admin/runtimes` adds `health` and the
+  CUDA version; derive-baseline adds `not_expressed`.
 - Project renamed **Saltnitor → LazyLlama** (repo `lazyllama.cpp`, command `lazyllama`; CR-15,
   T4.20). Config, runtime and state paths, unit names, env var names in examples, the log target
   and `/v1/models` `owned_by` use the new name. See `docs/upgrade.md`.

@@ -193,6 +193,59 @@ pub fn check(name: &str, value: &toml::Value) -> Result<(), String> {
     })
 }
 
+/// The optimizations that `baseline` (derived from `source`) could not switch off for this
+/// runtime, each with why (REQ-PROF-006/AC1, AC2). `runtime_env` is the runtime's own `env`,
+/// which a profile cannot take a variable out of.
+pub fn baseline_gaps(
+    baseline: &Profile,
+    caps: &CapabilitySet,
+    runtime_env: &std::collections::BTreeMap<String, String>,
+) -> Vec<(&'static str, String)> {
+    let mut gaps = Vec::new();
+    for spec in PARAMS {
+        let Some(opt) = &spec.optimization else {
+            continue;
+        };
+        if let FlagSpec::Env(var) = spec.flag
+            && runtime_env.contains_key(var)
+        {
+            let why = format!("the runtime's own env sets {var}; remove it there");
+            gaps.push((spec.name, why));
+        }
+        match opt.off {
+            OffValue::Unset => {}
+            OffValue::Value(v) => {
+                if let FlagSpec::Flag(flag) = spec.flag
+                    && baseline.params.contains_key(spec.name)
+                    && !caps.is_live(flag)
+                {
+                    let why = format!("set to {v}, but the runtime's help does not list {flag}");
+                    gaps.push((spec.name, why));
+                }
+            }
+            OffValue::Flag(flag) => {
+                let Some(cap) = spec.capability.filter(|c| caps.has(c)) else {
+                    continue; // the runtime does not have the feature
+                };
+                match caps.variant(cap) {
+                    None => gaps.push((
+                        spec.name,
+                        format!("not known whether it is on by default, so {flag} is not written"),
+                    )),
+                    Some(v)
+                        if Some(v) == opt.default_on_capability_variant && !caps.is_live(flag) =>
+                    {
+                        let why = format!("{flag} is written, but the help does not list it");
+                        gaps.push((spec.name, why));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+    gaps
+}
+
 /// A copy of the profile with every optimization off (REQ-PROF-006). A feature the runtime has
 /// on by default gets its explicit off switch in `extra_args`, when the capability variant says
 /// it is on by default. Deriving from a baseline returns the same profile.

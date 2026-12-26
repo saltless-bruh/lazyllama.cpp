@@ -23,12 +23,19 @@ fn effect(action: &Action) -> Option<&'static str> {
         Action::Service(ServiceVerb::Stop) => Some("Stop the runtime"),
         Action::KillSwitch => Some("Emergency stop"),
         Action::HotSwap(_) => Some("Reload: swap the resident model"),
-        Action::ApplyTuner { .. } => Some("Apply the tuning and restart the runtime"),
+        Action::ApplyTuner { resident: true, .. } => {
+            Some("Apply the tuning (waits for active requests)")
+        }
+        Action::ApplyTuner {
+            resident: false, ..
+        } => Some("Write the profile (no running model changes)"),
         Action::Service(ServiceVerb::Start)
         | Action::Terminate(_)
         | Action::ConfirmKill(_)
         | Action::Interrogate(_)
         | Action::CrashDump
+        | Action::DeriveBaseline { .. }
+        | Action::Fetch(_)
         | Action::AskRequests(_) => None,
     }
 }
@@ -57,6 +64,10 @@ pub fn answer(app: &mut App, held: Action, key: &KeyEvent) -> Option<Action> {
     }
     if let Action::HotSwap(model) = &held {
         hotswap::keys::lock_selection(app, model);
+    }
+    if let Action::ApplyTuner { .. } = &held {
+        let wait = "applying; the daemon waits for active requests".to_string();
+        app.panels.tuner.messages = vec![wait];
     }
     Some(held)
 }
@@ -95,13 +106,13 @@ pub fn render(f: &mut Frame, app: &App) {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
-    use crate::events::Event;
+    use crate::events::{Event, ViewReply};
     use crate::proxy::RequestCounts;
     use crate::tui::action::{Action, ServiceVerb};
     use crate::tui::events::apply_event;
     use crate::tui::keys::route_key;
-    use crate::tui::state::App;
-    use crate::ui::tests::fixture;
+    use crate::tui::state::{App, Screen};
+    use crate::ui::tests::{fixture, tuner_view};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -218,8 +229,12 @@ mod tests {
             (
                 "tuner apply",
                 |a| {
-                    a.show_tuner = true;
-                    a.router_ini = Some("/tmp/router-test.ini".into());
+                    a.open_screen(Screen::Tuner);
+                    a.apply_view(ViewReply::Tuner {
+                        asked: Some("A".into()),
+                        result: Ok(tuner_view(None)),
+                    });
+                    a.panels.tuner.set("ctx_size", None);
                 },
                 KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             ),

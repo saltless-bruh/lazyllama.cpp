@@ -1,9 +1,9 @@
 //! Key routing. The precedence is the one `main.rs` had at v0.2.0 (its `Event::Key` arm):
-//! pending kill confirm, inspectors, tuner, console (hot-swap deck vs input line), help,
+//! pending kill confirm, the F2-F4 and F7 screens, inspectors, console (hot-swap deck vs input line), help,
 //! search, dashboard.
 use super::action::Action;
 use super::disruption;
-use super::modes::{console, dashboard, help, hotswap, inspectors, search, tuner};
+use super::modes::{console, dashboard, help, hotswap, inspectors, models, runtime, search, tuner};
 use super::state::{App, Screen};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -29,6 +29,9 @@ pub fn route_key(app: &mut App, key: &KeyEvent) -> Option<Action> {
                 app.show_sys_inspector = false;
                 return None;
             }
+            KeyCode::F(2) => return Some(app.open_screen(Screen::Runtime)),
+            KeyCode::F(3) => return Some(app.open_screen(Screen::Models)),
+            KeyCode::F(4) => return Some(app.open_screen(Screen::Tuner)),
             KeyCode::F(6) => {
                 app.screen = Screen::Processes;
                 app.show_sys_inspector = true;
@@ -50,6 +53,15 @@ pub fn route_key(app: &mut App, key: &KeyEvent) -> Option<Action> {
             }
             return None;
         }
+        let own = match app.screen {
+            Screen::Runtime => Some(runtime::keys::on_key(app, key)),
+            Screen::Models => Some(models::keys::on_key(app, key)),
+            Screen::Tuner => Some(tuner::keys::on_key(app, key)),
+            Screen::Overview | Screen::Processes | Screen::Logs => None,
+        };
+        if let Some(action) = own {
+            return action.map(|a| disruption::hold(app, a));
+        }
     }
     let action = route_v02(app, key);
     if app.screen == Screen::Processes && !app.show_gpu_inspector && !app.show_sys_inspector {
@@ -69,8 +81,6 @@ fn route_v02(app: &mut App, key: &KeyEvent) -> Option<Action> {
         None
     } else if app.show_gpu_inspector || app.show_sys_inspector {
         inspectors::keys::on_key(app, key)
-    } else if app.show_tuner {
-        tuner::keys::on_key(app, key)
     } else if app.console_focused {
         if app.bottom_tab_mode == 1 {
             hotswap::keys::on_key(app, key)
@@ -92,8 +102,11 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use crate::events::{Event, ViewReply};
     use crate::process::ProcessInfo;
-    use crate::tui::action::ServiceVerb;
+    use crate::tui::action::{Fetch, ServiceVerb};
+    use crate::tui::events::apply_event;
+    use crate::ui::tests::{tuner_fixture, tuner_view};
     use crossterm::event::KeyModifiers;
 
     /// Same constructor values as `ui::tests::fixture`; history is reset because `App::new`
@@ -239,46 +252,153 @@ mod tests {
         assert!(!app.should_quit);
     }
 
-    /// Verifies: REQ-ARCH-007/AC1 — 5a04cbe main.rs:387 (Tab cycles tuner pages)
+    /// Verifies: REQ-TUI-005/AC1, REQ-TUI-004/AC4
     #[test]
     fn route_key_tuner_tab_cycles_pages_and_resets_selection() {
-        let mut app = app();
-        app.show_tuner = true;
-        app.tuner_page = 2;
-        app.tuner_selected = 3;
+        let mut app = tuner_fixture(None);
+        app.panels.tuner.page = 3;
+        app.panels.tuner.selected = 2;
         press(&mut app, KeyCode::Tab);
-        assert_eq!((app.tuner_page, app.tuner_selected), (0, 0));
+        assert_eq!((app.panels.tuner.page, app.panels.tuner.selected), (0, 0));
         press(&mut app, KeyCode::Tab);
-        assert_eq!(app.tuner_page, 1);
+        assert_eq!(app.panels.tuner.page, 1);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.screen, Screen::Overview);
     }
 
-    /// Verifies: REQ-ARCH-007/AC1 — 5a04cbe main.rs:427-463 (Enter applies the tuner to the active section)
+    /// Verifies: REQ-TUI-004/AC3, REQ-TUI-013/AC1
     #[test]
-    fn route_key_tuner_enter_applies() {
-        let mut app = app();
-        app.show_tuner = true;
-        app.router_ini = Some("/tmp/router-test.ini".into());
+    fn route_key_tuner_enter_applies_only_the_changed_params_after_y() {
+        let mut app = tuner_fixture(None);
+        assert!(press(&mut app, KeyCode::Enter).is_none(), "nothing changed");
+        press(&mut app, KeyCode::Right); // ngl 33 -> 34
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Delete); // ctx_size -> default
         let asked = press(&mut app, KeyCode::Enter);
         match confirmed(&mut app, asked) {
-            Some(Action::ApplyTuner { section, kv }) => {
-                assert_eq!(section, "A_STD");
-                assert_eq!(kv.len(), 14);
-                assert_eq!(kv[0], ("ngl".to_string(), "33".to_string()));
-                assert_eq!(kv[1], ("ctx-size".to_string(), "8192".to_string()));
+            Some(Action::ApplyTuner {
+                profile,
+                params,
+                resident,
+            }) => {
+                assert_eq!((profile.as_str(), resident), ("A_STD", true));
+                let got: Vec<_> = params.into_iter().collect();
+                assert_eq!(
+                    got,
+                    [
+                        ("ctx_size".to_string(), None),
+                        ("ngl".to_string(), Some(34.into()))
+                    ]
+                );
             }
             _ => panic!("expected ApplyTuner"),
         }
-        assert!(!app.show_tuner);
     }
 
-    /// Verifies: REQ-ARCH-007/AC1 — 5a04cbe main.rs:427-441 (no router_ini: refuse, no action)
+    /// Verifies: REQ-TUI-004/AC3
     #[test]
-    fn route_key_tuner_enter_without_router_ini_refuses() {
+    fn route_key_tuner_read_only_refuses_every_change_with_the_reason() {
+        let why = "read-only: a v1 config; run `lazyllama config migrate` first";
+        let mut app = tuner_fixture(Some(why));
+        for code in [
+            KeyCode::Right,
+            KeyCode::Delete,
+            KeyCode::Enter,
+            KeyCode::Char('b'),
+        ] {
+            app.panels.tuner.messages.clear();
+            assert!(press(&mut app, code).is_none(), "{code:?}");
+            assert_eq!(app.panels.tuner.messages, [why], "{code:?}");
+        }
+        assert!(app.panels.tuner.edits.is_empty());
+        assert!(app.panels.tuner.naming.is_none());
+        assert!(app.pending_disruption.is_none());
+    }
+
+    /// Verifies: REQ-TUI-004/AC2
+    #[test]
+    fn route_key_tuner_a_disabled_control_does_not_change() {
+        let mut app = tuner_fixture(None);
+        app.panels.tuner.page = 2; // draft_model is first and not supported
+        press(&mut app, KeyCode::Right);
+        assert!(app.panels.tuner.edits.is_empty());
+        assert!(app.panels.tuner.messages[0].contains("draft_model capability"));
+    }
+
+    /// Verifies: REQ-PROF-006/AC1, REQ-PROF-006/AC2
+    #[test]
+    fn route_key_tuner_derives_a_baseline_and_lists_what_stayed_on() {
+        let mut app = tuner_fixture(None);
+        press(&mut app, KeyCode::Char('b'));
+        for c in "A-bx".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Backspace);
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            Some(Action::DeriveBaseline { profile, new_id })
+                if profile == "A_STD" && new_id == "A-b"
+        ));
+        app.apply_view(ViewReply::Derived(Ok(serde_json::json!({
+            "profile": "A_STD", "derived": "A-b",
+            "not_expressed": [{ "param": "async_cpu", "reason": "not listed" }],
+        }))));
+        let said = app.panels.tuner.messages.join("\n");
+        assert!(said.contains("NOT switched off"), "{said}");
+        assert!(said.contains("async_cpu: not listed"), "{said}");
+    }
+
+    /// Verifies: REQ-TUI-003/AC1, REQ-TUI-005/AC1
+    #[test]
+    fn the_screens_fetch_when_opened_on_r_and_when_something_changed() {
         let mut app = app();
-        app.show_tuner = true;
-        app.router_ini = None;
-        assert!(press(&mut app, KeyCode::Enter).is_none());
-        assert!(app.logs.back().unwrap().contains("refusing to apply"));
+        for (code, screen, what) in [
+            (KeyCode::F(2), Screen::Runtime, Fetch::Runtimes),
+            (KeyCode::F(3), Screen::Models, Fetch::Models),
+            (
+                KeyCode::F(4),
+                Screen::Tuner,
+                Fetch::Tuner(Some("A_STD".into())),
+            ),
+        ] {
+            for key in [code, KeyCode::Char('r')] {
+                assert!(matches!(press(&mut app, key), Some(Action::Fetch(f)) if f == what));
+                assert_eq!(app.screen, screen);
+            }
+            assert_eq!(app.take_refetch(), None, "nothing changed yet");
+            apply_event(&mut app, Event::LogLine("a line".into()));
+            assert_eq!(app.take_refetch(), None);
+            apply_event(
+                &mut app,
+                Event::LogLine("config reloaded: revision 2".into()),
+            );
+            assert_eq!(app.take_refetch(), Some(what));
+        }
+        press(&mut app, KeyCode::F(1));
+        apply_event(&mut app, Event::ActiveModelSet("B".into()));
+        assert_eq!(app.take_refetch(), None, "the dashboard fetches nothing");
+        assert!(matches!(
+            press(&mut app, KeyCode::Char('t')),
+            Some(Action::Fetch(Fetch::Tuner(_)))
+        ));
+        assert_eq!(app.screen, Screen::Tuner);
+    }
+
+    /// Verifies: REQ-TUI-004/AC3, REQ-ERR-005/AC1
+    #[test]
+    fn a_refused_apply_is_shown_and_logged_and_a_late_view_is_dropped() {
+        let mut app = tuner_fixture(None);
+        press(&mut app, KeyCode::Right);
+        app.apply_view(ViewReply::Applied(Err("written but NOT applied".into())));
+        assert_eq!(app.panels.tuner.messages, ["written but NOT applied"]);
+        assert!(app.logs.back().unwrap().contains("TUNER ERROR: written"));
+        assert_eq!(app.panels.tuner.edits.len(), 1, "the edit is kept");
+        press(&mut app, KeyCode::Char('p')); // now asks for B
+        app.apply_view(ViewReply::Tuner {
+            asked: Some("A_STD".into()),
+            result: Ok(tuner_view(None)),
+        });
+        assert!(app.panels.tuner.view.is_none(), "a late answer for A_STD");
     }
 
     /// Verifies: REQ-ARCH-007/AC1 — 5a04cbe main.rs:573-583 (Enter sends, history capped at 10)

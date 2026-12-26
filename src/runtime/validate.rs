@@ -168,6 +168,26 @@ fn check_param(name: &str, value: &toml::Value, caps: &CapabilitySet, out: &mut 
     }
 }
 
+/// Whether the runtime can take `spec` at all, by the rules of `check_param`. `Ok` is the flag
+/// spelling that would be written (`None` for an env param); `Err` is the reason to show.
+pub fn param_support(
+    spec: &'static ParamSpec,
+    caps: &CapabilitySet,
+) -> Result<Option<&'static str>, String> {
+    if let Some(cap) = spec.capability.filter(|c| !caps.has(c)) {
+        return Err(missing(cap, caps));
+    }
+    let FlagSpec::Flag(primary) = spec.flag else {
+        return Ok(None);
+    };
+    let flag =
+        resolved::spelling(spec, primary, Some(caps)).map_err(|_| not_listed(primary, caps))?;
+    if spec.capability.is_none() && !caps.is_live(flag) {
+        return Err(not_listed(flag, caps));
+    }
+    Ok(Some(flag))
+}
+
 fn not_listed(flag: &str, caps: &CapabilitySet) -> String {
     if caps.is_removed(flag) {
         format!("{flag} is listed in the runtime's help only as a removed argument")

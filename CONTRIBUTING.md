@@ -25,12 +25,12 @@ src/
  ├ proxy/             {mod, routes, auth, ensure, envelope, streaming, body_guard, inflight, openai, health}.rs  control API :8765
  ├ model/             oracle.rs, hotswap.rs, interrogate.rs, discovery.rs
  ├ telemetry/         {system, gpu, nvidia_smi, hw_poller, port_audit, error}.rs
- ├ service/           {systemd, journal, preflight, tuner_apply, error}.rs
+ ├ service/           {systemd, journal, preflight, error}.rs
  ├ process/           {table, identity, target, signal, runtime_tree, error}.rs
  └ tui/
     ├ run.rs          run_client (the `tui` command), terminal setup, the event pump
     ├ bridge.rs       daemon events → Event; reconnects; the only producer besides keys
-    ├ offline.rs      the OFFLINE screen; screens.rs: F6 Processes, F7 Logs
+    ├ offline.rs      the OFFLINE screen; screens.rs: F6 Processes, F7 Logs; modes/{runtime,models,tuner}: F2-F4
     ├ events.rs       fold an Event into App
     ├ input.rs        key poller
     ├ keys.rs         route_key: picks the active mode, fixed precedence
@@ -39,7 +39,7 @@ src/
     ├ state/          App and shared state
     ├ widgets/        drawing pieces used by more than one screen
     └ modes/          one folder per screen, each with {mod, keys, panel}.rs
-        dashboard  hotswap  tuner  inspectors  console  help  search   (search has no panel.rs)
+        dashboard  hotswap  tuner  runtime  models  inspectors  console  help  search   (search has no panel.rs)
 ```
 
 Other top-level files under `src/` (`app.rs`, `auth.rs`, `config_v1.rs`, `control_api.rs`, `gpu.rs`,
@@ -63,7 +63,7 @@ the `.snap` files.
 ```
 
 A `keys.rs` only reads state and returns an `Action`. A `panel.rs` only draws. Side effects live in
-`dispatch.rs` and the work modules. Key precedence is fixed: pending kill confirm, inspectors, tuner,
+`dispatch.rs` and the work modules. Key precedence is fixed: pending kill confirm, the F2-F4 and F7 screens, inspectors,
 console (hot-swap deck, then input line), help, search, dashboard.
 
 ### CI guards

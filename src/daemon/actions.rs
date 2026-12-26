@@ -1,5 +1,5 @@
 //! Admin routes that act on the host: today's TUI actions, moved into the daemon with the
-//! same behavior (process signals, tuner apply, hot-swap, crash dump). Results arrive as log
+//! same behavior (process signals, hot-swap, crash dump). Results arrive as log
 //! lines on the event stream, as they did in the TUI's log pane.
 use super::admin::AdminCtx;
 use crate::events::Event;
@@ -20,15 +20,10 @@ pub struct ProcessRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TunerApply {
-    pub section: String,
-    pub kv: Vec<(String, String)>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HotSwap {
     pub model: String,
-    /// The tuner's "use the router key" toggle (external mode); managed mode always uses it.
+    /// Send the router its own key on the direct call (external mode, loopback only); managed
+    /// mode always does.
     pub use_key: bool,
 }
 
@@ -46,6 +41,7 @@ pub struct Upstream {
     pub infer_bearer: Option<String>,
     pub managed: bool,
     pub service_name: String,
+    /// The operator's own preset of a v1 config; no action writes it.
     pub router_ini: Option<String>,
 }
 
@@ -53,7 +49,6 @@ pub fn routes() -> axum::Router<Arc<AdminCtx>> {
     axum::Router::new()
         .route("/admin/processes", get(processes))
         .route("/admin/processes/{pid}/{verb}", post(signal))
-        .route("/admin/tuner/apply", post(tuner_apply))
         .route("/admin/hotswap", post(hot_swap))
         .route("/admin/crash-dump", post(crash_dump))
 }
@@ -128,62 +123,6 @@ async fn signal(
     .unwrap_or_else(|e| format!(">>> PROCESS: signal task failed: {e}"));
     log(&ctx, line.clone());
     Json(serde_json::json!({ "accepted": true, "result": line })).into_response()
-}
-
-/// `POST /admin/tuner/apply`: write the preset section, then restart the runtime through its
-/// owner (managed: the daemon's child; external: the unit).
-async fn tuner_apply(State(ctx): State<Arc<AdminCtx>>, Json(t): Json<TunerApply>) -> Response {
-    log(
-        &ctx,
-        format!(
-            ">>> TUNER: writing {} keys to [{}] in router.ini...",
-            t.kv.len(),
-            t.section
-        ),
-    );
-    let ini = std::path::PathBuf::from(ctx.upstream.router_ini.clone().unwrap_or_default());
-    if ctx.upstream.managed {
-        let path = ini.to_string_lossy().to_string();
-        match crate::storage::router_ini::upsert_file(&path, &t.section, &t.kv).await {
-            crate::storage::router_ini::Upsert::Written => {
-                log(
-                    &ctx,
-                    format!(
-                        ">>> TUNER: [{}] updated. Restarting the runtime...",
-                        t.section
-                    ),
-                );
-                if let Some(rt) = &ctx.runtime {
-                    let (rt, shared) = (rt.clone(), ctx.shared.clone());
-                    tokio::spawn(async move {
-                        if let Err(e) = rt.restart().await {
-                            shared.log(format!(">>> TUNER ERROR: runtime restart failed: {e}"));
-                        }
-                    });
-                }
-            }
-            crate::storage::router_ini::Upsert::SectionMissing => log(
-                &ctx,
-                format!(
-                    ">>> TUNER ERROR: section [{}] not found in router.ini",
-                    t.section
-                ),
-            ),
-            crate::storage::router_ini::Upsert::ReadFailed => {
-                log(&ctx, format!(">>> TUNER ERROR: cannot read {path}"))
-            }
-            crate::storage::router_ini::Upsert::WriteFailed => {
-                log(&ctx, format!(">>> TUNER ERROR: cannot write {path}"))
-            }
-        }
-        return accepted();
-    }
-    let tx = ctx.events_tx.clone();
-    let svc = ctx.upstream.service_name.clone();
-    tokio::spawn(crate::service::tuner_apply::apply(
-        ini, t.section, t.kv, svc, tx,
-    ));
-    accepted()
 }
 
 /// `POST /admin/hotswap`: today's hot-swap, unchanged (BD-19 stays until P6).

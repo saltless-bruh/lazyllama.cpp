@@ -68,11 +68,29 @@ pub enum Event {
     Offline(Vec<String>),
     /// Client side: (re)attached to the daemon.
     Online(Box<crate::daemon::admin::SessionInfo>),
+    /// Client side: the daemon's answer to a screen's request or to a tuner action.
+    View(Box<ViewReply>),
     /// A background failure the operator must see (REQ-ERR-005/AC1)
     Error {
         source: String,
         message: String,
     },
+}
+
+/// What the daemon answered; `Err` holds its message.
+#[derive(Debug)]
+pub enum ViewReply {
+    Runtimes(Result<serde_json::Value, String>),
+    Models(Result<serde_json::Value, String>),
+    /// `asked` is the profile that was asked for, so a late answer is not shown.
+    Tuner {
+        asked: Option<String>,
+        result: Result<serde_json::Value, String>,
+    },
+    /// `POST /admin/profile/{id}/params`.
+    Applied(Result<serde_json::Value, String>),
+    /// `POST /admin/profile/derive-baseline`.
+    Derived(Result<serde_json::Value, String>),
 }
 
 /// How a model load ended.

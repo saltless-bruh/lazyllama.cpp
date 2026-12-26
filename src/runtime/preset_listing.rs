@@ -33,7 +33,7 @@ fn normal(caps: &CapabilitySet, key: &str, value: &str) -> (String, String) {
 
 /// Keys and values of one model: the `[*]` defaults and then its own section. Keys are
 /// canonical before the two are merged, as the router maps them to options before it cascades.
-fn section_of(caps: &CapabilitySet, ini: &str, id: &str) -> BTreeMap<String, String> {
+pub(super) fn section_of(caps: &CapabilitySet, ini: &str, id: &str) -> BTreeMap<String, String> {
     let (mut globals, mut own) = (BTreeMap::new(), BTreeMap::new());
     let mut current = "";
     for line in ini.lines().map(str::trim) {
