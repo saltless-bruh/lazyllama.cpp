@@ -27,13 +27,38 @@ pub fn binary() -> &'static str {
     env!("CARGO_BIN_EXE_lazyllama")
 }
 
-/// Bind `127.0.0.1:0`, read the port, release it.
+/// A free loopback port below the ephemeral range, handed out once in this test process, so
+/// that neither a `bind(0)` nor a client socket can take it between selection and use.
 pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("bind 127.0.0.1:0")
-        .local_addr()
-        .expect("local addr")
-        .port()
+    // the first test port: above the live ports 8080 and 8765
+    const FIRST: u16 = 10_000;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .expect("read the ephemeral port range");
+    let ephemeral: u16 = range
+        .split_whitespace()
+        .next()
+        .expect("a low bound")
+        .parse()
+        .expect("a port number");
+    assert!(
+        ephemeral > FIRST,
+        "no room for test ports: the ephemeral range starts at {ephemeral}"
+    );
+    let len = u64::from(ephemeral - FIRST);
+    // test processes that run at the same time start in different places
+    let start = u64::from(std::process::id()) * 100;
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            n < len,
+            "no free test port in {FIRST}..{ephemeral}: all were tried once"
+        );
+        let port = FIRST + ((start + n) % len) as u16;
+        if port_is_free(port) {
+            return port;
+        }
+    }
 }
 
 pub fn port_is_free(port: u16) -> bool {
