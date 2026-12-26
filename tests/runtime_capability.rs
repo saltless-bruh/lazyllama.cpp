@@ -666,4 +666,6 @@ async fn the_api_probe_does_not_go_through_a_configured_proxy() {
     let asked = hits.load(std::sync::atomic::Ordering::SeqCst);
     assert_eq!(asked, 0, "the proxy was asked: {said}");
     assert!(out.status.success(), "{said}");
+    // a child that ran no test would also ask no proxy
+    assert!(said.contains("test result: ok. 1 passed"), "{said}");
 }

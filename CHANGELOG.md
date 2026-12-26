@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows
   with T4.19.
 
 ### Fixed
+- `config.pending_restart` dropped a changed `preset_globals` key after a reload of a profile
+  that sets the key itself, although the listing could not show that the router had read the new
+  preset (REQ-CFG-011/AC3).
 - The process screen's terminate and kill did not protect the runtime that the daemon itself
   starts in managed mode. They now refuse every process of the daemon's own tree (REQ-PROC-005).
 - A reload listed only a helper's `port` and `model` as pending. It now lists each changed helper

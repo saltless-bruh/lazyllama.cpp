@@ -2123,3 +2123,28 @@ async fn a_failed_reread_keeps_the_preset_globals_pending() {
     set_threads(&w, None);
     assert_eq!(pending(&w).await, serde_json::json!([]));
 }
+
+/// A profile of `r1` whose own `threads` wins over the preset global.
+const OWN_THREADS: &str = "[profiles.X_MOE]\nruntime = \"r1\"\nmodel = \"@DIR@/models/m1.gguf\"\n\
+                           ctx_size = 1024\nthreads = 5\n";
+
+/// Verifies: REQ-CFG-011/AC3
+///
+/// The applied profile sets the changed global itself, so its listing looks the same whether the
+/// router read the preset or not. Only another model can show it.
+#[tokio::test]
+async fn preset_globals_that_the_applied_model_overrides_need_another_model_as_proof() {
+    for (ignore, left) in [
+        (
+            "ignore_reload = true\n",
+            serde_json::json!(["runtimes.r1.preset_globals"]),
+        ),
+        ("", serde_json::json!([])),
+    ] {
+        let w = world_full(ignore, OWN_THREADS, "").await;
+        assert_eq!(apply_profile(&w, "M1"), Some(0));
+        set_threads(&w, Some(3));
+        assert_eq!(apply_profile(&w, "X_MOE"), Some(0), "{ignore:?}");
+        assert_eq!(pending(&w).await, left, "{ignore:?}");
+    }
+}

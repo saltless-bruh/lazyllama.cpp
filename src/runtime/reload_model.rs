@@ -5,9 +5,10 @@
 use super::capability::CapabilitySet;
 use super::instances::{Instances, LoadPath, ResidentUnit};
 use super::preset;
-use super::preset_listing::confirm;
+use super::preset_listing::{confirm, globals_shown};
 use super::router::{UnitState, load_via_router, parse_models};
 use super::switch::{SwitchError, Target, failed};
+use crate::config::ConfigV2;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -145,16 +146,16 @@ impl Instances {
                 id,
                 before.as_deref().unwrap_or_default(),
                 &written,
-            ),
+            )
+            .map(|()| l),
             Err(e) => Err(e),
         };
-        let Err(why) = checked else {
-            // the router holds the new `[*]` keys now, without a new start (REQ-CFG-011/AC3)
-            if let Some(def) = cfg.runtimes.get(&unit.runtime) {
-                let identity = &self.shared.identity;
-                identity.preset_reread(&unit.runtime, &def.preset_globals);
+        let why = match checked {
+            Ok(listing) => {
+                self.record_globals(&cfg, unit, &caps, &listing, &written);
+                return Ok(());
             }
-            return Ok(());
+            Err(why) => why,
         };
         let back = match &before {
             Some(old) => self.put_back(&caps, unit, id, &written, old).await,
@@ -170,6 +171,30 @@ impl Instances {
             "the router did not take the new preset; run `lazyllama service restart`",
             format!("{why}; {router}, and the model may have been unloaded"),
         ))
+    }
+
+    /// The router holds the new `[*]` keys now, without a new start (REQ-CFG-011/AC3). They
+    /// are recorded only when its listing proves it: else they stay pending.
+    fn record_globals(
+        &self,
+        cfg: &ConfigV2,
+        unit: &ResidentUnit,
+        caps: &CapabilitySet,
+        listing: &Value,
+        written: &str,
+    ) {
+        let identity = &self.shared.identity;
+        let held = identity
+            .last_start()
+            .filter(|l| l.runtime == unit.runtime)
+            .and_then(|l| l.def);
+        let (Some(held), Some(now)) = (held, cfg.runtimes.get(&unit.runtime)) else {
+            return;
+        };
+        let (held, now) = (&held.preset_globals, &now.preset_globals);
+        if globals_shown(caps, listing, written, held, now) {
+            identity.preset_reread(&unit.runtime, now);
+        }
     }
 
     /// Write `old` again and have the router read it. `true` when its listing shows it.

@@ -34,7 +34,7 @@ not apply. A listed profile key needs no daemon restart: `profile apply` gives i
 Of the active runtime it names `server`, `env`, `preset_globals` and `capability_overrides`
 while the process holds other values. A restart takes all four. `preset_globals` are also taken,
 with no restart, when the router reads a new preset (`profile apply`, or the tuner) and confirms
-it. The active runtime is the one that runs now, also after `runtime use`; before a start it is
+it. They stay listed when the listing cannot show it: each model of it sets the changed key itself. The active runtime is the one that runs now, also after `runtime use`; before a start it is
 `daemon.default_runtime`. In external mode the daemon starts no runtime, reads each runtime table
 as it is now, and lists no `runtimes.*` setting. For the other runtime keys use the table.
 `profile apply` and `runtime use` need managed mode: in external mode

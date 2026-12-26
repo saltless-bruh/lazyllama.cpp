@@ -4,7 +4,7 @@
 //! runtime's own (INV-02).
 use super::capability::CapabilitySet;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The router adds these for the child itself and leaves them out of the listing.
 const STRIPPED: [&str; 4] = ["host", "port", "alias", "tags"];
@@ -51,6 +51,55 @@ pub(super) fn section_of(caps: &CapabilitySet, ini: &str, id: &str) -> BTreeMap<
     globals.extend(own);
     globals.retain(|k, _| !STRIPPED.contains(&k.as_str()));
     globals
+}
+
+/// The keys that `id`'s own section of `ini` sets, as the router lists them.
+fn own_keys(caps: &CapabilitySet, ini: &str, id: &str) -> BTreeSet<String> {
+    let mut current = "";
+    let mut keys = BTreeSet::new();
+    for line in ini.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            current = name;
+        } else if let Some((k, v)) = line.split_once('=')
+            && current == id
+        {
+            keys.insert(normal(caps, k.trim(), v.trim()).0);
+        }
+    }
+    keys
+}
+
+/// Does the listing prove that the router has every `[*]` key of `written` that differs from
+/// what it `held`? Only a model whose own section does not set the key can show that: for one
+/// that sets it, the old and the new preset look the same.
+pub(super) fn globals_shown(
+    caps: &CapabilitySet,
+    listing: &Value,
+    written: &str,
+    held: &BTreeMap<String, String>,
+    now: &BTreeMap<String, String>,
+) -> bool {
+    let canonical = |globals: &BTreeMap<String, String>| -> BTreeMap<String, String> {
+        globals.iter().map(|(k, v)| normal(caps, k, v)).collect()
+    };
+    let (held, now) = (canonical(held), canonical(now));
+    // the values as the file has them
+    let file = section_of(caps, written, "*");
+    let models = listing["data"].as_array().map_or(&[][..], Vec::as_slice);
+    let shows = |key: &String| {
+        models.iter().any(|m| {
+            let (Some(id), Some(preset)) = (m["id"].as_str(), m["status"]["preset"].as_str())
+            else {
+                return false;
+            };
+            !own_keys(caps, written, id).contains(key)
+                && section_of(caps, preset, id).get(key) == file.get(key)
+        })
+    };
+    held.keys()
+        .chain(now.keys())
+        .filter(|k| held.get(*k) != now.get(*k) && !STRIPPED.contains(&k.as_str()))
+        .all(shows)
 }
 
 /// Does the listing show the preset of `id` as `written`, without the keys that were removed?
