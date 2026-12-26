@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- The API capability probe of a runtime went through an `HTTP_PROXY` or `ALL_PROXY` of the
+  environment. It now asks the runtime directly (REQ-RT-003).
 - `config.pending_restart` follows `preset_globals` that the router took with a reread preset,
   and lists no `runtimes.*` setting in external mode, where the status reads the new values at
   once (REQ-CFG-011/AC3).

@@ -304,10 +304,8 @@ fn api_cap(present: bool, evidence: String) -> Capability {
 /// `status`), `GET /metrics` shows the metrics endpoint. Read only: nothing is loaded.
 pub async fn probe_api(base: &reqwest::Url) -> ApiCaps {
     let mut out = BTreeMap::new();
-    let Ok(http) = reqwest::Client::builder()
-        .timeout(Duration::from_millis(STARTUP_MS))
-        .build()
-    else {
+    // no proxy from the environment: the probe is of a loopback runtime
+    let Ok(http) = super::health::loopback_client() else {
         return ApiCaps(out);
     };
     let get = |path: &str| {
@@ -315,7 +313,8 @@ pub async fn probe_api(base: &reqwest::Url) -> ApiCaps {
         let http = http.clone();
         async move {
             let url = url.map_err(|e| e.to_string())?;
-            http.get(url).send().await.map_err(|e| e.to_string())
+            let request = http.get(url).timeout(Duration::from_millis(STARTUP_MS));
+            request.send().await.map_err(|e| e.to_string())
         }
     };
     match get("/models").await {

@@ -614,3 +614,56 @@ fn turboquant_kv_is_never_guessed_from_help() {
         Provenance::Override
     );
 }
+
+const PROXY_CHILD: &str = "LAZYLLAMA_TEST_PROBE_CHILD";
+
+/// The half of the proxy test that runs in a child process, whose environment names a proxy.
+/// Without `PROXY_CHILD` set (a normal test run) it does nothing.
+#[tokio::test]
+async fn proxy_child_probes_the_api() {
+    let Ok(base) = std::env::var(PROXY_CHILD) else {
+        return;
+    };
+    let caps = probe_api(&reqwest::Url::parse(&base).unwrap()).await;
+    let load = caps.get("model_load_api").unwrap();
+    assert!(load.present, "{:?}", load.evidence);
+}
+
+/// Verifies: REQ-RT-003/AC1
+///
+/// A proxy that the environment names is not asked, so it cannot change what the probe of a
+/// loopback runtime finds.
+#[tokio::test]
+async fn the_api_probe_does_not_go_through_a_configured_proxy() {
+    use fake_llama_server::{Scenario, spawn};
+    let fake = spawn(Scenario::default().with_model("A", true)).await;
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", proxy.local_addr().unwrap());
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = hits.clone();
+    tokio::spawn(async move {
+        while let Ok((connection, _)) = proxy.accept().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            drop(connection);
+        }
+    });
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args(["--exact", "proxy_child_probes_the_api", "--nocapture"])
+        .env(PROXY_CHILD, fake.base_url())
+        .env("HTTP_PROXY", &url)
+        .env("http_proxy", &url)
+        .env("ALL_PROXY", &url)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .env_remove("REQUEST_METHOD")
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(60), child.output())
+        .await
+        .expect("the child never ended")
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    let asked = hits.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(asked, 0, "the proxy was asked: {said}");
+    assert!(out.status.success(), "{said}");
+}
