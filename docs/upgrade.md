@@ -41,7 +41,7 @@ it has no effect. Edit the profiles. To roll back, restore `config.toml.v1.bak` 
    `[upstream]` in the new file. Give the daemon that variable, or make the file mode 0600.
 4. Restart the daemon.
 
-In managed mode, stop after step 2: the daemon makes its own key.
+In managed mode, skip step 3: the daemon makes its own key.
 
 ## The tuner no longer edits router.ini (v0.4)
 
