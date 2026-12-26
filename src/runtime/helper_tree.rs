@@ -19,12 +19,7 @@ fn alive(pid: u32) -> bool {
 /// of this helper's tree. Another local process on the port must not get the helper's key.
 pub(super) async fn owns_port(running: &Running) -> Result<(), String> {
     let port = running.port();
-    let holders = health::loopback_holders(port).await;
-    if holders.is_empty() {
-        return Err(format!(
-            "the process that listens on port {port} cannot be determined"
-        ));
-    }
+    let holders = health::loopback_holders(port).await?;
     let tree = tree_of(running.pid());
     match holders.iter().find(|p| !tree.contains(p) || !alive(**p)) {
         Some(pid) => Err(format!(

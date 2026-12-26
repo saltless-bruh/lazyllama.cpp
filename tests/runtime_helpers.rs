@@ -249,19 +249,23 @@ impl Site {
     }
 
     fn start(self, o_env: &str, helpers: &str) -> Run {
-        let config = self.config(o_env, helpers);
         let path = format!(
             "{}:{}",
             self.smi.0.display(),
             std::env::var("PATH").unwrap_or_default()
         );
+        self.start_on_path(o_env, helpers, &path)
+    }
+
+    fn start_on_path(self, o_env: &str, helpers: &str, path: &str) -> Run {
+        let config = self.config(o_env, helpers);
         let state = self.root.0.join("state").display().to_string();
         let data = self.root.0.join("data").display().to_string();
         let d = DaemonProc::start_config(
             self.control,
             &config,
             &[
-                ("PATH", &path),
+                ("PATH", path),
                 ("XDG_STATE_HOME", &state),
                 ("XDG_DATA_HOME", &data),
             ],
@@ -404,6 +408,7 @@ async fn helper_argv_and_env_have_no_gpu() {
         ("--host", "127.0.0.1"),
         ("--port", &p1.to_string()),
         ("--n-gpu-layers", "0"),
+        ("--device", "none"),
         ("--threads", "3"),
         ("--ctx-size", "512"),
         ("--api-key-file", &key.display().to_string()),
@@ -416,6 +421,7 @@ async fn helper_argv_and_env_have_no_gpu() {
     assert!(rank_argv.iter().any(|a| a == "--rerank"), "{rank_argv:?}");
     assert_eq!(value_of(&rank_argv, "--pooling"), Some("rank"));
     assert_eq!(value_of(&rank_argv, "--n-gpu-layers"), Some("0"));
+    assert_eq!(value_of(&rank_argv, "--device"), Some("none"));
     assert!(!rank_argv.iter().any(|a| a == "--threads"), "{rank_argv:?}");
     for pid in [server, rank_server] {
         let env = run.site.h.env_of(pid);
@@ -1162,4 +1168,106 @@ async fn a_changed_runtime_of_a_running_helper_is_pending_until_it_starts_again(
     .await;
     let now = run.status().await;
     assert!(!pending(&now).contains(ENTRY), "{now}");
+}
+
+/// Verifies: REQ-RT-023/AC2
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_runtime_without_the_device_option_is_started_and_the_log_says_what_it_can_use() {
+    let help = without_option(&upstream("help.txt"), "--device");
+    let site = Site::new(Opts {
+        help: &help,
+        ..PLAIN
+    });
+    let helpers = one_embed(&site, free_port());
+    let run = site.start("", &helpers);
+    run.ready("embed").await;
+    let (_, argv) = run.site.h.start_of("embed").unwrap();
+    assert!(!argv.iter().any(|a| a == "--device"), "{argv:?}");
+    assert_eq!(value_of(&argv, "--n-gpu-layers"), Some("0"));
+    let log = run.d.log();
+    assert!(log.contains("can use a non-CUDA GPU"), "{log}");
+}
+
+/// The helper is healthy but not ready: its status says why.
+async fn unproven(run: &Run, part: &str) {
+    let h = run
+        .helper("embed", part, |h| {
+            h["reason"].as_str().is_some_and(|r| r.contains(part))
+        })
+        .await;
+    assert_eq!(h["state"], "starting", "{h}");
+    let why = h["reason"].as_str().unwrap();
+    assert!(
+        !why.contains(&run.site.root.0.display().to_string()) && !why.contains("/usr"),
+        "a host path: {why}"
+    );
+}
+
+/// Verifies: REQ-RT-023/AC3
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_ss_is_named_while_the_helper_waits() {
+    let site = Site::new(PLAIN);
+    let helpers = one_embed(&site, free_port());
+    // the daemon start wants the three tools to be there; this `ss` cannot be run, as its
+    // interpreter is missing, and no other one is on the PATH
+    for (tool, script) in [
+        ("journalctl", "#!/bin/sh\nexit 1\n"),
+        ("systemctl", "#!/bin/sh\nexit 1\n"),
+        ("ss", "#!/nonexistent/sh\n"),
+    ] {
+        let file = site.smi.0.join(tool);
+        std::fs::write(&file, script).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = site.smi.0.display().to_string();
+    let run = site.start_on_path("", &helpers, &path);
+    unproven(&run, "`ss` cannot be run").await;
+}
+
+/// Verifies: REQ-RT-023/AC3
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ss_that_hangs_is_cut_off_and_named() {
+    let site = Site::new(PLAIN);
+    let helpers = one_embed(&site, free_port());
+    let ss = site.smi.0.join("ss");
+    std::fs::write(&ss, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
+    std::fs::set_permissions(&ss, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = site.start("", &helpers);
+    unproven(&run, "`ss` did not answer").await;
+}
+
+/// Verifies: REQ-RT-023/AC3, REQ-ERR-004/AC2
+///
+/// `/health` answered, so the end is not reported as an unhealthy helper: the reason names the
+/// other process, while it waits, at its end and in the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_a_helper_behind_another_listener_names_that_listener() {
+    let timing = Timing {
+        load_budget: Duration::from_secs(3),
+        ..FAST
+    };
+    let mut d = direct("no_listen = true\n", timing);
+    let port = d.until("started", |s| s.pid.is_some()).await.port;
+    until("the start record", String::new, async || {
+        (!d.rt.starts().is_empty()).then_some(())
+    })
+    .await;
+    let other = squat(port);
+    let Some(Event::TaskFailed { error, .. }) = d.events.recv().await else {
+        panic!("no task failure");
+    };
+    d.shared.helpers.stop_all().await;
+    other.abort();
+    let mine = format!("served by pid {}", std::process::id());
+    assert!(error.contains(&mine), "{error}");
+    assert!(!error.contains("did not become healthy"), "{error}");
+    let log = d.shared.recent_logs();
+    let said = log
+        .iter()
+        .filter(|l| l.contains("HELPER") && l.contains(&mine));
+    assert_eq!(
+        said.count(),
+        2,
+        "once while it waits, once at its end: {log:?}"
+    );
 }

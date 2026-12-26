@@ -94,14 +94,22 @@ struct LiveTrees {
 
 /// Counts one helper process tree as alive until it is dropped.
 pub(super) struct LiveTree<'a> {
-    live: &'a watch::Sender<LiveTrees>,
+    board: &'a HelperBoard,
     id: String,
 }
 
 impl LiveTree<'_> {
     /// This tree did not end: `stop_all` reports it instead of waiting for it.
     pub(super) fn stuck(&self, pid: u32) {
-        self.live.send_modify(|l| {
+        // the status first: `stop_all` returns as soon as the tree is counted as stuck
+        self.board.set(&self.id, |s| {
+            s.state = HelperState::Unavailable;
+            s.health = None;
+            s.reason = Some(format!(
+                "its process tree (pid {pid}) did not end after SIGKILL; no new one is started"
+            ));
+        });
+        self.board.live.send_modify(|l| {
             l.stuck.insert(self.id.clone(), pid);
         });
     }
@@ -109,7 +117,7 @@ impl LiveTree<'_> {
 
 impl Drop for LiveTree<'_> {
     fn drop(&mut self) {
-        self.live.send_modify(|l| {
+        self.board.live.send_modify(|l| {
             l.count = l.count.saturating_sub(1);
             l.stuck.remove(&self.id);
         });
@@ -233,7 +241,7 @@ impl HelperBoard {
     pub(super) fn live_tree(&self, id: &str) -> LiveTree<'_> {
         self.live.send_modify(|l| l.count += 1);
         LiveTree {
-            live: &self.live,
+            board: self,
             id: id.to_string(),
         }
     }
@@ -248,12 +256,9 @@ impl HelperBoard {
         let _ = live.wait_for(|l| l.count == l.stuck.len()).await;
         let stuck = self.live.borrow().stuck.clone();
         for (id, e) in self.entries().iter_mut() {
-            match stuck.get(id) {
-                Some(pid) => {
-                    e.status.state = HelperState::Unavailable;
-                    e.status.reason = Some(format!("its process tree (pid {pid}) did not stop"));
-                }
-                None => e.status.without_process(HelperState::Stopped, None),
+            // a stuck one keeps what `LiveTree::stuck` said of it
+            if !stuck.contains_key(id) {
+                e.status.without_process(HelperState::Stopped, None);
             }
             // ignored: the file may already be gone; nothing else can be done at exit
             let _ = std::fs::remove_file(&e.key_file);
@@ -283,6 +288,13 @@ mod tests {
         let board = board();
         let tree = board.live_tree("embed");
         tree.stuck(42);
+        let now = board.get("embed").unwrap();
+        assert_eq!(
+            now.state,
+            HelperState::Unavailable,
+            "outside a shutdown too"
+        );
+        assert!(now.reason.unwrap().contains("pid 42"));
         assert_eq!(board.stop_all().await, [("embed".to_string(), 42)]);
         let after = board.get("embed").unwrap();
         assert_eq!(after.state, HelperState::Unavailable);

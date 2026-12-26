@@ -56,6 +56,12 @@ impl Helper {
             })),
         };
         let role = role_args(&self.def, &caps).map_err(needs)?;
+        if !role.iter().any(|a| a == "none") {
+            self.log(
+                "the help of its build lists no `--device none`: it can use a non-CUDA GPU for \
+                 single operations",
+            );
+        }
         let runtime_env = cfg.runtimes.get(runtime).map(|r| r.env.clone());
         let env = helper_env(
             &self.inst.daemon_env,

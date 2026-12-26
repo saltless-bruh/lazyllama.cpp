@@ -200,7 +200,8 @@ yet (T4.13). Only `capability_overrides` can set them.
 
 ## `[helpers.<id>]`
 
-A helper is an embedding or rerank model that runs on the CPU beside the chat model. In managed
+A helper is an embedding or rerank model that runs on the CPU beside the chat model ([what that
+means on a non-CUDA build](runtimes.md#helpers)). In managed
 mode the daemon starts each helper at its own start; [runtimes](runtimes.md#helpers) says how.
 **The routes `POST /v1/embeddings` and `POST /v1/rerank` do not exist yet (T4.19).** In external
 mode no helper is started, and `lazyllama status` lists each one as `unavailable`.

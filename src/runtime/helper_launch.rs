@@ -67,6 +67,10 @@ pub(super) fn role_args(def: &HelperDef, caps: &CapabilitySet) -> Result<Vec<Str
     }
     let layers = listed(caps, rt, &["--n-gpu-layers", "--gpu-layers", "-ngl"])?;
     args.extend([layers.into(), "0".into()]);
+    // no layer on a GPU still lets other backends than CUDA take single operations
+    if let Some(flag) = ["--device", "-dev"].iter().find(|f| caps.takes_none(f)) {
+        args.extend([(*flag).into(), "none".into()]);
+    }
     if let Some(n) = def.threads {
         args.extend([
             listed(caps, rt, &["--threads", "-t"])?.into(),
@@ -87,6 +91,10 @@ pub(super) fn role_args(def: &HelperDef, caps: &CapabilitySet) -> Result<Vec<Str
 fn breaks_cpu_only(caps: &CapabilitySet, name: &str, value: &str) -> bool {
     if name == GPU_ENV || OTHER_GPU_ENV.contains(&name) {
         return !value.is_empty();
+    }
+    // whether or not the help names it, as for the draft model's device
+    if name.starts_with("LLAMA_ARG_") && name.contains("DEVICE") {
+        return true;
     }
     if !name.starts_with("LLAMA_") {
         return false;
@@ -136,4 +144,61 @@ pub(super) fn helper_env(
         env,
         dropped: dropped.into_keys().collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
+    use super::*;
+    use crate::runtime::capability::from_help;
+
+    const UPSTREAM: &str =
+        include_str!("../../tests/fixtures/runtimes/upstream/8cef8201a/help.txt");
+    const CODACUS: &str =
+        include_str!("../../tests/fixtures/runtimes/codacus/27c54b4bb/llama-server.help.txt");
+
+    fn def() -> HelperDef {
+        let text = "schema_version = 2\n[runtimes.h]\ntype = \"llama.cpp\"\nserver = \"/x/a\"\n\
+                    [helpers.e]\nrole = \"embedding\"\nruntime = \"h\"\nmodel = \"/m\"\nport = 9003\n";
+        let cfg = crate::config::parse_v2(text, std::path::Path::new("c.toml"), &|_| None).unwrap();
+        cfg.helpers["e"].clone()
+    }
+
+    fn device(help: &str) -> Option<String> {
+        let args = role_args(&def(), &from_help(help, "")).unwrap();
+        let at = args.iter().position(|a| a == "--device")?;
+        args.get(at + 1).cloned()
+    }
+
+    /// Verifies: REQ-RT-023/AC2
+    #[test]
+    fn no_device_is_given_exactly_when_the_help_offers_none() {
+        assert_eq!(device(UPSTREAM).as_deref(), Some("none"));
+        assert_eq!(device(CODACUS).as_deref(), Some("none"));
+        let without = UPSTREAM.replace("-dev,  --device <", "-dev,  --devices-of <");
+        assert_eq!(device(&without), None);
+        let no_none = UPSTREAM.replacen("(none = don't", "(all = every", 1);
+        assert_eq!(device(&no_none), None);
+    }
+
+    /// Verifies: REQ-RT-023/AC2
+    #[test]
+    fn no_env_entry_gives_a_helper_a_device_back() {
+        for name in [
+            "LLAMA_ARG_DEVICE",
+            "LLAMA_ARG_SPEC_DRAFT_DEVICE",
+            "LLAMA_ARG_DEVICE_DRAFT",
+        ] {
+            let mut d = def();
+            d.process_env.insert(name.into(), "Vulkan0".into());
+            for help in [UPSTREAM, ""] {
+                let caps = from_help(help, "");
+                let refused = helper_env(&[], &BTreeMap::new(), &d, &caps);
+                assert!(refused.is_err(), "{name}");
+                let runtime_env = BTreeMap::from([(name.to_string(), "Vulkan0".to_string())]);
+                let env = helper_env(&[], &runtime_env, &def(), &caps).ok().unwrap();
+                assert_eq!(env.dropped, [name]);
+            }
+        }
+    }
 }

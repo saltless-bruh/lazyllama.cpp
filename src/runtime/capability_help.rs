@@ -272,6 +272,10 @@ pub fn from_help(help: &str, version: &str) -> CapabilitySet {
         into.extend(o.flags.iter().cloned());
     }
     set.set_flags(live, removed);
+    let offers_none = opts
+        .iter()
+        .filter(|o| !o.removed() && o.text.contains("(none = "));
+    set.set_takes_none(offers_none.flat_map(|o| o.flags.iter().cloned()).collect());
     set.set_keys(preset_keys(&opts));
     set.set_choices(flag_choices(&opts));
     set.set_build(build_line(version));

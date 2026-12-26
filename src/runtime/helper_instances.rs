@@ -228,6 +228,8 @@ impl Helper {
     async fn watch(&self, backend: &Arc<dyn Backend>, running: &Running) -> (String, bool) {
         let started = Instant::now();
         let mut ready_since = None;
+        // why an answer of `/health` was not taken as the helper's own
+        let mut unproven: Option<String> = None;
         while running.exited().is_none() {
             let verdict = backend.health(running).await;
             if running.exited().is_some() {
@@ -236,8 +238,17 @@ impl Helper {
             // an answer counts only when it is the helper's own process that gave it
             let (verdict, foreign) = match verdict {
                 Health::Healthy => match helper_tree::owns_port(running).await {
-                    Ok(()) => (Health::Healthy, None),
-                    Err(why) => (Health::Unhealthy(why.clone()), Some(why)),
+                    Ok(()) => {
+                        unproven = None;
+                        (Health::Healthy, None)
+                    }
+                    Err(why) => {
+                        if unproven.as_ref() != Some(&why) {
+                            self.log(&why);
+                        }
+                        unproven = Some(why.clone());
+                        (Health::Unhealthy(why.clone()), Some(why))
+                    }
                 },
                 unhealthy => (unhealthy, None),
             };
@@ -246,10 +257,14 @@ impl Helper {
                 ready_since.get_or_insert_with(Instant::now);
             } else if ready_since.is_none() && started.elapsed() >= self.timing.load_budget {
                 let budget = self.timing.load_budget.as_millis();
-                let why = refusal(
-                    ErrorCode::RuntimeUnhealthy,
-                    format!("it did not become healthy within {budget} ms and was ended"),
-                );
+                let why = match &unproven {
+                    Some(why) => format!(
+                        "/health answered, but {why}; it was not ready within {budget} ms and \
+                         was ended"
+                    ),
+                    None => format!("it did not become healthy within {budget} ms and was ended"),
+                };
+                let why = refusal(ErrorCode::RuntimeUnhealthy, why);
                 return (why, true);
             }
             self.set(|s| {
@@ -275,6 +290,13 @@ impl Helper {
             self.backoff.reset.store(true, Ordering::SeqCst);
             self.log("it was ready for long enough: the back-off starts again");
         }
-        (format!("exited: {}", running.wait_exit().await), false)
+        let exit = format!("exited: {}", running.wait_exit().await);
+        match unproven {
+            Some(why) => (
+                format!("{exit}; before that /health answered, but {why}"),
+                false,
+            ),
+            None => (exit, false),
+        }
     }
 }

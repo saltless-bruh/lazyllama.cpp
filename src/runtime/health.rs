@@ -33,34 +33,43 @@ pub async fn port_free(port: u16) -> Result<(), Option<u32>> {
     if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
         return Ok(());
     }
-    Err(holder_pid(&listeners(port).await))
+    Err(listeners(port).await.ok().and_then(|o| holder_pid(&o)))
 }
 
-/// The `ss -ltnp` lines of the listeners on `port`; empty when `ss` cannot tell.
-async fn listeners(port: u16) -> String {
-    let out = tokio::process::Command::new("ss")
-        .args(["-ltnpH", &format!("sport = :{port}")])
-        .output()
-        .await;
-    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+/// The `ss -ltnp` lines of the listeners on `port`, or why `ss` gave none. No host path.
+async fn listeners(port: u16) -> Result<String, String> {
+    let mut ss = tokio::process::Command::new("ss");
+    ss.args(["-ltnpH", &format!("sport = :{port}")])
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_millis(HEALTH_PROBE_MS), ss.output())
+        .await
+        .map_err(|_| format!("`ss` did not answer within {HEALTH_PROBE_MS} ms"))?
+        .map_err(|e| format!("`ss` cannot be run ({})", e.kind()))?;
+    if !out.status.success() {
+        return Err(format!("`ss` failed ({})", out.status));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The PIDs that hold a listener which a connection to `127.0.0.1:<port>` can reach. Empty
-/// when there is none, or when one of them has no PID that `ss` can tell.
-pub async fn loopback_holders(port: u16) -> Vec<u32> {
-    loopback_holder_pids(&listeners(port).await, port)
+/// The PIDs that hold a listener which a connection to `127.0.0.1:<port>` can reach. An error
+/// says why they are not all known.
+pub async fn loopback_holders(port: u16) -> Result<Vec<u32>, String> {
+    loopback_holder_pids(&listeners(port).await?, port)
 }
 
-fn loopback_holder_pids(ss: &str, port: u16) -> Vec<u32> {
+fn loopback_holder_pids(ss: &str, port: u16) -> Result<Vec<u32>, String> {
     let here = ["127.0.0.1", "0.0.0.0", "*"].map(|a| format!("{a}:{port}"));
     let reached = ss
         .lines()
         .filter(|l| l.split_whitespace().any(|f| here.iter().any(|h| h == f)));
-    reached
-        .map(holder_pid)
-        .collect::<Option<Vec<u32>>>()
-        .unwrap_or_default()
+    let pids: Option<Vec<u32>> = reached.map(holder_pid).collect();
+    match pids {
+        Some(pids) if !pids.is_empty() => Ok(pids),
+        Some(_) => Err(format!("`ss` lists no listener on port {port}")),
+        None => Err(format!(
+            "`ss` names no process for the listener on port {port}"
+        )),
+    }
 }
 
 /// The first `pid=N` in `ss -ltnp` output.
@@ -93,10 +102,11 @@ mod tests {
         let ours = line("127.0.0.1:90", r#"users:(("a",pid=7,fd=3))"#);
         let v6 = line("[::1]:90", r#"users:(("b",pid=8,fd=3))"#);
         let any = line("0.0.0.0:90", r#"users:(("c",pid=9,fd=3))"#);
-        assert_eq!(loopback_holder_pids(&format!("{ours}{v6}"), 90), [7]);
-        assert_eq!(loopback_holder_pids(&format!("{ours}{any}"), 90), [7, 9]);
-        let unknown = format!("{ours}{}", line("*:90", ""));
-        assert!(loopback_holder_pids(&unknown, 90).is_empty());
-        assert!(loopback_holder_pids(&v6, 90).is_empty());
+        let pids = |ss: &str| loopback_holder_pids(ss, 90);
+        assert_eq!(pids(&format!("{ours}{v6}")), Ok(vec![7]));
+        assert_eq!(pids(&format!("{ours}{any}")), Ok(vec![7, 9]));
+        let unknown = pids(&format!("{ours}{}", line("*:90", "")));
+        assert!(unknown.is_err_and(|e| e.contains("names no process")));
+        assert!(pids(&v6).is_err_and(|e| e.contains("lists no listener")));
     }
 }

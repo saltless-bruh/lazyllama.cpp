@@ -64,6 +64,8 @@ pub struct CapabilitySet {
     keys: BTreeMap<String, PresetKey>,
     /// The values the help gives for an option, by flag spelling.
     choices: BTreeMap<String, Vec<String>>,
+    /// Flag spellings whose help says what the value `none` does.
+    takes_none: BTreeSet<String>,
     /// The build line of `--version`, for example `9105 (8cef8201a)`.
     build: Option<String>,
     /// The whole `--version` text: the fingerprint reads the compiler and the like from it.
@@ -149,6 +151,15 @@ impl CapabilitySet {
     /// The values the help lists for `flag`; `None` when it gives no list.
     pub fn choices(&self, flag: &str) -> Option<&[String]> {
         self.choices.get(flag).map(Vec::as_slice)
+    }
+
+    /// Does the help offer the value `none` for `flag`?
+    pub fn takes_none(&self, flag: &str) -> bool {
+        self.takes_none.contains(flag)
+    }
+
+    pub(super) fn set_takes_none(&mut self, flags: BTreeSet<String>) {
+        self.takes_none = flags;
     }
 
     pub(super) fn set_choices(&mut self, choices: BTreeMap<String, Vec<String>>) {

@@ -99,13 +99,18 @@ daemon start ─▶ model readable? ─▶ flags in --help? ─▶ port free? �
   and the helper stays `unavailable` until a daemon restart.
 - The same holds for a non-empty visibility variable of another GPU backend:
   `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES`, `GPU_DEVICE_ORDINAL`, `GGML_VK_VISIBLE_DEVICES`,
-  `ONEAPI_DEVICE_SELECTOR`, `ZE_AFFINITY_MASK`. Only CUDA devices are hidden; on another build
-  the helper can still see a device, and offloads no layer to it.
+  `ONEAPI_DEVICE_SELECTOR`, `ZE_AFFINITY_MASK`, and every `LLAMA_ARG_*DEVICE*`.
+- When the help of the build lists `--device` with the value `none`, the helper gets
+  `--device none` and uses no GPU of any backend. When it does not, the helper is started
+  without it and the daemon log says so: only CUDA devices are hidden then, and such a build can
+  use a non-CUDA GPU (Vulkan, SYCL, HIP) for single operations, although no layer is on it.
 - Its key is random for each daemon start, in `$XDG_RUNTIME_DIR/lazyllama/helper-<id>.key` (0600).
 - `/v1/status.helpers.<id>` has `role`, `state`, `pid` (the guard), `port`, `health`, `restarts`
   and `reason`. The daemon log has the command line and every output line of the helper.
 - A helper is `ready` only when the process that answers on its port is one of its own. The
-  daemon asks `ss`; if `ss` cannot tell, the helper is not `ready` and `reason` says so.
+  daemon asks `ss`, for at most 2 s. If `ss` is missing, fails or names no process, or another
+  process listens, the helper is not `ready`; `reason` and the log say which, also when the
+  helper is ended at the load timeout.
 - A helper that exits, or is not `ready` within the load timeout (a fixed 300 s, not a config
   key), is started again after
   2 s, doubling to 60 s. After it was ready for longer than 60 s the delay is 2 s again.

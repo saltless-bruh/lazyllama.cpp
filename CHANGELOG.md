@@ -19,7 +19,10 @@ All notable changes to this project are documented here. The format follows
   starts in managed mode. They now refuse every process of the daemon's own tree (REQ-PROC-005).
 - The process screen refuses a helper's processes with a text that names the helper (it said
   Ctrl+K, which does not stop a helper). A helper is `ready` only when its own process answers on
-  its port, gets no visibility variable of any GPU backend, and is killed if it does not stop.
+  its port, gets no visibility variable of any GPU backend and `--device none` where the build
+  offers it (a build without it can still use a non-CUDA GPU for single operations), and is
+  killed if it does not stop. When the listener cannot be proven to be its own, the reason
+  says why (`ss` missing, failed or too slow, or another process).
   A changed runtime table that a running helper holds is listed as pending.
 - A reload listed only a helper's `port` and `model` as pending. It now lists each changed helper
   key (REQ-CFG-011/AC3).
