@@ -7,7 +7,7 @@ use crate::config::RuntimeDef;
 use crate::error::{ApiError, ErrorCode};
 use crate::events::Event;
 use crate::runtime::capability::CapabilitySet;
-use crate::runtime::external::{External, NO_BINARY, report};
+use crate::runtime::external::{External, configured, report};
 use crate::runtime::facts::RuntimeFacts;
 use crate::runtime::fingerprint::Fingerprint;
 use crate::runtime::instances::Instances;
@@ -196,10 +196,10 @@ async fn list_external(external: &External) -> Value {
         "note": external.note(),
         "unavailable_features": report(&cfg).unavailable_features,
     });
-    if cfg.default_runtime().is_none() {
+    if let Err(why) = configured(&cfg) {
         v["fingerprint"] = Value::Null;
         v["capabilities"] = Value::Null;
-        v["reason"] = json!(NO_BINARY);
+        v["reason"] = json!(why);
     }
     v
 }

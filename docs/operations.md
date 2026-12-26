@@ -28,10 +28,15 @@ port. `service start|stop|restart` run `systemctl --user <verb> <unit>` for a us
 - **Capabilities and fingerprint** are those of the configured binary: the `server` of the default
   runtime, when `runtime_process_mode = "external"` and a runtime is configured. The daemon runs only
   its `--help` and `--version` (bounded by `STARTUP_MS`, hermetic env), on the first
-  `runtime list` or crash dump and never at start, and keeps the result until the files change.
+  `runtime list`, crash dump or `profile derive-baseline` and never at start, and keeps the result
+  until the files or the runtime's `env`, overrides, `root`, `repository` or `branch` change.
+  A failed probe is not kept. `/v1/status.runtime` shows the commit and hash prefix only from a
+  probe that already ran.
   They describe **that file, not what the unit runs**: the unit may run another binary. Nothing is
   read from the unit or from a running process. They do not change which profiles are available.
   With no runtime configured, both are null and the reason says that no binary is configured.
+  With several runtimes and no `daemon.default_runtime`, the reason names that key.
+  `profile derive-baseline` works from the capabilities of the profile's configured binary.
 - **Unavailable:** `runtime_switching`, `profile_apply`, `env_control` and `pid_ownership`.
   `/v1/status.unavailable_features` and `runtime list` give each with its reason (the list is empty
   in managed mode). `runtime use` and `profile apply` are refused with `ENDPOINT_NOT_SUPPORTED`.

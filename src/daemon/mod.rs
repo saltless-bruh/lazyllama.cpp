@@ -10,6 +10,7 @@ mod preload;
 mod profile_admin;
 pub mod reload;
 pub mod runtime_admin;
+pub mod runtime_identity;
 pub mod server;
 pub mod shutdown;
 pub mod state;
@@ -75,9 +76,6 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
         shared.log(format!(">>> CONFIG: {n}"));
     }
     shared.log(why);
-    if matches!(mode, runtime::Mode::External { .. }) {
-        shared.set_external(runtime::external::report(&settings.toml_conf));
-    }
     if let Some(note) = &scan.gpu_probe_note {
         shared.absorb(Event::Error {
             source: "gpu".into(),
@@ -96,6 +94,9 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
             return Exit::Error;
         }
     };
+    if let Some(e) = rt.external_probe() {
+        shared.enter_external(e);
+    }
     let (tx, rx) = mpsc::channel::<Event>(PRODUCER_QUEUE);
     tokio::spawn(hub(shared.clone(), rx));
     let reload = reload::ReloadCtx::new(

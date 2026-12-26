@@ -16,6 +16,20 @@ const UNAVAILABLE: &str = "unavailable: external mode";
 /// Why there is nothing to probe (INV-18). The unit and its process are never asked.
 pub const NO_BINARY: &str =
     "external mode: no runtime binary is configured ([runtimes.<id>] server)";
+/// Binaries are configured, but the config does not say which one is meant.
+const NO_DEFAULT: &str = "external mode: more than one runtime and no daemon.default_runtime; \
+     set it to say which configured binary is meant";
+const NOT_PROBED: &str = "external mode: no successful probe of the configured binary yet \
+     (`runtime list` runs one)";
+
+/// The default runtime, or why there is none (INV-18).
+pub fn configured(cfg: &ConfigV2) -> Result<&str, &'static str> {
+    match cfg.default_runtime() {
+        Some((id, _)) => Ok(id),
+        None if cfg.runtimes.is_empty() => Err(NO_BINARY),
+        None => Err(NO_DEFAULT),
+    }
+}
 const MANAGED_FEATURES: [&str; 4] = [
     "runtime_switching",
     "profile_apply",
@@ -114,10 +128,13 @@ impl External {
     /// Probe `runtime` with its own hermetic env, or use the last probe of the same files.
     pub async fn facts(&self, runtime: &str) -> Result<RuntimeFacts, String> {
         let cfg = self.config();
-        let def = cfg
-            .runtimes
-            .get(runtime)
-            .ok_or_else(|| format!("unknown runtime {runtime:?}"))?;
+        let def = cfg.runtimes.get(runtime).ok_or_else(|| {
+            if cfg.runtimes.is_empty() {
+                NO_BINARY.to_string()
+            } else {
+                format!("unknown runtime {runtime:?}")
+            }
+        })?;
         if let Some(known) = self.facts.get(runtime, def) {
             return Ok(known);
         }
@@ -142,7 +159,17 @@ impl External {
     /// Of the default runtime's `server` (REQ-RT-019/AC1); `Err` says why there is none.
     pub async fn fingerprint(&self) -> Result<Fingerprint, String> {
         let cfg = self.config();
-        let (id, _) = cfg.default_runtime().ok_or(NO_BINARY)?;
-        Ok(self.facts(id).await?.fingerprint)
+        Ok(self.facts(configured(&cfg)?).await?.fingerprint)
+    }
+
+    /// The same from the last probe of the files as they are now. Never probes.
+    pub fn cached_fingerprint(&self) -> Result<Fingerprint, &'static str> {
+        let cfg = self.config();
+        let id = configured(&cfg)?;
+        cfg.runtimes
+            .get(id)
+            .and_then(|def| self.facts.get(id, def))
+            .map(|f| f.fingerprint)
+            .ok_or(NOT_PROBED)
     }
 }

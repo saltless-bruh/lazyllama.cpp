@@ -1,11 +1,12 @@
 //! Daemon state shared by every task (`Shared`), the event hub that feeds it, and `/v1/status`
 //! built from it (REQ-PRX-015/AC1).
+use super::runtime_identity::RuntimeIdentity;
 use super::state::{DaemonState, Input, next};
 use super::tasks::TaskRegistry;
 use super::wire::{HwSample, TaskStatusWire, WireEvent};
 use crate::events::{Event, LoadOutcome};
 use crate::proxy::StatusSource;
-use crate::runtime::external::ExternalReport;
+use crate::runtime::external::{External, ExternalReport, report};
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, RwLock};
@@ -71,6 +72,8 @@ pub struct Shared {
     pub capabilities: crate::runtime::board::CapabilityBoard,
     /// Set once at start in external mode: what this mode does not offer (REQ-RT-019/AC2).
     external: std::sync::OnceLock<ExternalReport>,
+    /// Which runtime `/v1/status` describes.
+    pub identity: RuntimeIdentity,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -96,12 +99,15 @@ impl Shared {
             config: super::reload::ConfigStatus::default(),
             capabilities: crate::runtime::board::CapabilityBoard::default(),
             external: std::sync::OnceLock::new(),
+            identity: RuntimeIdentity::default(),
         })
     }
 
-    pub fn set_external(&self, report: ExternalReport) {
+    /// External mode: what it does not offer, and the binary that status describes.
+    pub fn enter_external(&self, probe: Arc<External>) {
         // ignored: the mode is decided once per daemon, so there is no second report
-        let _ = self.external.set(report);
+        let _ = self.external.set(report(&probe.config()));
+        self.identity.follow(probe);
     }
 
     pub fn state(&self) -> DaemonState {
@@ -268,14 +274,7 @@ impl StatusSource for Shared {
             "daemon_state": self.state(),
             "version": env!("CARGO_PKG_VERSION"),
             "api_version": "1",
-            "runtime": {
-                "id": "default",
-                "mode": self.mode.as_str(),
-                "commit": null,
-                "binary_hash_prefix": null,
-                "unknown_reason": "runtime probing arrives in P4",
-                "health": health,
-            },
+            "runtime": self.identity.status(self.mode.as_str(), health),
             "resident": {
                 "profile": resident.profile,
                 "unit_state": null,

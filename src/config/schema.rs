@@ -17,6 +17,8 @@ pub const DEFAULT_MAX_BODY_BYTES: u64 = 33_554_432;
 pub const SHUTDOWN_GRACE_MS: u64 = 30_000;
 /// §6 `timeouts.health_probe_ms`: one runtime `/health` probe (REQ-RT-016).
 pub const HEALTH_PROBE_MS: u64 = 2_000;
+/// Characters of the server's SHA-256 that `/v1/status` shows (REQ-PRX-015/AC1).
+pub const HASH_PREFIX_CHARS: usize = 12;
 /// §6 `timeouts.model_load_ms`: how long a runtime start may take to become healthy.
 pub const MODEL_LOAD_MS: u64 = 300_000;
 /// §6 recovery.backoff_initial_ms: first wait before a crashed runtime restarts.

@@ -22,12 +22,17 @@ fn file_stamp(file: PathBuf) -> Option<FileStamp> {
     Some(FileStamp(file, m.len(), m.modified().ok()))
 }
 
-/// What a probe depended on: the server file, its shared libraries and the overrides.
+/// What a probe and its fingerprint depended on: the server file, its shared libraries and
+/// the settings of the runtime that a reload can change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Stamp {
     server: FileStamp,
     libs: Vec<FileStamp>,
     overrides: BTreeMap<String, bool>,
+    env: BTreeMap<String, String>,
+    root: Option<PathBuf>,
+    repository: Option<String>,
+    branch: Option<String>,
 }
 
 impl Stamp {
@@ -38,6 +43,10 @@ impl Stamp {
             server: file_stamp(def.server.clone())?,
             libs: libs.into_iter().filter_map(file_stamp).collect(),
             overrides: def.capability_overrides.clone(),
+            env: def.env.clone(),
+            root: def.root.clone(),
+            repository: def.repository.clone(),
+            branch: def.branch.clone(),
         })
     }
 }
@@ -56,7 +65,7 @@ pub struct RuntimeFacts {
     pub fingerprint: Fingerprint,
 }
 
-/// The last probe of each runtime, valid while its files and overrides are unchanged.
+/// The last probe of each runtime, valid while its files and settings are unchanged.
 #[derive(Debug, Default)]
 pub(super) struct FactsCache(Mutex<BTreeMap<String, Probed>>);
 

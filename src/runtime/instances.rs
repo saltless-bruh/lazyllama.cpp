@@ -340,6 +340,7 @@ impl Instances {
         let stopping = Arc::new(AtomicBool::new(false));
         self.ready.send_replace(UpstreamState::Starting);
         self.baseline_pending.store(true, Ordering::SeqCst);
+        self.shared.identity.started(fingerprint.clone());
         *self.last_unit.lock().unwrap_or_else(|p| p.into_inner()) =
             Some((unit.clone(), fingerprint));
         self.watch(&backend, &running, &stopping);

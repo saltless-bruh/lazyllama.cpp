@@ -396,3 +396,223 @@ async fn external_mode_reports_a_reloaded_config() {
         .collect();
     assert_eq!(ids, ["r", "s"], "{list}");
 }
+
+// ───────────────────────────── fix round 1 ─────────────────────────────
+
+impl World {
+    /// Replace `from` with `to` in the config file and reload the daemon.
+    async fn edit_config(&self, from: &str, to: &str) {
+        let cfg = std::fs::read_to_string(self.d.config_path()).unwrap();
+        assert!(cfg.contains(from), "no {from:?} in:\n{cfg}");
+        std::fs::write(self.d.config_path(), cfg.replacen(from, to, 1)).unwrap();
+        let code = self.admin_post("/admin/config/reload", json!({})).await;
+        assert_eq!(code, 200, "{}", self.d.log());
+    }
+
+    async fn crash_dump(&self, stamp: &str) -> String {
+        let body = json!({ "content": "dump", "timestamp": stamp });
+        assert_eq!(self.admin_post("/admin/crash-dump", body).await, 200);
+        let file = self.d.home.0.join(format!("lazyllama_crash_{stamp}.txt"));
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            match std::fs::read_to_string(&file) {
+                Ok(t) if t.contains("RUNTIME FINGERPRINT") => return t,
+                _ if Instant::now() > end => panic!("no crash dump: {}", self.d.log()),
+                _ => tokio::time::sleep(Duration::from_millis(25)).await,
+            }
+        }
+    }
+
+    /// The only runtime's row of `runtime list`.
+    fn runtime_row(&self) -> Value {
+        self.cli_json(&["runtime", "list", "--json"])["runtimes"][0].clone()
+    }
+}
+
+/// Verifies: REQ-RT-019/AC1
+///
+/// Two runtimes and no `default_runtime`: binaries are configured, but none is "the" one.
+#[tokio::test]
+async fn two_runtimes_without_a_default_give_a_true_reason() {
+    let w = world(true, false).await;
+    let second = format!(
+        "[runtimes.s]\ntype = \"llama.cpp\"\nserver = \"{}\"\n[profiles.A]",
+        w.server.display()
+    );
+    w.edit_config("[profiles.A]", &second).await;
+    let list = w.cli_json(&["runtime", "list", "--json"]);
+    assert_eq!(list["runtimes"][0]["available"], true, "{list}");
+    let why = list["reason"].as_str().unwrap_or_else(|| panic!("{list}"));
+    assert!(why.contains("daemon.default_runtime"), "{why}");
+    assert!(!why.contains("no runtime binary is configured"), "{why}");
+    let dump = w.crash_dump("20261226_000001").await;
+    assert!(dump.contains("daemon.default_runtime"), "{dump}");
+    assert!(!dump.contains("no runtime binary is configured"), "{dump}");
+}
+
+/// Verifies: REQ-PRX-015/AC1, REQ-RT-019/AC1
+///
+/// Status says why the commit and hash are unknown, fills them from a probe that already
+/// ran, and never starts one.
+#[tokio::test]
+async fn status_runtime_identity_comes_from_cached_facts_only() {
+    let w = world(true, false).await;
+    let rt = w.status().await["runtime"].clone();
+    assert!(
+        rt["commit"].is_null() && rt["binary_hash_prefix"].is_null(),
+        "{rt}"
+    );
+    let why = rt["unknown_reason"].as_str().unwrap();
+    assert!(
+        why.contains("external mode") && why.contains("probe"),
+        "{why}"
+    );
+    assert_eq!(w.calls(), Vec::<String>::new(), "status must not probe");
+    w.cli_json(&["runtime", "list", "--json"]);
+    let rt = w.status().await["runtime"].clone();
+    let prefix = rt["binary_hash_prefix"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{rt}"));
+    assert_eq!(prefix, &hex_of(&w.server)[..12], "{rt}");
+    assert_eq!(rt["id"], "r", "{rt}");
+    // no git tree is configured, so the commit stays unknown and says so
+    assert!(rt["commit"].is_null(), "{rt}");
+    assert!(
+        rt["unknown_reason"].as_str().unwrap().contains("root"),
+        "{rt}"
+    );
+    assert!(
+        rt["note"].as_str().unwrap().contains("may run another"),
+        "{rt}"
+    );
+    // a changed file makes the cached facts stale: status drops them, still without a probe
+    let text = std::fs::read_to_string(&w.server).unwrap();
+    std::fs::write(&w.server, format!("{text}# rebuilt\n")).unwrap();
+    let rt = w.status().await["runtime"].clone();
+    assert!(rt["binary_hash_prefix"].is_null(), "{rt}");
+    assert_eq!(w.calls(), ["--help", "--version"]);
+}
+
+/// Verifies: REQ-PRX-015/AC1, REQ-RT-007/AC1
+#[tokio::test]
+async fn managed_status_carries_the_started_fingerprint() {
+    let m = common::runtime_rig::start_managed("", &[]);
+    assert_eq!(m.d.wait_healthz(Duration::from_secs(10)).await, 200);
+    let end = Instant::now() + Duration::from_secs(10);
+    let rt = loop {
+        let v: Value = reqwest::get(m.d.url("/v1/status"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if v["runtime"]["binary_hash_prefix"].is_string() {
+            break v["runtime"].clone();
+        }
+        assert!(Instant::now() < end, "{v} {}", m.d.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(rt["binary_hash_prefix"].as_str().unwrap().len(), 12, "{rt}");
+    assert!(
+        !rt["unknown_reason"].as_str().unwrap().contains("P4"),
+        "{rt}"
+    );
+    assert!(rt.get("note").is_none(), "{rt}");
+}
+
+/// Verifies: REQ-PROF-006/AC1
+#[tokio::test]
+async fn derive_baseline_works_in_external_mode() {
+    let w = world(true, false).await;
+    w.edit_config(
+        "model = \"/nowhere/a.gguf\"\n",
+        "model = \"/nowhere/a.gguf\"\nhost_register = true\n",
+    )
+    .await;
+    let before = std::fs::read_to_string(w.d.config_path()).unwrap();
+    let derive = ["profile", "derive-baseline", "A", "--as", "B", "--json"];
+    let v = w.cli_json(&derive);
+    assert_eq!(v["derived"], "B", "{v}");
+    let backup = v["backup"].as_str().unwrap();
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), before);
+    let after = std::fs::read_to_string(w.d.config_path()).unwrap();
+    assert!(after.starts_with(&before), "{after}");
+    let doc: toml::Table = after.parse().unwrap();
+    assert!(
+        doc["profiles"]["B"].get("host_register").is_none(),
+        "{after}"
+    );
+    let shown = w.cli_json(&["profile", "show", "B", "--json"]);
+    assert_eq!(shown["id"], "B", "{shown}");
+    let o = w.cli(&["profile", "derive-baseline", "A", "--as", "b", "--json"]);
+    assert_eq!(o.status.code(), Some(5), "an id in use, ignoring case");
+    assert_eq!(std::fs::read_to_string(w.d.config_path()).unwrap(), after);
+    w.assert_nothing_spawned();
+}
+
+/// Verifies: REQ-RT-019/AC1, REQ-PROF-006/AC1
+///
+/// A binary that is missing or hangs gives its reason, is not cached, and works on the retry.
+#[tokio::test]
+async fn a_failed_probe_shows_its_reason_and_is_retried() {
+    let w = world(true, false).await;
+    let script_text = std::fs::read_to_string(&w.server).unwrap();
+    let cfg = std::fs::read(w.d.config_path()).unwrap();
+    std::fs::remove_file(&w.server).unwrap();
+    let row = w.runtime_row();
+    assert_eq!(row["available"], false, "{row}");
+    assert!(
+        row["reason"].as_str().unwrap().contains("cannot be probed"),
+        "{row}"
+    );
+    assert!(row["fingerprint"].is_null(), "{row}");
+    let o = w.cli(&["profile", "derive-baseline", "A", "--as", "B", "--json"]);
+    assert_eq!(o.status.code(), Some(5));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(
+        v["message"].as_str().unwrap().contains("cannot be probed"),
+        "{v}"
+    );
+    assert_eq!(
+        std::fs::read(w.d.config_path()).unwrap(),
+        cfg,
+        "nothing written"
+    );
+    // hangs: bounded, and the reason says so
+    script(&w.server, "exec sleep 30");
+    let start = Instant::now();
+    let row = w.runtime_row();
+    assert!(start.elapsed() < Duration::from_secs(9), "{row}");
+    assert_eq!(row["available"], false, "{row}");
+    assert!(row["reason"].as_str().unwrap().contains("--help"), "{row}");
+    std::fs::write(&w.server, script_text).unwrap();
+    let row = w.runtime_row();
+    assert_eq!(row["available"], true, "{row}");
+}
+
+/// Verifies: REQ-RT-019/AC1
+///
+/// What a reload can change and a probe or fingerprint depends on makes it run again.
+#[tokio::test]
+async fn a_reload_of_env_or_git_settings_probes_again() {
+    let w = world(true, false).await;
+    w.runtime_row();
+    assert_eq!(w.calls().len(), 2);
+    let server = format!("server = \"{}\"\n", w.server.display());
+    let root = w.server.parent().unwrap().display().to_string();
+    for (n, line) in [
+        "env = { LAZY_TEST = \"1\" }".to_string(),
+        format!("root = \"{root}\""),
+        "repository = \"https://example.invalid/r\"".to_string(),
+        "branch = \"main\"".to_string(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        w.edit_config(&server, &format!("{server}{line}\n")).await;
+        w.runtime_row();
+        assert_eq!(w.calls().len(), 4 + 2 * n, "no new probe after {line}");
+        w.runtime_row();
+        assert_eq!(w.calls().len(), 4 + 2 * n, "cached after {line}");
+    }
+}

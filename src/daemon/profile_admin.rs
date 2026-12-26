@@ -3,6 +3,8 @@
 use super::admin::AdminCtx;
 use super::runtime_admin::{api_error, managed};
 use crate::error::{ApiError, ErrorCode};
+use crate::runtime::backend::StartError;
+use crate::runtime::facts::RuntimeFacts;
 use crate::runtime::switch::SwitchError;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
@@ -24,13 +26,19 @@ struct DeriveBody {
     new_id: String,
 }
 
+/// The facts of `runtime`: of the managed instances, else of the configured binary. A binary
+/// that cannot be probed refuses with the probe's reason.
+async fn source_facts(ctx: &AdminCtx, runtime: &str) -> Result<RuntimeFacts, ApiError> {
+    let facts = match ctx.runtime.as_ref().and_then(|r| r.external_probe()) {
+        Some(e) => e.facts(runtime).await.map_err(StartError::Unit),
+        None => managed(ctx).await?.runtime_facts(runtime).await,
+    };
+    facts.map_err(|e| api_error(SwitchError::Refused(e)))
+}
+
 /// `POST /admin/profile/derive-baseline` (REQ-PROF-006/AC1): add the baseline profile to the
 /// config file, then reload so the daemon sees it.
 async fn derive(State(ctx): State<Arc<AdminCtx>>, Json(b): Json<DeriveBody>) -> Response {
-    let i = match managed(&ctx).await {
-        Ok(i) => i,
-        Err(e) => return e.into_response(),
-    };
     let Some(reload) = ctx.reload.clone() else {
         return ApiError::new(
             ErrorCode::EndpointNotSupported,
@@ -49,9 +57,9 @@ async fn derive(State(ctx): State<Arc<AdminCtx>>, Json(b): Json<DeriveBody>) -> 
         .into_response();
     };
     // The explicit off switch of a default-on feature depends on what the runtime reports.
-    let facts = match i.runtime_facts(&source.runtime).await {
+    let facts = match source_facts(&ctx, &source.runtime).await {
         Ok(f) => f,
-        Err(e) => return api_error(SwitchError::Refused(e)).into_response(),
+        Err(e) => return e.into_response(),
     };
     let mut base = crate::model::params::derive_baseline(source, &facts.caps);
     if base.description.is_none() {
