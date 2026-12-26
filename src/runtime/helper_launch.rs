@@ -86,26 +86,53 @@ pub(super) fn role_args(def: &HelperDef, caps: &CapabilitySet) -> Result<Vec<Str
     Ok(args)
 }
 
-/// Would this variable show a GPU to a helper, offload to one, or make a router of it? The
-/// runtime's help says which option each of its variables sets.
-fn breaks_cpu_only(caps: &CapabilitySet, name: &str, value: &str) -> bool {
+/// The options, as `preset_key` lists them, whose env name a helper takes: what tunes it on
+/// the CPU, and its log. Every other name that the help gives is left out.
+const HELPER_OPTIONS: [&str; 23] = [
+    "batch-size",
+    "cache-type-k",
+    "cache-type-v",
+    "cont-batching",
+    "ctx-size",
+    "direct-io",
+    "flash-attn",
+    "load-mode",
+    "log-colors",
+    "log-file",
+    "log-prefix",
+    "log-timestamps",
+    "log-verbosity",
+    "mlock",
+    "mmap",
+    "numa",
+    "offline",
+    "parallel",
+    "pooling",
+    "threads",
+    "threads-http",
+    "timeout",
+    "ubatch-size",
+];
+
+/// Why a helper does not take this variable, or `None`: it would show it a GPU, place a
+/// tensor, add a model or a projector, make a router of it, or set what is not its own. The
+/// runtime's help says which option each of its variables sets; one it does not name passes.
+fn not_for_a_helper(caps: &CapabilitySet, name: &str, value: &str) -> Option<String> {
+    let gpu = || Some("would let the helper use a GPU".to_string());
     if name == GPU_ENV || OTHER_GPU_ENV.contains(&name) {
-        return !value.is_empty();
+        return gpu().filter(|_| !value.is_empty());
     }
-    // whether or not the help names it, as for the draft model's device
-    if name.starts_with("LLAMA_ARG_") && name.contains("DEVICE") {
-        return true;
+    // whether or not the help names it: a device of the draft model or of the projector
+    if (name.starts_with("LLAMA_ARG_") && name.contains("DEVICE")) || name.starts_with("MTMD_") {
+        return gpu();
     }
-    if !name.starts_with("LLAMA_") {
-        return false;
+    // an env name; `preset_key` also knows the flag spellings, which are lower case
+    if name.bytes().any(|b| b.is_ascii_lowercase()) {
+        return None;
     }
-    caps.preset_key(name).is_some_and(|k| {
-        let option = k.listed.as_str();
-        option.contains("gpu")
-            || option.contains("device")
-            || option.starts_with("models-")
-            || ["split-mode", "tensor-split", "fit", "fit-target"].contains(&option)
-    })
+    let option = caps.preset_key(name)?.listed.as_str();
+    (!HELPER_OPTIONS.contains(&option))
+        .then(|| format!("sets --{option}, which a CPU-only helper does not take"))
 }
 
 pub(super) struct HelperEnv {
@@ -123,20 +150,20 @@ pub(super) fn helper_env(
     def: &HelperDef,
     caps: &CapabilitySet,
 ) -> Result<HelperEnv, String> {
-    if let Some((name, _)) = def
+    let refused = def
         .process_env
         .iter()
-        .find(|(k, v)| breaks_cpu_only(caps, k, v))
-    {
+        .find_map(|(k, v)| Some((k, not_for_a_helper(caps, k, v)?)));
+    if let Some((name, why)) = refused {
         return Err(refusal(
             ErrorCode::ConfigInvalid,
-            format!("process_env.{name} would let the helper use a GPU or serve as a router"),
+            format!("process_env.{name} {why}"),
         ));
     }
     let (dropped, kept): (BTreeMap<_, _>, BTreeMap<_, _>) = runtime_env
         .clone()
         .into_iter()
-        .partition(|(k, v)| breaks_cpu_only(caps, k, v));
+        .partition(|(k, v)| not_for_a_helper(caps, k, v).is_some());
     let mut own = def.process_env.clone();
     own.insert(GPU_ENV.into(), String::new());
     let (env, _) = env::build(daemon_env, &kept, &own);
@@ -164,18 +191,26 @@ mod tests {
         cfg.helpers["e"].clone()
     }
 
-    fn device(help: &str) -> Option<String> {
+    /// The device flag and its value, in whatever spelling it is passed.
+    fn device(help: &str) -> Option<(String, String)> {
         let args = role_args(&def(), &from_help(help, "")).unwrap();
-        let at = args.iter().position(|a| a == "--device")?;
-        args.get(at + 1).cloned()
+        let at = args
+            .iter()
+            .position(|a| ["--device", "-dev"].contains(&a.as_str()) || a == "none")?;
+        Some((
+            args[at].clone(),
+            args.get(at + 1).cloned().unwrap_or_default(),
+        ))
     }
 
     /// Verifies: REQ-RT-023/AC2
     #[test]
     fn no_device_is_given_exactly_when_the_help_offers_none() {
-        assert_eq!(device(UPSTREAM).as_deref(), Some("none"));
-        assert_eq!(device(CODACUS).as_deref(), Some("none"));
-        let without = UPSTREAM.replace("-dev,  --device <", "-dev,  --devices-of <");
+        let none = Some(("--device".to_string(), "none".to_string()));
+        assert_eq!(device(UPSTREAM), none);
+        assert_eq!(device(CODACUS), none);
+        // neither spelling is listed
+        let without = UPSTREAM.replace("-dev,  --device <", "--devices-of <");
         assert_eq!(device(&without), None);
         let no_none = UPSTREAM.replacen("(none = don't", "(all = every", 1);
         assert_eq!(device(&no_none), None);
@@ -198,6 +233,79 @@ mod tests {
                 let runtime_env = BTreeMap::from([(name.to_string(), "Vulkan0".to_string())]);
                 let env = helper_env(&[], &runtime_env, &def(), &caps).ok().unwrap();
                 assert_eq!(env.dropped, [name]);
+            }
+        }
+    }
+
+    /// What places a tensor, loads a second model or a projector, or is not the helper's to
+    /// set, by the names the two captured helps give.
+    const NOT_FOR_A_HELPER: [&str; 12] = [
+        "LLAMA_ARG_OVERRIDE_TENSOR",
+        "LLAMA_ARG_SPEC_DRAFT_MODEL",
+        "LLAMA_ARG_SPEC_DRAFT_HF_REPO",
+        "LLAMA_ARG_SPEC_DRAFT_CPU_MOE",
+        "LLAMA_ARG_SPEC_TYPE",
+        "LLAMA_ARG_MMPROJ",
+        "LLAMA_ARG_MMPROJ_URL",
+        "LLAMA_ARG_MMPROJ_OFFLOAD",
+        "MTMD_BACKEND_DEVICE",
+        "LLAMA_ARG_MODEL",
+        "LLAMA_API_KEY",
+        "HF_TOKEN",
+    ];
+
+    /// What tunes a helper on the CPU, or its log.
+    const FOR_A_HELPER: [&str; 6] = [
+        "LLAMA_ARG_THREADS",
+        "LLAMA_ARG_BATCH",
+        "LLAMA_ARG_UBATCH",
+        "LLAMA_ARG_POOLING",
+        "LLAMA_ARG_MLOCK",
+        "LLAMA_ARG_THREADS_HTTP",
+    ];
+
+    /// Verifies: REQ-RT-023/AC2
+    #[test]
+    fn a_helper_takes_only_the_env_names_of_the_help_that_it_needs() {
+        let set = |names: &[&str]| -> BTreeMap<String, String> {
+            names
+                .iter()
+                .map(|n| (n.to_string(), "1".to_string()))
+                .collect()
+        };
+        for help in [UPSTREAM, CODACUS] {
+            let caps = from_help(help, "");
+            let mut runtime_env = set(&NOT_FOR_A_HELPER);
+            runtime_env.extend(set(&FOR_A_HELPER));
+            runtime_env.insert("NOT_IN_THE_HELP".into(), "1".into());
+            let got = helper_env(&[], &runtime_env, &def(), &caps).ok().unwrap();
+            for name in NOT_FOR_A_HELPER {
+                // a name that this help does not give is not the business of this build
+                let known = caps.preset_key(name).is_some() || name.starts_with("MTMD_");
+                assert_eq!(got.dropped.contains(&name.to_string()), known, "{name}");
+            }
+            for name in FOR_A_HELPER {
+                assert_eq!(
+                    got.env.vars().get(name).map(String::as_str),
+                    Some("1"),
+                    "{name}"
+                );
+            }
+            assert!(got.env.vars().contains_key("NOT_IN_THE_HELP"));
+            for name in NOT_FOR_A_HELPER {
+                if caps.preset_key(name).is_none() {
+                    continue;
+                }
+                let mut d = def();
+                d.process_env.insert(name.into(), "1".into());
+                let why = helper_env(&[], &BTreeMap::new(), &d, &caps).err().unwrap();
+                assert!(why.contains(&format!("process_env.{name}")), "{why}");
+                let text = if name.starts_with("MTMD_") {
+                    "use a GPU"
+                } else {
+                    "helper does not take"
+                };
+                assert!(why.contains(text), "{why}");
             }
         }
     }

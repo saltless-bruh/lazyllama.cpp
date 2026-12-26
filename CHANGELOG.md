@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows
   killed if it does not stop. When the listener cannot be proven to be its own, the reason
   says why (`ss` missing, failed or too slow, or another process).
   A changed runtime table that a running helper holds is listed as pending.
+- A helper takes from a runtime's `env` only the variables of the help that tune it on the CPU
+  or its log: no tensor placement, draft model or multimodal projector reaches it.
 - A reload listed only a helper's `port` and `model` as pending. It now lists each changed helper
   key (REQ-CFG-011/AC3).
 - The API capability probe of a runtime went through an `HTTP_PROXY` or `ALL_PROXY` of the

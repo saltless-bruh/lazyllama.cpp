@@ -93,17 +93,27 @@ daemon start ─▶ model readable? ─▶ flags in --help? ─▶ port free? �
   `--threads` and `--ctx-size` when set, `--host 127.0.0.1`, `--port` and `--api-key-file`. The
   flags before `--host` are passed only as `--help` of its runtime lists them, except `--model`
   and `--alias`. A flag that is not listed gives `RUNTIME_CAPABILITY_MISSING` and no process.
-- Its env is that of the runtime plus `process_env`, and then `CUDA_VISIBLE_DEVICES=""`. A
-  variable of the runtime's `env` that the help names for GPU layers, a device or router mode is
-  left out, with one log line. In `process_env` such a variable is refused (`CONFIG_INVALID`),
-  and the helper stays `unavailable` until a daemon restart.
-- The same holds for a non-empty visibility variable of another GPU backend:
-  `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES`, `GPU_DEVICE_ORDINAL`, `GGML_VK_VISIBLE_DEVICES`,
-  `ONEAPI_DEVICE_SELECTOR`, `ZE_AFFINITY_MASK`, and every `LLAMA_ARG_*DEVICE*`.
-- When the help of the build lists `--device` with the value `none`, the helper gets
-  `--device none` and uses no GPU of any backend. When it does not, the helper is started
-  without it and the daemon log says so: only CUDA devices are hidden then, and such a build can
-  use a non-CUDA GPU (Vulkan, SYCL, HIP) for single operations, although no layer is on it.
+- Its env is that of the runtime plus `process_env`, and then `CUDA_VISIBLE_DEVICES=""`. Of the
+  variables that the help of the build names, a helper takes only those for CPU tuning
+  (`--threads`, `--threads-http`, `--ctx-size`, `--batch-size`, `--ubatch-size`, `--parallel`,
+  `--cont-batching`, `--pooling`, `--flash-attn`, `--cache-type-k`, `--cache-type-v`), memory and
+  loading (`--mlock`, `--mmap`, `--direct-io`, `--load-mode`, `--numa`), `--timeout`, `--offline`
+  and the log (`--log-*`).
+- Every other one is left out of the runtime's `env`, with one log line: GPU layers and devices,
+  `--override-tensor`, the draft model, the multimodal projector, router mode, the model source
+  and the API key among them. In `process_env` it is refused (`CONFIG_INVALID`), and the helper
+  stays `unavailable` until a daemon restart.
+- Left out or refused in the same way, named by the help or not: a non-empty
+  `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES`, `GPU_DEVICE_ORDINAL`,
+  `GGML_VK_VISIBLE_DEVICES`, `ONEAPI_DEVICE_SELECTOR` or `ZE_AFFINITY_MASK`, every
+  `LLAMA_ARG_*DEVICE*` and every `MTMD_*`. Any other variable that the help does not name (a
+  `GGML_*` one, for example) passes unchanged, and is not checked.
+- What is guaranteed about the GPU: no layer is offloaded (`--n-gpu-layers 0`) and no CUDA
+  device is visible. When the help of the build lists `--device` with the value `none`, the
+  helper also gets `--device none`, so no device of any backend is selected for its model. When
+  it does not, the helper is started without it and the daemon log says so: such a build can use
+  a non-CUDA GPU (Vulkan, SYCL, HIP) for single operations. This rests on the llama.cpp sources;
+  it was not run on a non-CUDA build.
 - Its key is random for each daemon start, in `$XDG_RUNTIME_DIR/lazyllama/helper-<id>.key` (0600).
 - `/v1/status.helpers.<id>` has `role`, `state`, `pid` (the guard), `port`, `health`, `restarts`
   and `reason`. The daemon log has the command line and every output line of the helper.

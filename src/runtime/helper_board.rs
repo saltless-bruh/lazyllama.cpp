@@ -106,7 +106,7 @@ impl LiveTree<'_> {
             s.state = HelperState::Unavailable;
             s.health = None;
             s.reason = Some(format!(
-                "its process tree (pid {pid}) did not end after SIGKILL; no new one is started"
+                "its process tree (pid {pid}) did not end after SIGKILL; no new one is started until it ends"
             ));
         });
         self.board.live.send_modify(|l| {
@@ -294,7 +294,9 @@ mod tests {
             HelperState::Unavailable,
             "outside a shutdown too"
         );
-        assert!(now.reason.unwrap().contains("pid 42"));
+        let why = now.reason.unwrap();
+        assert!(why.contains("pid 42"), "{why}");
+        assert!(why.contains("until it ends"), "{why}");
         assert_eq!(board.stop_all().await, [("embed".to_string(), 42)]);
         let after = board.get("embed").unwrap();
         assert_eq!(after.state, HelperState::Unavailable);

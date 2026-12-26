@@ -1242,8 +1242,9 @@ async fn an_ss_that_hangs_is_cut_off_and_named() {
 /// other process, while it waits, at its end and in the log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_end_of_a_helper_behind_another_listener_names_that_listener() {
+    // as long as any wait of these tests, so that the squatter is seen well within it
     let timing = Timing {
-        load_budget: Duration::from_secs(3),
+        load_budget: WAIT,
         ..FAST
     };
     let mut d = direct("no_listen = true\n", timing);

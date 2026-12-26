@@ -172,7 +172,7 @@ impl Helper {
             return;
         }
         let line = format!(
-            "runtime env {} dropped from the env of helper {}: a helper uses no GPU",
+            "runtime env {} dropped from the env of helper {}: a CPU-only helper does not take them",
             names.join(", "),
             self.id
         );
