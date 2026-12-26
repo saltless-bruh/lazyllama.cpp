@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- The TUI's hot-swap and interrogator requests, with their keys, went to an `HTTP_PROXY` or
+  `ALL_PROXY` of the environment. They now go to the target directly (REQ-SEC-012).
 - The `config migrate` refusal for a missing `llama_server` names both ways: with
   `runtime_process_mode = "external"` the install stays external, else it changes to managed mode.
 - `config.pending_restart` listed settings that a reload applies at once

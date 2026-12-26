@@ -160,9 +160,15 @@ pub async fn strike(control_port: u16, bearer: Option<String>, payload: String, 
         obj.insert("stream".to_string(), serde_json::json!(true));
         obj.insert("timings_per_token".to_string(), serde_json::json!(true));
     }
-    let mut req = reqwest::Client::new()
-        .post(&url)
-        .header("Content-Type", "application/json");
+    // no proxy from the environment: it would see the client key (REQ-SEC-012)
+    let client = match crate::runtime::health::loopback_client() {
+        Ok(c) => c,
+        Err(e) => {
+            fail(&tx, format!("cannot build the HTTP client: {e}"), "n/a").await;
+            return;
+        }
+    };
+    let mut req = client.post(&url).header("Content-Type", "application/json");
     if let Some(b) = bearer {
         req = req.header("Authorization", format!("Bearer {b}"));
     }

@@ -62,7 +62,9 @@ pub async fn warm_load(
         "max_tokens": 1,
     });
     let url = format!("http://{host}:{port}/v1/chat/completions");
-    let http = reqwest::Client::new();
+    // no proxy from the environment: it would see the router's key (REQ-SEC-012)
+    let http = crate::runtime::health::loopback_client()
+        .map_err(|e| format!("cannot build the HTTP client: {e}"))?;
     let mut req = http.post(url).timeout(WARM_LOAD_TIMEOUT).json(&payload);
     let bearer_ref = bearer.clone();
     if let Some(b) = bearer {
