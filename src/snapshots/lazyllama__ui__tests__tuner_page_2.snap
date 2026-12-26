@@ -13,7 +13,7 @@ Buffer {
         "│  cache_type_k       q8_0                                             [model reload]              │",
         "│  cache_type_v       default                                          [model reload]              │",
         "│  ctx_shift          default                                          [model reload]              │",
-        "│      note: default can mean on; this build has no off switch                                     │",
+        "│      note: default can mean on; LazyLlama cannot turn it off                                     │",
         "│  rope_freq_base     default                                          [model reload]              │",
         "│      disabled: --rope-freq-base is not listed in the runtime's help                              │",
         "│  rope_freq_scale    default                                          [model reload]              │",
