@@ -29,9 +29,10 @@ relative path starts at the directory of `config.toml`. The path params of a pro
 | TUI restart | quit the TUI and open it again |
 | no effect | the key is accepted, and this version does not read it |
 
-`lazyllama status` lists under `config.pending_restart` the changed settings that the daemon read
-at its start. That list names every changed `profiles.*` key except `serve`, also when
-`profile apply` is enough. `profile apply` and `runtime use` need managed mode: in external mode
+`lazyllama status` lists under `config.pending_restart` the changed settings that a reload does
+not apply. A listed profile key needs no daemon restart: `profile apply` gives it to the runtime.
+The list does not name every runtime key: of the active runtime it names only `server` and `env`,
+so use the table for the other keys. `profile apply` and `runtime use` need managed mode: in external mode
 your systemd unit sets what `llama-server` runs.
 
 A key that is `unset` is absent from the file. In the tables, the text in brackets after `unset`
@@ -93,7 +94,8 @@ A secret is never written in the file. Name an environment variable (`env`) or a
 ## `[runtimes.<id>]`
 
 One llama.cpp build. See [runtimes](runtimes.md) for channels, validation and promotion. A change
-to a runtime that does not run applies when you switch to it.
+to a runtime that does not run applies when you switch to it. A new `[runtimes.<id>]` table needs
+a daemon restart, and `pending_restart` lists it as `runtimes.<id>`.
 
 | Key | Type | Default | Allowed | Applies by | Meaning |
 |---|---|---|---|---|---|

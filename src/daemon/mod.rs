@@ -354,17 +354,7 @@ fn admin_ctx(
             term_grace_ms: c.daemon.process.term_grace_ms,
             control_port: c.daemon.port,
         },
-        profiles: c
-            .profiles
-            .iter()
-            .map(|(id, p)| admin::ProfileInfo {
-                id: id.clone(),
-                model: p.model.to_string_lossy().into_owned(),
-                offload: c.legacy.offload_profiles.contains(id),
-                est_vram_gb: p.est_vram_gb,
-                est_ram_gb: p.est_ram_gb,
-            })
-            .collect(),
+        profiles: admin::ProfileInfo::all(c),
     }
 }
 

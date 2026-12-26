@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- `config.pending_restart` listed settings that a reload applies at once
+  (`daemon.fallback_profile`, a profile's `est_vram_gb`, `est_ram_gb`, `description`, `tags`),
+  and did not list a new `[runtimes.<id>]`, which needs a daemon restart. `profile list` now
+  shows the reloaded config (REQ-CFG-011/AC3).
 - `runtime use <active runtime>` said that nothing changes after a reload that changed the env,
   the preset or the command line of that runtime. It now restarts the runtime, and states that
   first. A process that already holds what the config gives stays as it is (REQ-RT-010).

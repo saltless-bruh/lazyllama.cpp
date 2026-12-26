@@ -206,15 +206,22 @@ and when the config names your own `router_ini`.
 `POST /admin/config/reload` all run the same reload. The daemon loads the file again with the
 startup loader and checks it in full (profiles, key secrets). An invalid file changes nothing:
 the running config stays, `lazyllama status` shows `config.last_error`, and the CLI exits 2.
-A valid file applies and bumps `config.revision`. Live now: `[[security.keys]]` and
-`security.require_auth`, on the next request. Every other changed setting that the running
-daemon read at startup (`daemon.*`, `upstream.*`, `oracle.*`, `profiles.*`, the control-token
-and client-key settings, v1-only keys, the active runtime's `server` and `env`, helper `port`
-and `model`) is listed in `config.pending_restart` and takes effect after a restart. Pending is
-relative to the config the daemon started with. With `require_auth = true` (the v2 default) a
-request needs a valid credential even when no key is left. Each request's log line carries
-`client=<label>`. `lazyllama config reload` reaches the daemon by its socket even when the file
-on disk is invalid, so the daemon's error text is what you see.
+A valid file applies and bumps `config.revision`. These changes are live at once:
+`[[security.keys]]`, `security.require_auth`, `daemon.fallback_profile`, and the `serve`,
+`est_vram_gb`, `est_ram_gb`, `description` and `tags` keys of a profile.
+
+`config.pending_restart` lists changed settings that the reload did not apply: the other
+`daemon.*` keys, `upstream.*`, `oracle.*`, the other profile keys and added or removed profiles,
+the control-token and client-key settings, v1-only keys, the active runtime's `server` and
+`env`, a new `[runtimes.<id>]`, and helper `port` and `model`. A listed profile key needs no
+daemon restart: `lazyllama profile apply <id>` gives it to the runtime. Pending is relative to
+the config the daemon started with. [configuration](configuration.md) says what applies each
+key.
+
+With `require_auth = true` (the v2 default) a request needs a valid credential even when no key
+is left. Each request's log line carries `client=<label>`. `lazyllama config reload` reaches the
+daemon by its socket even when the file on disk is invalid, so the daemon's error text is what
+you see.
 
 ## Recovery
 

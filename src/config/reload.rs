@@ -1,9 +1,12 @@
 //! Live reload (REQ-CFG-011): decide what a freshly loaded config means for the running one.
 //! The caller loads and validates with the same loader the daemon used at startup; this module
 //! only compares. A setting that still uses its startup copy is listed as pending and is not
-//! applied. Live today: `security.keys` and `security.require_auth` (read per request).
-//! Without a running consumer, so never pending: `storage`, the other sections that nothing
-//! reads yet, and runtimes that are not active.
+//! applied. Live today, read from the running config at each use: `security.keys`,
+//! `security.require_auth`, `daemon.fallback_profile` (`runtime::channels`) and the profile
+//! keys in `LIVE_PROFILE_KEYS`. Never pending, because nothing reads them: `storage`, the
+//! other sections without a consumer, and a changed runtime that is not the active one (the
+//! next probe or switch reads it). A new runtime is pending: the backends are built at startup
+//! (`runtime::lifecycle`).
 
 use super::schema_v2::ConfigV2;
 use super::schema_v2_defs::RuntimeDef;
@@ -56,6 +59,11 @@ const STARTUP_COPIES: &[&str] = &[
     "security.client_key_env",
 ];
 
+/// Profile keys that a reload applies at once: `serve`, `est_vram_gb` and `est_ram_gb` (the
+/// proxy catalog is swapped, and `GET /admin/profiles` reads the running config),
+/// `description` (read by `daemon::profile_admin`) and `tags` (nothing reads it).
+const LIVE_PROFILE_KEYS: &[&str] = &["serve", "est_vram_gb", "est_ram_gb", "description", "tags"];
+
 /// Dotted paths of every leaf that differs; arrays and scalars compare whole.
 fn changed_paths(
     old: &serde_json::Value,
@@ -87,7 +95,7 @@ fn changed_paths(
 }
 
 /// Named rules first: `daemon.port`, `upstream.port`, the active runtime's `server` and `env`,
-/// and a helper's `port` and `model`. Then any other change to a startup copy.
+/// a helper's `port` and `model`, and a new runtime. Then any other change to a startup copy.
 fn pending_restart(old: &ConfigV2, new: &ConfigV2) -> Vec<String> {
     let mut out = Vec::new();
     if old.daemon.port != new.daemon.port {
@@ -108,6 +116,12 @@ fn pending_restart(old: &ConfigV2, new: &ConfigV2) -> Vec<String> {
         (None, None) => {}
         _ => out.push("daemon.default_runtime".to_string()),
     }
+    out.extend(
+        new.runtimes
+            .keys()
+            .filter(|id| !old.runtimes.contains_key(*id))
+            .map(|id| format!("runtimes.{id}")),
+    );
     for (id, h) in &old.helpers {
         match new.helpers.get(id) {
             Some(n) => {
@@ -138,10 +152,15 @@ fn pending_restart(old: &ConfigV2, new: &ConfigV2) -> Vec<String> {
             .iter()
             .any(|c| p == c || p.starts_with(&format!("{c}.")))
     };
-    // `serve` is read per request by the control API, so a reload applies it at once.
     let live = |p: &String| {
-        p.strip_prefix("profiles.")
-            .is_some_and(|rest| rest.ends_with(".serve"))
+        p == "daemon.fallback_profile"
+            || p.strip_prefix("profiles.")
+                .and_then(|rest| rest.rsplit_once('.'))
+                .is_some_and(|(id, key)| {
+                    old.profiles.contains_key(id)
+                        && new.profiles.contains_key(id)
+                        && LIVE_PROFILE_KEYS.contains(&key)
+                })
     };
     let unlisted: Vec<String> = all
         .into_iter()
@@ -249,6 +268,37 @@ port = 9003
                 "security.control_token_env"
             ]
         );
+    }
+
+    fn pending_between(old: &str, new: &str) -> Vec<String> {
+        match apply(&cfg(old), Ok(cfg(new))) {
+            ReloadOutcome::Applied { pending_restart } => pending_restart,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    const PROFILE: &str = "[profiles.p]\nruntime = \"main\"\nmodel = \"/m/p.gguf\"\n";
+
+    /// Verifies: REQ-CFG-011/AC3
+    #[test]
+    fn a_setting_that_a_reload_applies_at_once_is_not_pending() {
+        let old = format!("{BASE}{PROFILE}");
+        let live = format!(
+            "{}{PROFILE}est_vram_gb = 3.0\nest_ram_gb = 2.0\ndescription = \"d\"\ntags = [\"t\"]\nserve = false\n",
+            BASE.replace("[daemon]", "[daemon]\nfallback_profile = \"p\"")
+        );
+        assert_eq!(pending_between(&old, &live), Vec::<String>::new());
+        let waits = format!("{old}ctx_size = 1024\n");
+        assert_eq!(pending_between(&old, &waits), ["profiles.p.ctx_size"]);
+    }
+
+    /// Verifies: REQ-CFG-011/AC3
+    #[test]
+    fn a_new_runtime_is_pending_whatever_its_id() {
+        for id in ["new", "server", "description"] {
+            let new = format!("{BASE}[runtimes.{id}]\ntype = \"llama.cpp\"\nserver = \"/x/n\"\n");
+            assert_eq!(pending(&new), [format!("runtimes.{id}")]);
+        }
     }
 
     /// Verifies: REQ-CFG-011/AC2

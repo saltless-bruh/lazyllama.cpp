@@ -421,3 +421,43 @@ async fn removing_the_last_key_does_not_open_access() {
         "and no credential is refused too"
     );
 }
+
+/// Verifies: REQ-CFG-011/AC3
+///
+/// A reload applies the estimates of a profile at once, also to `profile list`, so they are not
+/// pending. A new runtime is pending until the daemon starts again.
+#[tokio::test]
+async fn live_profile_settings_are_listed_at_once_and_a_new_runtime_is_pending() {
+    let (port, upstream) = (free_control_port(), free_control_port());
+    let base = |vram: f64, extra: &str| {
+        format!(
+            "{}[runtimes.main]\ntype = \"llama.cpp\"\nserver = \"/x/server\"\n\
+             [profiles.p]\nruntime = \"main\"\nmodel = \"/m/p.gguf\"\nest_vram_gb = {vram:?}\n\
+             est_ram_gb = 1.0\n{extra}",
+            config(port, upstream, "", "default_runtime = \"main\"\n")
+        )
+    };
+    let d = DaemonProc::start_config(port, &base(2.0, ""), &ENV);
+    assert_eq!(
+        d.wait_healthz(Duration::from_secs(10)).await,
+        200,
+        "{}",
+        d.log()
+    );
+    let r = Rig { d, upstream };
+    r.write(&base(
+        5.0,
+        "[runtimes.extra]\ntype = \"llama.cpp\"\nserver = \"/x/extra\"\n",
+    ));
+    let (code, body) = r.reload().await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(
+        body["pending_restart"],
+        serde_json::json!(["runtimes.extra"]),
+        "{body}"
+    );
+    let out = r.cli(&["profile", "list", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let rows: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rows[0]["est_vram_gb"], 5.0, "{rows}");
+}

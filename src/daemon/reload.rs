@@ -37,7 +37,11 @@ fn pending(s: &StatusInner, identity: &RuntimeIdentity) -> Vec<String> {
     let (Some(servers), Some((id, started, alive))) = (servers, identity.started_server()) else {
         return out;
     };
-    out.retain(|k| !(k.starts_with("runtimes.") && k.ends_with(".server")));
+    let is_server = |k: &str| {
+        k.strip_prefix("runtimes.")
+            .is_some_and(|rest| rest.ends_with(".server"))
+    };
+    out.retain(|k| !is_server(k));
     if alive
         && servers
             .get(&id)

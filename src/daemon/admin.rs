@@ -123,6 +123,22 @@ pub struct ProfileInfo {
     pub est_ram_gb: Option<f64>,
 }
 
+impl ProfileInfo {
+    /// The rows of the profiles of `cfg`, by ID.
+    pub(super) fn all(cfg: &crate::config::ConfigV2) -> Vec<Self> {
+        cfg.profiles
+            .iter()
+            .map(|(id, p)| Self {
+                id: id.clone(),
+                model: p.model.to_string_lossy().into_owned(),
+                offload: cfg.legacy.offload_profiles.contains(id),
+                est_vram_gb: p.est_vram_gb,
+                est_ram_gb: p.est_ram_gb,
+            })
+            .collect()
+    }
+}
+
 pub struct AdminCtx {
     pub shared: Arc<Shared>,
     /// `None` only in tests that serve the admin routes without a runtime.
@@ -225,8 +241,15 @@ async fn config_reload(State(ctx): State<Arc<AdminCtx>>) -> axum::response::Resp
     }
 }
 
+/// The profiles of the running config, so that a reload shows at once (REQ-CFG-011).
 async fn profiles(State(ctx): State<Arc<AdminCtx>>) -> Json<Vec<ProfileInfo>> {
-    Json(ctx.profiles.clone())
+    match &ctx.reload {
+        Some(reload) => {
+            let cfg: Arc<crate::config::ConfigV2> = reload.config().await;
+            Json(ProfileInfo::all(&cfg))
+        }
+        None => Json(ctx.profiles.clone()),
+    }
 }
 
 #[cfg(test)]
