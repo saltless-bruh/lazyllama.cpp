@@ -233,6 +233,7 @@ you see.
 | a helper is `unavailable` or `restarting` | `lazyllama status --json` gives its `reason`; the daemon log has its output under `helper:<id>` ([runtimes](runtimes.md#helpers)) |
 | `lazyllama: daemon already running (pid N, socket S)` | one daemon per user; use the running one, or stop it (`systemctl --user stop lazyllama`) |
 | `XDG_RUNTIME_DIR is not set` | run from a login session, or use the units above |
+| a command prints `OFFLINE` and "did not answer within … s" (exit 3) | the daemon runs and is slow or stuck: try again, then see `journalctl --user -u lazyllama`. The first `runtime list` after a new binary probes and hashes it |
 | `status` prints `OFFLINE` (exit 3) | the daemon is not running: `systemctl --user status lazyllama`, `journalctl --user -u lazyllama` |
 | exit 4 (unauthorized) from the CLI over loopback | the admin token changes at every daemon start; make sure the client sees the same `XDG_RUNTIME_DIR` |
 | `daemon_state` is `CRASHED` | the runtime exited on its own; the log shows its last lines; `lazyllama service start` |

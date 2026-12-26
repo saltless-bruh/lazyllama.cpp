@@ -8,7 +8,8 @@ use std::time::Duration;
 /// How long one connection attempt may take before the endpoint counts as down. Short, so the
 /// OFFLINE screen and `status` answer quickly when no daemon runs.
 const CONNECT_MS: u64 = 1_000;
-/// A read (session, status, lists): a daemon that accepts but never answers counts as down.
+/// A read (session, status, lists): past it, a daemon that accepted is reported as not
+/// answering.
 const READ_MS: u64 = 10_000;
 /// An action may wait for a process grace period or a runtime stop (≤ 2 × term grace + probe).
 const ACTION_MS: u64 = 120_000;
@@ -22,6 +23,12 @@ pub struct Offline {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientError {
     Offline(Offline),
+    /// The daemon is there, as it took the connection, and did not answer within the limit:
+    /// unreachable, but not absent.
+    NoAnswer {
+        endpoint: String,
+        limit: Duration,
+    },
     Unauthorized(String),
     /// The daemon refused or could not do it: any answer with the daemon's own error code, and
     /// HTTP 409, 422, 502, 503, 507 without one. `code` is that code when it sent one.
@@ -37,6 +44,11 @@ impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ClientError::Offline(o) => write!(f, "OFFLINE: no daemon at {}", o.tried.join(", ")),
+            ClientError::NoAnswer { endpoint, limit } => write!(
+                f,
+                "the daemon at {endpoint} did not answer within {} s",
+                limit.as_secs()
+            ),
             ClientError::Unauthorized(m) => write!(f, "unauthorized: {m}"),
             ClientError::Rejected { message, .. } => write!(f, "rejected: {message}"),
             ClientError::Http(c, m) => write!(f, "HTTP {c}: {m}"),
@@ -113,27 +125,39 @@ impl Client {
 
     pub async fn get(&self, path: &str) -> Result<Value, ClientError> {
         let req = self.http.get(format!("{}{path}", self.base));
-        self.send(req.timeout(Duration::from_millis(READ_MS))).await
+        self.send(req, Some(Duration::from_millis(READ_MS))).await
     }
 
     pub async fn post(&self, path: &str, body: &Value) -> Result<Value, ClientError> {
         let req = self.http.post(format!("{}{path}", self.base)).json(body);
-        self.send(req.timeout(Duration::from_millis(ACTION_MS)))
-            .await
+        self.send(req, Some(Duration::from_millis(ACTION_MS))).await
     }
 
     /// POST with no time limit: a switch waits for streams to end, and the operator ends the
     /// wait (Ctrl-C), not a timer (REQ-RT-010/AC1).
     pub async fn post_unbounded(&self, path: &str, body: &Value) -> Result<Value, ClientError> {
         let req = self.http.post(format!("{}{path}", self.base)).json(body);
-        self.send(req).await
+        self.send(req, None).await
     }
 
-    async fn send(&self, mut req: reqwest::RequestBuilder) -> Result<Value, ClientError> {
+    async fn send(
+        &self,
+        mut req: reqwest::RequestBuilder,
+        limit: Option<Duration>,
+    ) -> Result<Value, ClientError> {
+        if let Some(limit) = limit {
+            req = req.timeout(limit);
+        }
         if let Some(b) = &self.bearer {
             req = req.bearer_auth(b);
         }
-        let resp = req.send().await.map_err(|e| self.transport_error(e))?;
+        let resp = req.send().await.map_err(|e| match limit {
+            Some(limit) if e.is_timeout() && !e.is_connect() => ClientError::NoAnswer {
+                endpoint: self.endpoint.clone(),
+                limit,
+            },
+            _ => self.transport_error(e),
+        })?;
         let code = resp.status().as_u16();
         let body: Value = resp.json().await.unwrap_or(Value::Null);
         let message = body["error"]["message"]

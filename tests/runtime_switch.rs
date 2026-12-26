@@ -1036,7 +1036,11 @@ impl World {
             if Instant::now() >= deadline {
                 cli.kill().unwrap();
                 cli.wait().unwrap();
-                panic!("the CLI never ended\n{}", self.d.log());
+                let mut said = String::new();
+                if let Some(mut err) = cli.stderr.take() {
+                    err.read_to_string(&mut said).unwrap();
+                }
+                panic!("the CLI never ended\nits stderr: {said}\n{}", self.d.log());
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

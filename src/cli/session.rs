@@ -45,7 +45,7 @@ pub async fn connect_without_valid_config(
 /// operators reading only stdout see it (REQ-DMN-007/AC2).
 pub fn fail(e: &ClientError, json: bool) -> Exit {
     let (code, label) = match e {
-        ClientError::Offline(_) => (Exit::Offline, "OFFLINE"),
+        ClientError::Offline(_) | ClientError::NoAnswer { .. } => (Exit::Offline, "OFFLINE"),
         ClientError::Unauthorized(_) => (Exit::Unauthorized, "UNAUTHORIZED"),
         ClientError::Rejected { code, .. } => {
             (Exit::Rejected, code.as_deref().unwrap_or("REJECTED"))

@@ -210,11 +210,12 @@ impl DaemonProc {
 fn wait_lock_free(path: &Path) {
     let file = std::fs::File::open(path).unwrap();
     let end = Instant::now() + Duration::from_secs(5);
-    // the lock that succeeds is released when `file` closes
     while let Err(e) = file.try_lock() {
         assert!(Instant::now() < end, "{}: {e}", path.display());
         std::thread::sleep(Duration::from_millis(10));
     }
+    // not left to the close: a fork of another test thread would share the lock until its exec
+    file.unlock().unwrap();
 }
 
 fn spawn(

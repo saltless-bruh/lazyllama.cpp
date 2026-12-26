@@ -26,6 +26,8 @@ All notable changes to this project are documented here. The format follows
   A changed runtime table that a running helper holds is listed as pending.
 - A helper takes from a runtime's `env` only the variables of the help that tune it on the CPU
   or its log: no tensor placement, draft model or multimodal projector reaches it.
+- A daemon that accepts a connection and does not answer in time is no longer reported as
+  `OFFLINE: no daemon`: the message says that it did not answer within the limit (exit 3).
 - A reload listed only a helper's `port` and `model` as pending. It now lists each changed helper
   key (REQ-CFG-011/AC3).
 - The API capability probe of a runtime went through an `HTTP_PROXY` or `ALL_PROXY` of the
