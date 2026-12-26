@@ -623,7 +623,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Files:** `src/runtime/channels.rs`, `examples/runtimes/build-codacus.sh` (operator-run)
   - **Done when:** `runtime validate <id>` and `runtime promote <id>` work from the CLI against the fake runtime; tests show promotion is refused without a record (`VALIDATION_REQUIRED`), refused after the binary hash changes, and otherwise succeeds atomically with a rollback pointer; `git grep -nE '"(git|cmake|make)"' src/` finds nothing.
 
-- [ ] **T4.15 — Tuner rework and new screens**
+- [x] **T4.15 — Tuner rework and new screens**
   - **Reqs:** REQ-TUI-003, REQ-TUI-004, REQ-TUI-009, REQ-TUI-013, REQ-CFG-012, REQ-PROF-006
   - **Depends:** T4.10
   - **Files:** `src/tui/screens/{runtime,models,tuner}.rs`
