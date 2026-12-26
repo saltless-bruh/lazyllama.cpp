@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- `upstream.api_key_env` and `upstream.api_key_file` were parsed and then read by nothing. In
+  external mode the daemon now reads the one that is set and sends it on every router call. The
+  `config migrate` hint for `infer_bearer` is now a procedure that works (REQ-SEC-003).
+
 ### Documentation
 - v0.4 docs and examples (T4.17, REQ-DOC-002, -004, REQ-PROF-004): `docs/configuration.md` lists
   every v2 key (a test compares it with the schema and the parameter registry);

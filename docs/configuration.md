@@ -85,8 +85,8 @@ A secret is never written in the file. Name an environment variable (`env`) or a
 |---|---|---|---|---|---|
 | `storage.data_dir` | path | unset (`$XDG_STATE_HOME/lazyllama`, else `~/.local/state/lazyllama`) | a directory | reload | Validation records go to `validation/` in it |
 | `upstream.port` | integer | `8080` | 1 to 65535, not `daemon.port` | daemon restart | The runtime's loopback port. `--port` overrides it |
-| `upstream.api_key_env` | string | unset | a variable name | no effect | Reserved. In managed mode the daemon makes its own key at each start. In external mode no key is sent to your router |
-| `upstream.api_key_file` | path | unset | a path | no effect | As `upstream.api_key_env` |
+| `upstream.api_key_env` | string | unset | a variable name; not with `upstream.api_key_file` | daemon restart | External mode: the `--api-key` of your router. The daemon reads it at its start and sends it on every router call. In managed mode the daemon makes its own key and does not read this |
+| `upstream.api_key_file` | path | unset | a private file; not with `upstream.api_key_env` | daemon restart | The same, from a file |
 | `oracle.reserve_vram_gb` | number | unset (0.8) | 0 or more | daemon restart | VRAM that the memory oracle keeps free |
 | `oracle.reserve_ram_gb` | number | unset (1.0) | 0 or more | daemon restart | RAM that the memory oracle keeps free |
 

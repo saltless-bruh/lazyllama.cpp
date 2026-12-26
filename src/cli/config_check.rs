@@ -19,6 +19,9 @@ pub fn run(flag: Option<&Path>, json_out: bool) -> Exit {
     {
         return invalid(&e.to_string(), json_out);
     }
+    if let Err(e) = check_upstream_source(&loaded.config, &loaded.path, &env) {
+        return invalid(&e.to_string(), json_out);
+    }
     // A v1 file prints as written, plus the v2 config it converts to in memory (nothing is
     // written; REQ-MIG-007/AC7). A v2 file prints as v2.
     let in_memory_v2 = redacted(&loaded.config);
@@ -65,6 +68,26 @@ pub fn run(flag: Option<&Path>, json_out: bool) -> Exit {
         }
     }
     Exit::Ok
+}
+
+/// External mode: one source for the router's key, and a private key file. A variable is read
+/// by the daemon alone, so this command does not need it.
+fn check_upstream_source(
+    cfg: &ConfigV2,
+    path: &Path,
+    env: config::Env,
+) -> Result<(), Box<config::ConfigError>> {
+    let managed = matches!(
+        crate::runtime::effective_mode(cfg, "").0,
+        crate::runtime::Mode::Managed { .. }
+    );
+    let only_a_variable = cfg.upstream.api_key_env.is_some()
+        && cfg.upstream.api_key_file.is_none()
+        && cfg.legacy.infer_bearer.is_none();
+    if !managed && !only_a_variable {
+        config::resolve_upstream_key(cfg, path, env, &mut Vec::new()).map_err(Box::new)?;
+    }
+    Ok(())
 }
 
 /// The v1 file as written, redacted. The loader already accepted it, so this parse succeeds.

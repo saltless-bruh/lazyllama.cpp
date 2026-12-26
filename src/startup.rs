@@ -86,7 +86,7 @@ pub(crate) fn load_settings(cli: Cli) -> Settings {
         eprintln!("lazyllama: {n}"); // REQ-CFG-001/AC2
     }
     let mut config_notes = loaded.notes.clone();
-    let toml_conf = loaded.config;
+    let mut toml_conf = loaded.config;
     let mut token_notes = Vec::new();
     let control_token = match config::resolve_control_token_v2(
         &toml_conf,
@@ -107,6 +107,10 @@ pub(crate) fn load_settings(cli: Cli) -> Settings {
             std::process::exit(2); // REQ-SEC-014: a key without its secret is a config error
         }
     };
+    if let Err(e) = upstream_key(&mut toml_conf, &loaded.path, &mut token_notes) {
+        eprintln!("lazyllama: invalid config (CONFIG_INVALID)\n{e}");
+        std::process::exit(2); // REQ-SEC-003/AC2
+    }
     for n in &token_notes {
         eprintln!("lazyllama: {n}");
     }
@@ -145,6 +149,31 @@ pub(crate) fn load_settings(cli: Cli) -> Settings {
         ngl,
         ctx,
     }
+}
+
+/// External mode: the router's key from its source, kept where the v1 `infer_bearer` is, so
+/// every call to the router sends it. Managed mode makes its own key and reads no source.
+fn upstream_key(
+    cfg: &mut ConfigV2,
+    path: &std::path::Path,
+    notes: &mut Vec<String>,
+) -> Result<(), Box<config::ConfigError>> {
+    let managed = matches!(
+        crate::runtime::effective_mode(cfg, "").0,
+        crate::runtime::Mode::Managed { .. }
+    );
+    if !managed {
+        let env = |k: &str| std::env::var(k).ok();
+        cfg.legacy.infer_bearer =
+            config::resolve_upstream_key(cfg, path, &env, notes).map_err(Box::new)?;
+    } else if cfg.upstream.api_key_env.is_some() || cfg.upstream.api_key_file.is_some() {
+        notes.push(
+            "upstream.api_key_env / api_key_file is not used in managed mode: the daemon makes \
+             its own key at each start"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// Enforce pre-flight checks; exits the process when a required tool is missing.

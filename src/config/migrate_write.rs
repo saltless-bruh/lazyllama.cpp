@@ -29,7 +29,7 @@ fn refuse_literals(v1: &ConfigV1, path: &Path) -> Result<(), ConfigError> {
         (
             v1.infer_bearer.is_some(),
             "infer_bearer",
-            "set `upstream.api_key_env` to the name of an environment variable that holds the key, remove `infer_bearer`, then run `config migrate` again",
+            "remove `infer_bearer` and run `config migrate` again. Then, for a router that another process runs, set `upstream.api_key_env` (a variable that holds the key) or `upstream.api_key_file` under `[upstream]` in the new file, and restart the daemon",
         ),
         (
             v1.control_token.is_some(),

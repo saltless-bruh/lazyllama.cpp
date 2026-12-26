@@ -181,6 +181,13 @@ fn load_all(
     config::resolve_control_token_v2(&loaded.config, &loaded.path, &env, &mut notes)
         .map_err(Box::new)?;
     let keys = config::resolve_keys(&loaded.config, &loaded.path, &env).map_err(Box::new)?;
+    // External mode: a broken upstream key source rejects the reload. The value is not taken:
+    // the running key stays until a restart.
+    let mode = crate::runtime::effective_mode(&loaded.config, "").0;
+    if matches!(mode, crate::runtime::Mode::External { .. }) {
+        config::resolve_upstream_key(&loaded.config, &loaded.path, &env, &mut notes)
+            .map_err(Box::new)?;
+    }
     Ok((loaded.config, keys, notes))
 }
 
@@ -196,8 +203,8 @@ pub async fn reload_config(ctx: &ReloadCtx) -> Result<Reloaded, String> {
     let current = ctx.config().await;
     let (next, keys, notes) = match loaded {
         Ok((mut cfg, keys, notes)) => {
-            // Fixed at startup: the upstream key the daemon minted and the router base the
-            // proxy was built with are not read from the file, so a reload keeps them.
+            // Fixed at startup: the upstream key (minted, or read from its source) and the
+            // router base the proxy was built with, so a reload keeps them.
             cfg.legacy.infer_bearer = current.legacy.infer_bearer.clone();
             cfg.legacy.router_base = current.legacy.router_base.clone();
             (Ok(cfg), Some(keys), notes)

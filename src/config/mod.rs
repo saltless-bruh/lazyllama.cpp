@@ -24,6 +24,7 @@ pub mod reload;
 mod schema;
 mod schema_v2;
 mod schema_v2_defs;
+mod secret_source;
 mod toml_comments;
 mod validation;
 mod validation_v2;
@@ -38,8 +39,7 @@ pub use availability::{Availability, Check, Unavailable, availability, profile_c
 pub(crate) use ini::secret_key;
 pub use keys::{ResolvedKey, resolve_keys};
 pub use loader::{
-    Env, client_bearer, expand_path, load, parse, parse_v2, resolve_control_token,
-    resolve_control_token_v2, resolve_path, validate_key_file,
+    Env, client_bearer, expand_path, load, parse, parse_v2, resolve_path, validate_key_file,
 };
 pub use schema::{
     ConfigV1, DEFAULT_CONTROL_PORT, DEFAULT_MAX_BODY_BYTES, DEFAULT_UPSTREAM_PORT,
@@ -48,6 +48,7 @@ pub use schema::{
     SCRATCH_HEALTH_POLL_MS, SCRATCH_PORT_ATTEMPTS, SHUTDOWN_GRACE_MS, SMOKE_MAX_TOKENS, STARTUP_MS,
     SchemaVersion, Source, TUI_INPUT_LATENCY_MS, Timeouts,
 };
+pub use secret_source::{resolve_control_token, resolve_control_token_v2, resolve_upstream_key};
 pub use v2::{
     Channel, ConfigV2, DaemonCfg, HelperDef, HelperRole, KeyDef, KeyScope, LegacyV1, OracleCfg,
     PreviousBuild, Profile, RuntimeDef, SecurityCfg, StorageCfg, UpstreamCfg,

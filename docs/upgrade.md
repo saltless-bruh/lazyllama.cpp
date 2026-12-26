@@ -25,9 +25,17 @@ file defaults to `true`. To require keys, add `[[security.keys]]` and set it to 
 
 `config migrate` refuses a v1 file with router sections but no `llama_server`, so an external-mode
 install with sections stays on v1. It also refuses a literal `control_token` (use
-`control_token_env` or `control_token_file`) and a literal `infer_bearer`. Its message names
-`upstream.api_key_env`, but this version does not read that key. In managed mode the daemon makes
-its own key, so remove `infer_bearer`. If your external router needs a key, stay on v1.
+`control_token_env` or `control_token_file`) and a literal `infer_bearer`.
+
+**A v1 file with `infer_bearer`** (the key of your router):
+
+1. Remove the `infer_bearer` line.
+2. Run `lazyllama config migrate`.
+3. In external mode, add `api_key_env = "<variable>"` or `api_key_file = "<path>"` under
+   `[upstream]` in the new file. Give the daemon that variable, or make the file mode 0600.
+4. Restart the daemon.
+
+In managed mode, stop after step 2: the daemon makes its own key.
 
 ## The tuner no longer edits router.ini (v0.4)
 

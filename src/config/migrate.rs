@@ -168,8 +168,9 @@ fn v1_notes(v1: &ConfigV1) -> Vec<String> {
     }
     if v1.infer_bearer.is_some() {
         n.push(
-            "infer_bearer: a literal secret in config.toml is deprecated; set \
-             `upstream.api_key_env` (REQ-SEC-003)"
+            "infer_bearer: a literal secret in config.toml is deprecated; to move to v2, remove \
+             it, run `config migrate`, then set `upstream.api_key_env` or `upstream.api_key_file` \
+             (REQ-SEC-003)"
                 .into(),
         );
     }
