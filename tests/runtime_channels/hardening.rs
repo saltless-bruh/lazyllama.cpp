@@ -482,7 +482,8 @@ async fn force_cancels_the_active_stream_and_validates() {
 /// A request that arrives during a validation waits and is then served by the main runtime.
 #[tokio::test]
 async fn a_request_during_validation_is_held_and_then_served() {
-    let slow = slow_chat(3, 600);
+    let gate = Gate::new();
+    let slow = gate.scenario() + &slow_chat(3, 600);
     let w = World::up(Opts {
         cand_faults: &slow,
         ..Opts::default()
@@ -493,12 +494,36 @@ async fn a_request_during_validation_is_held_and_then_served() {
     w.wait_count("cand", "/v1/chat/completions", 1).await;
     let body = serde_json::json!({"model": "P1",
         "messages": [{"role": "user", "content": "hi"}]});
-    let r = reqwest::Client::new()
-        .post(w.d.url("/v1/chat/completions"))
-        .json(&body)
-        .send()
-        .await
-        .unwrap();
+    let url = w.d.url("/v1/chat/completions");
+    let request =
+        tokio::spawn(async move { reqwest::Client::new().post(url).json(&body).send().await });
+    // the validation cannot end before the request is waiting in the daemon
+    let token = std::fs::read_to_string(w.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let counts: Value = reqwest::Client::new()
+            .get(w.d.url("/admin/requests"))
+            .bearer_auth(token.trim())
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if counts["queued"] == 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "never queued: {counts}\n{}",
+            w.d.log()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!request.is_finished(), "served during the validation");
+    assert!(w.records().is_empty(), "the validation ended early");
+    gate.release();
+    let r = request.await.unwrap().unwrap();
     assert_eq!(r.status(), 200, "{}", w.d.log());
     assert_eq!(
         w.records().len(),

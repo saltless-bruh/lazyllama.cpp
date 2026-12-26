@@ -171,6 +171,7 @@ impl DaemonProc {
     pub fn respawn(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        wait_lock_free(&self.run.0.join("lazyllama/daemon.lock"));
         self.child = spawn(&self.bin, &self.home, &self.run, &self.log, &self.env);
     }
 
@@ -200,6 +201,19 @@ impl DaemonProc {
 
     pub fn pid(&self) -> u32 {
         self.child.id()
+    }
+}
+
+/// Wait until the `flock` of a killed daemon is free. A child that the daemon was starting
+/// keeps a duplicate of the lock file until it execs, so the lock can outlive the daemon for a
+/// moment; a lock that stays is a failure.
+fn wait_lock_free(path: &Path) {
+    let file = std::fs::File::open(path).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    // the lock that succeeds is released when `file` closes
+    while let Err(e) = file.try_lock() {
+        assert!(Instant::now() < end, "{}: {e}", path.display());
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

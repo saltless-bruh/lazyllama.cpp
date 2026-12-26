@@ -51,7 +51,8 @@ Authorization header value is never recorded.
 
 The top-level `hold_stream_until = "PATH"` (off by default) makes a `chunks` stream, and the
 default chat stream, hold back its last piece (for a chat, `[DONE]`) until that file exists. A test
-then decides when the stream ends; a client that goes away ends the wait.
+then decides when the stream ends; a client that goes away ends the wait. A `crash_after` stream is
+held the same way before its last piece.
 
 `raw_chunks` streams the `items` byte pieces verbatim (no SSE wrapping): the first at once, then
 `delay_ms` before each later one. Optional `code` (default 200), `content_type` (default

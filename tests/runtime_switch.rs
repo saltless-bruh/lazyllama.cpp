@@ -8,7 +8,7 @@ use common::daemon_proc::{ShortDir, free_port};
 use common::runtime_rig::{Gate, fake_bin, first_line};
 use lazyllama::config::{ConfigV2, Env, parse_v2};
 use lazyllama::daemon::server::{HostFacts, RuntimeModeName, Shared};
-use lazyllama::proxy::{InFlight, UpstreamState};
+use lazyllama::proxy::{InFlight, StatusSource, UpstreamState};
 use lazyllama::runtime::backend::{Backend, BoxFuture, Health, Running, StartError, StopError};
 use lazyllama::runtime::instances::{Instances, MainCfg};
 use lazyllama::runtime::launch::LaunchSpec;
@@ -40,6 +40,7 @@ struct Rig {
     port: u16,
     dir: ShortDir,
     inst: Arc<Instances>,
+    shared: Arc<Shared>,
 }
 
 fn shared() -> Arc<Shared> {
@@ -120,6 +121,7 @@ fn rig_wrapped(extra: &str, wrap: impl Fn(Arc<dyn Backend>) -> Arc<dyn Backend>)
         backends.insert(id.clone(), wrap(Arc::new(b)));
     }
     let port = free_port();
+    let status = shared();
     let inst = Instances::new(
         cfg,
         backends,
@@ -131,7 +133,7 @@ fn rig_wrapped(extra: &str, wrap: impl Fn(Arc<dyn Backend>) -> Arc<dyn Backend>)
             key_file,
             api_key: KEY.into(),
         },
-        shared(),
+        status.clone(),
     )
     .unwrap();
     Rig {
@@ -139,6 +141,7 @@ fn rig_wrapped(extra: &str, wrap: impl Fn(Arc<dyn Backend>) -> Arc<dyn Backend>)
         port,
         dir,
         inst,
+        shared: status,
     }
 }
 
@@ -1026,6 +1029,19 @@ impl World {
             .unwrap()
     }
 
+    /// Wait, with a limit, for a CLI child to end; past it, that child is killed.
+    async fn cli_ends(&self, cli: &mut std::process::Child) {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while cli.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                cli.kill().unwrap();
+                cli.wait().unwrap();
+                panic!("the CLI never ended\n{}", self.d.log());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// Wait for the daemon to log that the switch itself (not its dry run) has started.
     async fn switch_started(&self) {
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -1080,6 +1096,7 @@ async fn a_cli_switch_waits_for_a_proxy_stream() {
     assert!(!broken, "the stream was cut: {body}");
     assert!(body.contains("[DONE]"), "{body}");
     assert_eq!(body.matches("\"content\":\"x\"").count(), 8, "{body}");
+    w.cli_ends(&mut cli).await;
     rest.read_to_string(&mut t).unwrap();
     let o = cli.wait_with_output().unwrap();
     assert_eq!(
@@ -2056,6 +2073,19 @@ async fn use_of_a_runtime_that_does_not_run_plans_a_start() {
     let guard = rustix::process::Pid::from_raw(pid as i32).unwrap();
     rustix::process::kill_process(guard, rustix::process::Signal::TERM).unwrap();
     gone(pid).await;
+    // the PID is gone before the daemon's side has published the exit
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let health = r.shared.status_fields()["runtime"]["health"].clone();
+        if health.as_str().is_some_and(|h| h.starts_with("exited:")) {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "the exit of {pid} was never reported: {health}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let p = prepare_runtime(&r.inst, "r1").await.unwrap();
     assert_eq!(p.change, Change::RestartProcess);
     r.stop().await;
