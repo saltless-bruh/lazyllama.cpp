@@ -4,15 +4,15 @@
 //! proxy's `UpstreamState`, the `Shared` daemon state and the log ring, as P3's `Managed` did.
 use super::backend::{Backend, Running, StartError, StopError};
 use super::fingerprint::Fingerprint;
-use super::launch::LaunchSpec;
 use super::logs::{LOG_RING_LINES, LogRing};
+use super::pinned::Pinned;
 use super::router::LoadedModels;
 use crate::config::ConfigV2;
 use crate::daemon::server::Shared;
 use crate::daemon::state::{DaemonState, Input};
 use crate::proxy::{InFlight, UpstreamState};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use tokio::sync::{Mutex, watch};
@@ -181,7 +181,7 @@ impl Instances {
     }
 
     /// A start that did not happen: CRASHED from STARTING (after a manual start), else DEGRADED.
-    fn start_failed(&self, msg: &str) {
+    pub(super) fn start_failed(&self, msg: &str) {
         self.shared.log(format!("runtime: {msg}"));
         *self
             .shared
@@ -218,8 +218,7 @@ impl Instances {
         let _tree = self.tree.lock().await;
         let mut slot = self.main.lock().await;
         let live = self.live(&unit.runtime);
-        let executable = live.as_ref().map(|p| p.executable.as_path());
-        self.replace_locked(&mut slot, unit, executable).await
+        self.replace_locked(&mut slot, unit, live.as_deref()).await
     }
 
     /// `restart_main` for a switch: `None` when a stop came first. Checked under the slot lock,
@@ -238,15 +237,13 @@ impl Instances {
         self: &Arc<Self>,
         unit: ResidentUnit,
         stop: &watch::Receiver<u64>,
-        executable: Option<&Path>,
+        pin: Option<&Pinned>,
     ) -> Result<Option<u32>, StartError> {
         let mut slot = self.main.lock().await;
         if stop.has_changed().unwrap_or(true) {
             return Ok(None);
         }
-        self.replace_locked(&mut slot, unit, executable)
-            .await
-            .map(Some)
+        self.replace_locked(&mut slot, unit, pin).await.map(Some)
     }
 
     /// Returns once the main tree is gone, and a scratch runtime that a stop cancelled too.
@@ -261,111 +258,13 @@ impl Instances {
         self.end_locked(&mut slot).await
     }
 
-    /// End what runs in `slot` and start `unit`, both under one reading of the config taken
-    /// before anything is stopped: a reload during the drain cannot turn the stop into a refusal.
-    async fn replace_locked(
-        self: &Arc<Self>,
-        slot: &mut Option<MainInstance>,
-        unit: ResidentUnit,
-        executable: Option<&Path>,
-    ) -> Result<u32, StartError> {
-        self.refuse_beside_scratch()?;
-        let cfg = self.config();
-        let (env, hash) = self.env_of(&cfg, &unit.runtime, unit.profile.as_deref())?;
-        if hash != unit.env_hash {
-            let msg =
-                "the unit's env hash does not match the config; build the unit again".to_string();
-            if slot.is_none() {
-                self.start_failed(&msg);
-            }
-            return Err(StartError::Unit(msg));
-        }
-        self.end_locked(slot).await?;
-        self.spawn_locked(slot, unit, env, &cfg, executable).await
-    }
-
-    async fn spawn_locked(
-        self: &Arc<Self>,
-        slot: &mut Option<MainInstance>,
-        unit: ResidentUnit,
-        env: super::env::EffectiveEnv,
-        cfg: &ConfigV2,
-        executable: Option<&Path>,
-    ) -> Result<u32, StartError> {
-        let backend = self
-            .backend_at(&unit.runtime, executable)
-            .ok_or_else(|| StartError::Unit(format!("unknown runtime {:?}", unit.runtime)))?;
-        if self.shared.state() == DaemonState::Crashed {
-            self.shared.apply(Input::ManualStart);
-        }
-        let port = self.main_cfg.port;
-        if let Err(holder) = super::health::port_free(port).await {
-            let err = StartError::PortHeld {
-                port,
-                holder: holder.map_or_else(|| "an unknown process".into(), |p| format!("pid {p}")),
-            };
-            self.start_failed(&err.to_string());
-            return Err(err);
-        }
-        let planned = self.plan_argv(&unit, &env, cfg, backend.executable()).await;
-        let (argv, caps, fingerprint) = match planned {
-            Ok(a) => a,
-            Err(e) => {
-                self.start_failed(&e.to_string());
-                return Err(e);
-            }
-        };
-        let spec = LaunchSpec {
-            argv,
-            env,
-            port,
-            log_tag: "runtime".into(),
-            on_line: self.line_sink(),
-        };
-        let running = match backend.start(&spec).await {
-            Ok(r) => r,
-            Err(e) => {
-                self.start_failed(&e.to_string());
-                return Err(e);
-            }
-        };
-        let pid = running.pid();
-        let stopping = Arc::new(AtomicBool::new(false));
-        self.ready.send_replace(UpstreamState::Starting);
-        self.baseline_pending.store(true, Ordering::SeqCst);
-        self.shared.identity.started(
-            &unit.runtime,
-            backend.executable(),
-            fingerprint.clone(),
-            running.clone(),
-        );
-        self.pin(super::pinned::Pinned {
-            runtime: unit.runtime.clone(),
-            executable: backend.executable().to_path_buf(),
-            caps,
-            fingerprint: fingerprint.clone(),
-            running: running.clone(),
-        });
-        *self.last_unit.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some((unit.clone(), fingerprint));
-        self.watch(&backend, &running, &stopping);
-        self.shared.log(format!(
-            "runtime: started (guard pid {pid}) on 127.0.0.1:{port} as {}",
-            unit.runtime
-        ));
-        *slot = Some(MainInstance {
-            unit,
-            running,
-            stopping,
-            applied: None,
-        });
-        Ok(pid)
-    }
-
     /// Ends the tree in `slot` (if any) through its backend. The slot is cleared only once the
     /// tree is confirmed gone: when the stop times out the handle stays, so the daemon keeps
     /// tracking the exact PID and no second tree can start beside it (REQ-RT-020/AC1, INV-09).
-    async fn end_locked(&self, slot: &mut Option<MainInstance>) -> Result<(), StopError> {
+    pub(super) async fn end_locked(
+        &self,
+        slot: &mut Option<MainInstance>,
+    ) -> Result<(), StopError> {
         let Some(m) = slot.as_ref() else {
             return Ok(());
         };

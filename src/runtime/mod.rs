@@ -34,6 +34,7 @@ mod restore;
 pub mod router;
 pub mod scratch;
 pub mod smoke;
+mod spawn;
 pub mod switch;
 pub mod switch_target;
 mod unit_env;

@@ -74,6 +74,9 @@ fn hash_server(server: &Path) -> Sourced<String> {
     }
 }
 
+/// What the library hashes cover, said wherever they are reported.
+pub(super) const LIB_SOURCE: &str = "sha256 of the libllama*, libggml* and libmtmd* files";
+
 fn hash_libs(server: &Path) -> Sourced<Vec<(String, String)>> {
     let dir = server.parent().unwrap_or_else(|| Path::new("."));
     let files = match build_libs(server) {
@@ -93,12 +96,20 @@ fn hash_libs(server: &Path) -> Sourced<Vec<(String, String)>> {
     let src = if libs.is_empty() {
         format!("no llama.cpp library in {}", dir.display())
     } else {
-        format!(
-            "sha256 of the libllama*, libggml* and libmtmd* files in {}",
-            dir.display()
-        )
+        format!("{LIB_SOURCE} in {}", dir.display())
     };
     Sourced::found(libs, src)
+}
+
+/// Whether the server and its libraries at `server` still hash to what `f` says, measured the
+/// way `f` was.
+pub(super) async fn unchanged(f: &Fingerprint, server: &Path) -> bool {
+    let (exe, libs) = (f.server_sha256.value.clone(), f.libs.value.clone());
+    let server = server.to_path_buf();
+    let same = tokio::task::spawn_blocking(move || {
+        exe.is_some() && hash_server(&server).value == exe && hash_libs(&server).value == libs
+    });
+    same.await.unwrap_or(false)
 }
 
 /// What makes two builds the same build for validation and promotion: the executable and the

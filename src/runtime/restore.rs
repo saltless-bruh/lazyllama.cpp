@@ -56,8 +56,9 @@ impl Instances {
             .unit_for(&was.runtime, was.profile.as_deref())
             .or_else(|_| self.unit_for(&was.runtime, None))
             .map_err(|e| e.to_string())?;
-        let executable = before.pinned.as_ref().map(|p| p.executable.as_path());
-        let started = self.restart_held(unit, stop, executable).await;
+        let started = self
+            .restart_held(unit, stop, before.pinned.as_deref())
+            .await;
         if started.map_err(|e| e.to_string())?.is_none() {
             return Ok(None);
         }

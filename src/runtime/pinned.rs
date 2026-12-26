@@ -28,6 +28,14 @@ impl Pinned {
         of(self.fingerprint.as_ref()) != of(now)
     }
 
+    /// Whether the files of this start still have the bytes that it was started from.
+    pub(super) async fn intact(&self) -> bool {
+        match &self.fingerprint {
+            Some(f) => super::fingerprint::unchanged(f, &self.executable).await,
+            None => false,
+        }
+    }
+
     /// Whether a start of `server`, probed as `now`, would run another build.
     pub fn differs(&self, server: &Path, now: Option<&Fingerprint>) -> bool {
         self.executable != server || self.other_bytes(now)

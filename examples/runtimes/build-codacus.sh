@@ -4,8 +4,9 @@
 # The operator runs this by hand. LazyLlama never runs git, cmake or make, and never writes into
 # a runtime directory. The script writes only under ~/ai-runtimes/codacus-testing.
 #
-# Each commit is built into its own directory, build-<commit>, which is never built again once
-# it is complete. `runtime promote` copies paths, so a runtime (and its `previous`) keeps using
+# Each commit has its own source tree, src-<commit> (a git worktree), and its own build
+# directory, build-<commit>, which is never built again once it is complete. The shared checkout
+# stays on the commit it was cloned at, so each tree names the commit of its build. `runtime promote` copies paths, so a runtime (and its `previous`) keeps using
 # the directory it was validated in: do not delete or rebuild a build that the config names.
 # Old builds stay; disk use grows with each commit.
 #
@@ -30,6 +31,7 @@ if [[ ! -d "${dest}/.git" ]]; then
 fi
 git -C "${dest}" fetch origin "${branch}"
 commit="$(git -C "${dest}" rev-parse --short=12 FETCH_HEAD)"
+src="${dest}/src-${commit}"
 build="${dest}/build-${commit}"
 marker="${build}/.lazyllama-build-complete"
 
@@ -38,8 +40,11 @@ if [[ -e "${marker}" ]]; then
   exit 1
 fi
 
-git -C "${dest}" checkout --detach FETCH_HEAD
-cmake -S "${dest}" -B "${build}" -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON "$@"
+# a tree that is there is from a build that did not finish: it is at this commit already
+if [[ ! -e "${src}/.git" ]]; then
+  git -C "${dest}" worktree add --detach "${src}" FETCH_HEAD
+fi
+cmake -S "${src}" -B "${build}" -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON "$@"
 cmake --build "${build}" --config Release --parallel "$(nproc)" \
   --target llama-server llama-bench llama-moe-trace
 
@@ -53,7 +58,7 @@ Built ${commit}. Put these lines in the testing runtime of your config:
 server = "${build}/bin/llama-server"
 bench = "${build}/bin/llama-bench"
 moe_trace = "${build}/bin/llama-moe-trace"
-root = "${dest}"
+root = "${src}"
 
 Then:
   lazyllama config reload

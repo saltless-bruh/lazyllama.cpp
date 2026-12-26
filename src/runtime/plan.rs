@@ -7,6 +7,7 @@ use super::env::{self, EffectiveEnv};
 use super::fingerprint::{self, Fingerprint};
 use super::instances::{Instances, ResidentUnit};
 use super::launch::{router_args, single_model_args};
+use super::pinned::Pinned;
 use super::preset::{self, PresetEntry, PresetFormat};
 use super::resolved::ResolvedArgs;
 use super::validate::{self, ServeMode};
@@ -52,10 +53,15 @@ impl Instances {
         env: &EffectiveEnv,
         cfg: &ConfigV2,
         executable: &std::path::Path,
+        pin: Option<&Pinned>,
     ) -> Result<(Vec<OsString>, CapabilitySet, Option<Fingerprint>), StartError> {
-        let (caps, fingerprint) = self
-            .capabilities(&unit.runtime, executable, env, cfg)
-            .await?;
+        let (caps, fingerprint) = match pin {
+            Some(p) => (p.caps.clone(), p.fingerprint.clone()),
+            None => {
+                self.capabilities(&unit.runtime, executable, env, cfg)
+                    .await?
+            }
+        };
         // Published before validation, so a start that validation refuses still lets
         // `/v1/status` say why (REQ-PRX-014/AC2).
         self.shared

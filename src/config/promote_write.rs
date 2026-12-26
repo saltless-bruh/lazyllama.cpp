@@ -253,6 +253,21 @@ fn edit(doc: &mut DocumentMut, candidate: &str, target: &str) -> Result<(), &'st
     Ok(())
 }
 
+/// Do two texts give equal values everywhere but in the keys of `[runtimes.<target>]` that a
+/// promotion changes? Guards the line-based edit of the comments.
+fn only_the_build_changed(old: &str, new: &str, target: &str) -> bool {
+    let rest = |text: &str| {
+        let mut all = text.parse::<toml::Table>().ok()?;
+        let runtimes = all.get_mut("runtimes")?.as_table_mut()?;
+        let table = runtimes.get_mut(target)?.as_table_mut()?;
+        for key in BUILD_KEYS.iter().chain(&["previous"]) {
+            table.remove(*key);
+        }
+        Some(all)
+    };
+    rest(old).is_some_and(|a| rest(new) == Some(a))
+}
+
 /// The config of `reading` with the candidate's build in the target.
 pub fn rewrite(
     reading: &Reading,
@@ -281,6 +296,12 @@ pub fn rewrite(
             line,
         }
     })?;
+    if !only_the_build_changed(&reading.text, &new, target) {
+        return Err(refuse(
+            "the new text would change another value of the file (a string that holds the \
+             target's header?)",
+        ));
+    }
     let back = load_v2(&new, &reading.named, env)?;
     let wanted = reading.config.runtimes.get(candidate).map(build_of);
     if wanted.is_none() || back.runtimes.get(target).map(build_of) != wanted {
@@ -450,6 +471,28 @@ server = "/b/llama-server"
         }
     }
 
+    /// The header search is line by line: a string that holds the header must not get the
+    /// comments.
+    ///
+    /// Verifies: REQ-CFG-012/AC2
+    #[test]
+    fn a_header_inside_a_string_is_refused_rather_than_written_into() {
+        let text = COMMENTED.replacen(
+            "schema_version = 2\n",
+            "schema_version = 2\n[profiles.q]\nruntime = \"testing\"\nmodel = \"/q\"\n\
+             description = \"\"\"\n[runtimes.stable]\n\"\"\"\n",
+            1,
+        );
+        let (_d, path) = file(&text);
+        let r = read(&path, &home).unwrap();
+        match rewrite(&r, "testing", "stable", &home) {
+            Err(PromoteWriteError::Unpreservable { why, .. }) => {
+                assert!(why.contains("other value"), "{why}");
+            }
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
     /// A runtimes table written inline has no place for the comments it would lose.
     ///
     /// Verifies: REQ-CFG-012/AC2
@@ -512,10 +555,21 @@ server = "/b/llama-server"
             on in proptest::collection::vec(proptest::bool::ANY, 16),
             old in proptest::collection::vec(proptest::bool::ANY, 4),
             new in proptest::collection::vec(proptest::bool::ANY, 3),
+            string in 0..3usize,
         ) {
             let mut want = Vec::new();
             let c = &mut want;
-            let prefix = format!("{}schema_version = 2\n\n", line(on[0], "top", c));
+            // a multi-line string above the target: plain, or one that looks like its header
+            let inside = ["", "# no comment\n[runtimes.other]", "[runtimes.stable]"][string];
+            let note = if inside.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "[profiles.q]\nruntime = \"testing\"\nmodel = \"/q\"\n\
+                     description = \"\"\"\n{inside}\n\"\"\"\n\n"
+                )
+            };
+            let prefix = format!("{}schema_version = 2\n\n{note}", line(on[0], "top", c));
             let mut target = format!(
                 "{}[runtimes.stable] {}\ntype = \"llama.cpp\" {}\n{}server = \"/a/s\" {}\n",
                 line(on[1], "before", c), comment(on[2], "header", c),
@@ -545,7 +599,14 @@ server = "/b/llama-server"
             let text = format!("{prefix}{target}{suffix}");
             let (_d, path) = file(&text);
             let r = read(&path, &home).unwrap();
-            let out = rewrite(&r, "testing", "stable", &home).unwrap().new;
+            let out = match rewrite(&r, "testing", "stable", &home) {
+                Ok(w) => w.new,
+                // only the look-alike header may stop it, and then nothing is written
+                Err(e) => {
+                    proptest::prop_assert_eq!(string, 2, "{}", e);
+                    return Ok(());
+                }
+            };
             for c in &want {
                 proptest::prop_assert!(out.contains(c.as_str()), "{c:?} lost:\n{text}\n---\n{out}");
             }

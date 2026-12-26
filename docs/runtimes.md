@@ -32,7 +32,8 @@ channel = "testing"
 The layout is a convention. LazyLlama reads only the paths in the config.
 
 `examples/runtimes/build-codacus.sh` builds the testing channel. You run it by hand. It writes
-only under `~/ai-runtimes/codacus-testing`, one directory for each commit (`build-<commit>`). It
+only under `~/ai-runtimes/codacus-testing`. Each commit has its own source tree (`src-<commit>`, a
+git worktree) and its own build directory (`build-<commit>`). The script
 marks a finished directory and does not build it again. It prints the `server`, `bench`,
 `moe_trace` and `root` lines for the testing runtime; `server` in the example above is then
 `~/ai-runtimes/codacus-testing/build-<commit>/bin/llama-server`.
@@ -110,8 +111,10 @@ the output says so. A build that a runtime or its `previous` names must not be d
 rebuilt. A rebuild in place changes the stable runtime without a validation, and `previous` then
 cannot give the earlier build back. The build script keeps each commit in its own directory for
 this reason, so disk use grows with each commit; remove only directories that no table names.
-`root` names the source checkout, so the `commit` in a fingerprint is that of the checkout, not
-necessarily of the build. The hashes identify the build.
+`root` names the source tree that the `commit` and `branch` of a fingerprint are read from. Give
+each build the tree it was made from, as the script does: with a checkout that moves on, the
+commit would not be that of the build. A tree is detached, so its branch is `null` unless
+`branch` is set. The hashes identify the build.
 
 No comment of the file is deleted: a comment whose key or table goes moves under the header of
 the target's table. A target without a `[runtimes.<target>]` header is refused in that case.

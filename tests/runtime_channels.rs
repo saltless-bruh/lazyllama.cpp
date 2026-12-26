@@ -363,6 +363,8 @@ async fn validate_stores_record_with_fingerprint() {
         assert!(libs.contains(lib), "{libs}");
     }
     assert!(libs.contains(&sha(&w.dir.0.join("cand").join(IMPL_LIB))));
+    let source = r["fingerprint"]["libs"]["source"].as_str().unwrap();
+    assert!(source.contains("libmtmd*"), "{source}");
     let ids = r["evidence_ids"].as_array().unwrap();
     for id in ["smoke:health", "smoke:model_ready", "smoke:chat_stream"] {
         assert!(ids.iter().any(|i| i == id), "{id}: {ids:?}");

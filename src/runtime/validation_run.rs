@@ -4,7 +4,7 @@
 //! stop ends it and leaves the main runtime stopped.
 use super::backend::StopError;
 use super::channels::{Chosen, NOTE, ValidationRecord};
-use super::fingerprint::{Sourced, build_identity};
+use super::fingerprint::{LIB_SOURCE, Sourced, build_identity};
 use super::instances::Instances;
 use super::scratch::{self, Abort, Check, Interrupted, Ports, Scratch};
 use super::validation_prepare::{Ready, prepare, refuse};
@@ -221,7 +221,7 @@ async fn conclude(
     );
     fingerprint.libs = Sourced::found(
         ready.build.libs.clone(),
-        "sha256 of the libllama* and libggml* files, hashed for this validation",
+        format!("{LIB_SOURCE}, hashed for this validation"),
     );
     let mut evidence_ids = vec!["capabilities"];
     evidence_ids.extend(checks.iter().map(|c| c.id));

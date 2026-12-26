@@ -141,6 +141,12 @@ pub fn hardware(host: &crate::daemon::server::HostFacts) -> Value {
 }
 
 /// Arguments with the value of every secret-named flag replaced.
+/// Is the value of this flag or preset key a credential?
+fn secret_flag(flag: &str) -> bool {
+    // a `...-tokens` flag is a count (`--image-max-tokens`), and hiding "1024" hides nothing
+    secret_key(flag) && !flag.to_ascii_lowercase().ends_with("tokens")
+}
+
 /// The arguments as they are stored. The hidden values go to `secrets`, so that no log line
 /// or failure text shows one.
 fn redact_args(args: &[String], secrets: &mut Vec<String>) -> Vec<String> {
@@ -152,12 +158,12 @@ fn redact_args(args: &[String], secrets: &mut Vec<String>) -> Vec<String> {
                 return REDACTED.to_string();
             }
             match a.split_once('=') {
-                Some((flag, value)) if secret_key(flag) => {
+                Some((flag, value)) if secret_flag(flag) => {
                     secrets.push(value.to_string());
                     format!("{flag}={REDACTED}")
                 }
                 _ => {
-                    hide = a.starts_with('-') && secret_key(a);
+                    hide = a.starts_with('-') && secret_flag(a);
                     a.clone()
                 }
             }
@@ -196,7 +202,7 @@ pub fn snapshot(
         .preset
         .into_iter()
         .map(|(k, v)| {
-            let v = if secret_key(&k) {
+            let v = if secret_flag(&k) {
                 secrets.push(v);
                 REDACTED.into()
             } else {
@@ -302,7 +308,23 @@ pub async fn allowed(
 
 #[cfg(test)]
 mod tests {
-    use super::redact_args;
+    use super::{redact_args, secret_flag};
+
+    /// Verifies: REQ-RT-012/AC2
+    #[test]
+    fn counts_of_tokens_are_not_secrets() {
+        let args: Vec<String> = ["--image-max-tokens", "1024", "--image-min-tokens=64"]
+            .map(String::from)
+            .into();
+        let mut secrets = Vec::new();
+        assert_eq!(redact_args(&args, &mut secrets), args);
+        assert!(secrets.is_empty(), "{secrets:?}");
+        for flag in ["--api-key", "--hf-token", "--api-key-file"] {
+            let args = vec![flag.to_string(), "v".to_string()];
+            assert_eq!(redact_args(&args, &mut secrets)[1], "<redacted>", "{flag}");
+        }
+        assert!(secret_flag("image-token") && !secret_flag("image-max-tokens"));
+    }
 
     /// Verifies: REQ-RT-012/AC2
     #[test]

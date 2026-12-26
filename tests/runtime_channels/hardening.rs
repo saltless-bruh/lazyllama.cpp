@@ -549,3 +549,45 @@ async fn promotion_says_when_files_are_shared_and_when_previous_is_no_way_back()
         "{v}"
     );
 }
+
+/// Verifies: REQ-RT-012/AC1
+///
+/// A promotion into the active runtime during a validation changes its overrides. The restore
+/// starts the old binary with what it was started with, not with the new settings.
+#[tokio::test]
+async fn restore_keeps_the_capabilities_that_the_binary_ran_with() {
+    let slow = slow_chat(4, 700);
+    let w = World::up(Opts {
+        cand_faults: &slow,
+        extra: "[runtimes.cand.capability_overrides]\nno_autoload = false\n",
+        ..Opts::default()
+    })
+    .await;
+    let argv = |n: usize| -> Vec<String> {
+        let all: Vec<Value> = w
+            .events("main")
+            .into_iter()
+            .filter(|e| e["kind"] == "argv")
+            .collect();
+        serde_json::from_value(all[n]["argv"].clone()).unwrap()
+    };
+    assert!(
+        argv(0).contains(&"--no-models-autoload".to_string()),
+        "{:?}",
+        argv(0)
+    );
+    w.validate_ok();
+    w.healthy().await;
+    let child = w.spawn_cli(&["runtime", "validate", "cand", "--json"]);
+    w.wait_count("cand", "/v1/chat/completions", 2).await;
+    let (code, v) = w.json(&["runtime", "promote", "cand", "--to", "main", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let v = parse(&child.wait_with_output().unwrap(), &w.d);
+    assert_eq!(v["restored"], "restored", "{v}\n{}", w.d.log());
+    let last = w.count("main", "argv", "") - 1;
+    assert_eq!(argv(last), argv(0), "the restore changed the command line");
+    assert_eq!(
+        w.listed("main")["running_build"]["binary_sha256"],
+        sha(&w.main_bin())
+    );
+}
