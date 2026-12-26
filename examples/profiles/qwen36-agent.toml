@@ -9,11 +9,12 @@ model = "~/ai-models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
 description = "32K coding agent (untested, expert cache not yet enabled)"
 
 ctx_size = 32768                           # TP §10
+ngl = 99                                   # BP §10, TP §9
 flash_attention = "on"                     # TP §10; a string: "on", "off" or "auto"
 
 # TP §10 gives 99 together with the expert cache below, which is not enabled here. Without the
 # cache this puts the experts of every layer on the CPU. TP §9 and §13 use 26. Choose by
-# measurement (TP §24).
+# measurement (TP §24). BP §10 gives no such value: you can remove the line to follow it.
 n_cpu_moe = 99
 
 # The rest of TP §10 waits for the capture of the Codacus runtime (T4.13). No probe reports

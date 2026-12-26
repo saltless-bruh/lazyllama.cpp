@@ -24,7 +24,7 @@ relative path starts at the directory of `config.toml`. The path params of a pro
 |---|---|
 | reload | `lazyllama config reload`, or SIGHUP |
 | model reload | reload, then `lazyllama profile apply <id>`. On a runtime with no router this restarts the process |
-| runtime restart | reload, then `lazyllama profile apply <id>` for a profile key, or `lazyllama service restart` or `runtime use <id>` for a runtime key |
+| runtime restart | reload, then `lazyllama profile apply <id>` for a profile key, or `lazyllama service restart` for a runtime key. `runtime use <id>` also restarts it when the build, env, preset or command line differ |
 | daemon restart | restart the daemon (`systemctl --user restart lazyllama`) |
 | TUI restart | quit the TUI and open it again |
 | no effect | the key is accepted, and this version does not read it |
@@ -198,12 +198,16 @@ Helpers are meant for an embedding or rerank model on the CPU beside the chat mo
 version checks these keys and does not start a helper. No helper route answers.** In external
 mode `lazyllama status` lists each helper as `unavailable`.
 
+Nothing is started from these keys, so no change needs a restart. In external mode `status`
+shows a new `role` or `port` right after a reload. `pending_restart` still lists an added or
+removed helper and a changed `port` or `model`.
+
 | Key | Type | Default | Allowed | Applies by | Meaning |
 |---|---|---|---|---|---|
-| `helpers.<id>.role` | string | required | `embedding`, `rerank` | daemon restart | What the helper does |
-| `helpers.<id>.runtime` | string | required | a runtime ID | daemon restart | The build that would run it |
-| `helpers.<id>.model` | path | required | a GGUF file | daemon restart | Its model. A missing file is not an error |
-| `helpers.<id>.port` | integer | required | 1 to 65535, not another helper's, `daemon.port` or `upstream.port` | daemon restart | Its loopback port |
+| `helpers.<id>.role` | string | required | `embedding`, `rerank` | no effect | What the helper does |
+| `helpers.<id>.runtime` | string | required | a runtime ID | no effect | The build that would run it |
+| `helpers.<id>.model` | path | required | a GGUF file | no effect | Its model. A missing file is not an error |
+| `helpers.<id>.port` | integer | required | 1 to 65535, not another helper's, `daemon.port` or `upstream.port` | no effect | Its loopback port |
 | `helpers.<id>.threads` | integer | unset | 0 or more | no effect | CPU threads |
 | `helpers.<id>.ctx_size` | integer | unset | 0 or more | no effect | Context size |
 | `helpers.<id>.process_env` | table of strings | empty | any variables | no effect | Added to the helper's environment |

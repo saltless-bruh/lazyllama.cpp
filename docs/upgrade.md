@@ -23,9 +23,15 @@ v1 config.toml + router.ini ──config migrate──▶ v2 config.toml ──d
 The migrated file says `security.require_auth = false`, because v1 never required a key. A new v2
 file defaults to `true`. To require keys, add `[[security.keys]]` and set it to `true`.
 
-`config migrate` refuses a v1 file with router sections but no `llama_server`, so an external-mode
-install with sections stays on v1. It also refuses a literal `control_token` (use
-`control_token_env` or `control_token_file`) and a literal `infer_bearer`.
+`config migrate` refuses a v1 file with profiles or router sections but no `llama_server`. In
+external mode, set `llama_server` **and** `runtime_process_mode = "external"`. With
+`llama_server` alone the daemon changes to managed mode and starts its own `llama-server`. Or
+stay on v1. `config migrate` also refuses a literal `control_token` (use `control_token_env` or
+`control_token_file`) and a literal `infer_bearer`.
+
+After the migration, in managed mode your `router.ini` is no longer used or changed: an edit to
+it has no effect. Edit the profiles. To roll back, restore `config.toml.v1.bak` as
+`config.toml` and restart the daemon.
 
 **A v1 file with `infer_bearer`** (the key of your router):
 

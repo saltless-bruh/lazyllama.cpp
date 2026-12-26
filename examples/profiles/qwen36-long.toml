@@ -10,10 +10,11 @@ description = "64K long context (untested)"
 
 ctx_size = 65536                           # TP §10
 
-# You must choose these. The sources give no value for this profile, and TP §24 says to find
-# them by measurement: ngl, n_cpu_moe, flash_attention, batch, ubatch, and the KV types
-# (cache_type_k, cache_type_v). TP §10 writes `kv_quantization = true`, which is not a profile
-# param: the KV types are what you set.
+# You must choose these. TP §10 gives only the context and the items below for this profile.
+# TP §24 says to find n_cpu_moe, KV quantization, batch and ubatch by measurement. This file
+# does not set ngl or flash_attention: TP §9 and §13 use ngl = 99 and flash attention on for the
+# 32K and baseline setups. TP §10 writes `kv_quantization = true`, which is not a profile param:
+# the KV types (cache_type_k, cache_type_v) are what you set.
 
 # These wait for the capture of the Codacus runtime (T4.13). No probe reports the capabilities
 # yet, and the daemon refuses a profile whose capability the runtime does not have.
