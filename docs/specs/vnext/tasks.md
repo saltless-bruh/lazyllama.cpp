@@ -605,7 +605,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Depends:** T4.7
   - **Done when:** tests show external mode spawns nothing, reports switching/env control as unavailable with a reason, and fingerprints the configured binary.
 
-- [ ] **T4.12 — Upstream backend parity**
+- [x] **T4.12 — Upstream backend parity**
   - **Reqs:** REQ-RT-014, REQ-MIG-003, REQ-MIG-007/AC1, REQ-MIG-007/AC2
   - **Depends:** T4.5, T4.9, T4.6
   - **Done when:** every P0–P3 characterization, protocol, and acceptance test passes through Backend 1 with no test edits.
