@@ -76,7 +76,9 @@ pub struct Profile {
     pub description: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default, deserialize_with = "estimate")]
     pub est_vram_gb: Option<f64>,
+    #[serde(default, deserialize_with = "estimate")]
     pub est_ram_gb: Option<f64>,
     #[serde(flatten)]
     pub params: BTreeMap<String, toml::Value>,
@@ -101,4 +103,17 @@ pub struct HelperDef {
     pub ctx_size: Option<u32>,
     #[serde(default)]
     pub process_env: BTreeMap<String, String>,
+}
+
+/// A memory estimate of a profile: a number of 0 or more. NaN, an infinity or a negative number
+/// would make the load gate refuse every load or let every load pass (INV-10).
+pub(super) fn estimate<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    use serde::de::{Error, Unexpected};
+    match Option::<f64>::deserialize(d)? {
+        Some(v) if !(v.is_finite() && v >= 0.0) => Err(D::Error::invalid_value(
+            Unexpected::Float(v),
+            &"a number of 0 or more",
+        )),
+        v => Ok(v),
+    }
 }

@@ -149,8 +149,8 @@ client's `model` is the profile ID. Examples are in `examples/profiles/`.
 | `profiles.<id>.serve` | boolean | `true` | `true`, `false` | reload | `false`: not listed in `/v1/models`, and a request for it gets 404 |
 | `profiles.<id>.description` | string | unset | any | reload | Shown by `profile show` |
 | `profiles.<id>.tags` | string array | empty | any | no effect | Your labels |
-| `profiles.<id>.est_vram_gb` | number | unset | a number | reload | With `est_ram_gb`, replaces the oracle's estimate from the file name. One of the two alone does nothing |
-| `profiles.<id>.est_ram_gb` | number | unset | a number | reload | As above |
+| `profiles.<id>.est_vram_gb` | number | unset | a number of 0 or more | reload | With `est_ram_gb`, replaces the oracle's estimate from the file name. One of the two alone does nothing |
+| `profiles.<id>.est_ram_gb` | number | unset | a number of 0 or more | reload | As above |
 | `profiles.<id>.extra_args` | string array | empty | flags the runtime's help lists, not a flag of a param below | model reload | Passed on as written. In router mode no sampler flag |
 | `profiles.<id>.process_env` | table of strings | empty | any variables | runtime restart | Added to the environment. It wins over `env` and over the env params |
 

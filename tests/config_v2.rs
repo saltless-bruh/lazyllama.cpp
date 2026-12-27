@@ -564,3 +564,40 @@ fn upstream_spellings_of_registry_flags_are_invalid() {
         assert!(e.expected.contains(param), "{arg}: {e}");
     }
 }
+
+/// The two estimates are compared against the free memory: a NaN, an infinity or a negative
+/// number would refuse every load or let every load pass.
+///
+/// Verifies: REQ-CFG-003/AC2
+#[test]
+fn an_estimate_that_is_not_a_number_of_zero_or_more_is_refused_where_it_stands() {
+    for key in ["est_vram_gb", "est_ram_gb"] {
+        for bad in ["nan", "inf", "-inf", "-1.0", "-1"] {
+            let e = parse(&format!("{BASE}{key} = {bad}\n")).unwrap_err();
+            assert_eq!(e.key, format!("profiles.A_STD.{key}"), "{bad}: {e}");
+            assert_eq!(e.expected, "a number of 0 or more", "{bad}: {e}");
+            assert!(e.line.is_some() && e.col.is_some(), "{bad}: {e}");
+        }
+        for good in ["0", "0.0", "7.5", "12"] {
+            parse(&format!("{BASE}{key} = {good}\n")).unwrap();
+        }
+    }
+    // a v1 file and a profile file say the same
+    let v1 = "[profiles.p]\nmodel = \"m.gguf\"\nest_vram_gb = -1.0\n";
+    let e = config::parse(v1, Path::new("/cfg/config.toml"), &env).unwrap_err();
+    assert_eq!(
+        (e.line, e.key.as_str()),
+        (Some(3), "profiles.p.est_vram_gb"),
+        "{e}"
+    );
+    let d = tempfile::tempdir().unwrap();
+    let main = write(d.path(), "config.toml", BASE);
+    write(
+        d.path(),
+        "profiles/x.toml",
+        "runtime = \"rt\"\nmodel = \"/m/x.gguf\"\nest_ram_gb = nan\n",
+    );
+    let e = config::load(Some(&main), &env).unwrap_err();
+    assert!(e.file.ends_with("profiles/x.toml"), "{e}");
+    assert_eq!((e.line, e.key.as_str()), (Some(3), "est_ram_gb"), "{e}");
+}

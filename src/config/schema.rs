@@ -124,7 +124,9 @@ pub struct ProfileV1 {
     pub model: String,
     #[serde(default)]
     pub offload: bool,
+    #[serde(default, deserialize_with = "super::schema_v2_defs::estimate")]
     pub est_vram_gb: Option<f64>,
+    #[serde(default, deserialize_with = "super::schema_v2_defs::estimate")]
     pub est_ram_gb: Option<f64>,
 }
 

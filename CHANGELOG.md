@@ -23,6 +23,8 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- `est_vram_gb` and `est_ram_gb` that are NaN, infinite or negative are a config error with the
+  file, line and column. Before, they could turn the load gate off.
 - A crash dump that could not be written is reported as an error, not as saved.
 - The TUI no longer panics on the first edit of the console's placeholder text.
 - A request whose `model` is not a string no longer builds that value in memory before it is
