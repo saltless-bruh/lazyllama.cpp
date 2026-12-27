@@ -601,3 +601,27 @@ fn an_estimate_that_is_not_a_number_of_zero_or_more_is_refused_where_it_stands()
     assert!(e.file.ends_with("profiles/x.toml"), "{e}");
     assert_eq!((e.line, e.key.as_str()), (Some(3), "est_ram_gb"), "{e}");
 }
+
+/// A secret with a value of the wrong type is named by its key and type only, whatever the case
+/// of the name (INV-16).
+///
+/// Verifies: REQ-CFG-003/AC2
+#[test]
+fn a_secret_named_value_is_not_echoed_in_any_case() {
+    for name in [
+        "HF_TOKEN",
+        "API_KEY",
+        "DB_PASSWORD",
+        "Client_Secret",
+        "BEARER",
+    ] {
+        let text = with(&format!("[runtimes.rt.env]\n{name} = 987654321"));
+        let e = parse(&text).unwrap_err();
+        assert!(e.key.ends_with(name), "{e}");
+        assert!(!e.to_string().contains("987654321"), "{e}");
+        assert!(e.found.contains("integer"), "{e}");
+    }
+    // another name keeps its value: that is what REQ-CFG-003 asks for
+    let e = parse(&with("[runtimes.rt.env]\nTHREADS = 987654321")).unwrap_err();
+    assert!(e.found.contains("987654321"), "{e}");
+}

@@ -1,5 +1,6 @@
 //! Config validation and diagnostics: `ConfigError`, TOML error shaping, key suggestions.
 
+use super::ini::secret_key;
 use super::loader::{Env, expand_path};
 use super::schema::{ConfigV1, SCHEMA_VERSION};
 use std::path::{Path, PathBuf};
@@ -121,7 +122,9 @@ pub(crate) fn toml_error(file: &Path, text: &str, key: &str, e: &toml::de::Error
         None => (None, None),
     };
     let (key, expected, mut found, hint) = humanize(key, e.message());
-    if is_secret_key(&key) && !found.starts_with("unknown key") {
+    // Keys whose values are credentials (or name where one lives), in any case of the name.
+    let leaf = key.rsplit('.').next().unwrap_or(&key);
+    if secret_key(leaf) && !found.starts_with("unknown key") {
         // INV-16: serde echoes the offending value ("integer `12345`"); for a secret keep the type only.
         found = found
             .split_whitespace()
@@ -145,15 +148,6 @@ fn line_col(text: &str, offset: usize) -> (usize, usize) {
     let line = before.matches('\n').count() + 1;
     let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
     (line, col)
-}
-
-/// Keys whose values are credentials (or name where one lives): diagnostics never print their values.
-fn is_secret_key(key: &str) -> bool {
-    let leaf = key.rsplit('.').next().unwrap_or(key);
-    matches!(leaf, "control_token" | "infer_bearer" | "control_token_env")
-        || leaf.ends_with("_token")
-        || leaf.ends_with("_bearer")
-        || leaf.ends_with("_key")
 }
 
 /// Turn serde's wording into the REQ-CFG-003/AC2 shape: (key, expected, found, hint).

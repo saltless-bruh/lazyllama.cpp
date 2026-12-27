@@ -23,6 +23,8 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- A wrongly typed value of a secret-named key in any case (`HF_TOKEN`, `DB_PASSWORD`) is no
+  longer printed in the config diagnostic.
 - The port audit shows `SECURE` only when every socket that listens on the runtime's port
   belongs to a process named `llama-server`. Before, that text anywhere in the `ss` output was
   enough. A failed `ss` shows `AUDIT ERROR`.
