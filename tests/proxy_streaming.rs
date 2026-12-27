@@ -109,6 +109,7 @@ async fn client_credentials_are_stripped_and_the_body_is_forwarded_verbatim() {
         .header("authorization", "Bearer client-secret")
         .header("cookie", "a=b")
         .header("proxy-authorization", "Basic x")
+        .header("x-api-key", "client-secret")
         .body(body)
         .send()
         .await
@@ -126,6 +127,7 @@ async fn client_credentials_are_stripped_and_the_body_is_forwarded_verbatim() {
     assert!(
         chat["headers"].get("cookie").is_none()
             && chat["headers"].get("proxy-authorization").is_none()
+            && chat["headers"].get("x-api-key").is_none()
     );
 }
 

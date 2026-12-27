@@ -338,6 +338,7 @@ async fn embeddings_and_rerank_are_byte_exact_with_auth() {
         .bearer_auth(KEY)
         .header("cookie", "session=1")
         .header("proxy-authorization", "Basic abc")
+        .header("x-api-key", KEY)
         .header("x-request-id", "req-7")
         .header("x-mine", "kept")
         .send()
@@ -357,12 +358,14 @@ async fn embeddings_and_rerank_are_byte_exact_with_auth() {
     assert_eq!(headers["x-request-id"], "req-7", "{headers}");
     assert!(headers["cookie"].is_null(), "{headers}");
     assert!(headers["proxy-authorization"].is_null(), "{headers}");
+    assert!(headers["x-api-key"].is_null(), "{headers}");
 
     // status, headers and chunks as they come
     let started = Instant::now();
     let mut r = site
         .ask("/v1/rerank", "rank")
         .bearer_auth(KEY)
+        .header("x-api-key", KEY)
         .send()
         .await
         .unwrap();
@@ -380,6 +383,8 @@ async fn embeddings_and_rerank_are_byte_exact_with_auth() {
     let second = r.chunk().await.unwrap().unwrap();
     assert_eq!(second.as_ref(), b" [] }\n");
     assert!(r.chunk().await.unwrap().is_none());
+    let seen = site.k.requests("/v1/rerank");
+    assert!(seen[0]["headers"]["x-api-key"].is_null(), "{seen:?}");
 
     // one request line each, with the helper and the client, and neither body nor key
     let log = site.d.log();
@@ -504,6 +509,17 @@ async fn a_helper_that_is_not_usable_answers_503_with_its_state_and_reason() {
     assert!(message.contains(reason.as_str().unwrap()), "{message}");
     let root = site.root.0.display().to_string();
     assert!(!message.contains(&root), "a host path: {message}");
+    let line = "POST /v1/rerank client=anonymous status=503 helper=rank";
+    let log = site.d.log();
+    assert!(log.contains(line), "{log}");
+    // a name that no helper has is the client's own text: not in the line
+    let r = site
+        .ask("/v1/rerank", "x\nfake status=200")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    assert!(!site.d.log().contains("fake status"), "{}", site.d.log());
 }
 
 /// Verifies: REQ-PRX-021/AC3
@@ -612,6 +628,65 @@ async fn helper_request_completes_during_main_load() {
     let (down, _) = code_of(chat("A")).await;
     assert!(down >= 500, "the main runtime is still up");
     served("while the main runtime is down").await;
+}
+
+/// `lazyllama runtime use <id>` against the daemon of `site`.
+fn runtime_use(site: &Site, id: &str) -> tokio::process::Command {
+    let mut cli = tokio::process::Command::new(env!("CARGO_BIN_EXE_lazyllama"));
+    cli.arg("--config")
+        .arg(site.d.config_path())
+        .args(["runtime", "use", id])
+        .env("HOME", &site.d.home.0)
+        .env("XDG_RUNTIME_DIR", site.d.runtime_dir())
+        .env_remove("XDG_CONFIG_HOME")
+        .kill_on_drop(true);
+    cli
+}
+
+/// Verifies: REQ-PRX-021/AC3
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helper_stream_and_a_main_start_do_not_wait_for_each_other() {
+    let embed = raw("/v1/embeddings", &["one", "two"], 60_000, "");
+    let site = Site::start(Setup {
+        embed: &embed,
+        no_rank: true,
+        ..Setup::default()
+    })
+    .await;
+
+    let mut open = site.ask("/v1/embeddings", "embed").send().await.unwrap();
+    open.chunk().await.unwrap().unwrap();
+    let done = tokio::time::timeout(WAIT, runtime_use(&site, "r2").output()).await;
+    let done = done
+        .expect("the switch waited for a helper stream")
+        .unwrap();
+    assert!(done.status.success(), "{done:?}\n{}", site.d.log());
+    assert!(
+        site.e.records("disconnect").is_empty(),
+        "the stream was cut"
+    );
+    drop(open);
+
+    // r1 starts and never gets healthy
+    let slow = route("/health", "kind = \"status\"\ncode = 503").replace("POST", "GET");
+    std::fs::write(site.root.0.join("r1/scenario.toml"), slow).unwrap();
+    let probes = || site.r1.records("request").len();
+    let before = probes();
+    let mut switch = runtime_use(&site, "r1").spawn().unwrap();
+    until(
+        "the main start probes its health",
+        || site.d.log(),
+        async || (probes() > before).then_some(()),
+    )
+    .await;
+    let r = site
+        .ask("/v1/rerank", "embed")
+        .timeout(Duration::from_secs(10));
+    assert_eq!(code_of(r).await, answered(404, "ENDPOINT_NOT_SUPPORTED"));
+    let mut r = site.ask("/v1/embeddings", "embed").send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.chunk().await.unwrap().unwrap().as_ref(), b"one");
+    assert!(switch.try_wait().unwrap().is_none(), "the start had ended");
 }
 
 /// Verifies: REQ-PRX-021/AC1, REQ-PRX-006/AC1

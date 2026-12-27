@@ -68,9 +68,18 @@ impl HelperStatus {
 /// Where a ready helper listens and the key it asks for. Not `Debug`: the key is a secret.
 #[derive(Clone)]
 pub struct HelperEndpoint {
-    pub role: HelperRole,
     pub port: u16,
     pub key: String,
+}
+
+/// Why a request for a helper cannot be forwarded.
+pub enum Unusable {
+    /// No helper of the role is configured: external mode starts none.
+    NoRole,
+    /// No helper of the role has this ID.
+    UnknownId,
+    /// The helper is configured; why it takes no request now.
+    NotReady(String),
 }
 
 struct Entry {
@@ -192,11 +201,6 @@ impl HelperBoard {
         }
     }
 
-    /// Is a helper of this role configured in this daemon (REQ-PRX-021/AC2)?
-    pub fn has_role(&self, role: HelperRole) -> bool {
-        self.entries().values().any(|e| e.status.role == role)
-    }
-
     /// The settings that a running helper holds with another value than `now`, each with the
     /// helper's name (REQ-CFG-011/AC3).
     pub fn pending_changes(&self, now: &BTreeMap<String, RuntimeDef>) -> Vec<String> {
@@ -242,20 +246,36 @@ impl HelperBoard {
         (!all.is_empty()).then(|| ("helpers".into(), serde_json::json!(all)))
     }
 
-    /// Where `id` answers, only while it is ready, healthy and its process has not ended (the
-    /// helper routes, REQ-PRX-021). Port and key are taken from one entry under one lock.
-    pub fn ready_endpoint(&self, id: &str) -> Option<HelperEndpoint> {
+    /// Where the helper `id` of `role` answers, only while it is ready, healthy and its
+    /// process has not ended (the helper routes, REQ-PRX-021). Everything is read from one
+    /// look under one lock, so that what is said of a helper fits what was decided.
+    pub fn endpoint(&self, role: HelperRole, id: &str) -> Result<HelperEndpoint, Unusable> {
         let entries = self.entries();
-        let e = entries.get(id)?;
+        if !entries.values().any(|e| e.status.role == role) {
+            return Err(Unusable::NoRole);
+        }
+        let found = entries.get(id).filter(|e| e.status.role == role);
+        let e = found.ok_or(Unusable::UnknownId)?;
+        let status = &e.status;
         let runs = e.running.as_ref().is_some_and(|r| r.exited().is_none());
-        let usable = runs
-            && e.status.state == HelperState::Ready
-            && e.status.health.as_deref() == Some(HEALTHY);
-        usable.then(|| HelperEndpoint {
-            role: e.status.role,
-            port: e.status.port,
-            key: e.key.clone(),
-        })
+        // the supervisor has not looked yet: the state still says ready
+        if status.state == HelperState::Ready && !runs {
+            return Err(Unusable::NotReady("its process has ended".into()));
+        }
+        if status.state == HelperState::Ready && status.health.as_deref() == Some(HEALTHY) {
+            return Ok(HelperEndpoint {
+                port: status.port,
+                key: e.key.clone(),
+            });
+        }
+        // the state and the reason as `/v1/status` gives them: no host path and no key
+        let state = serde_json::json!(status.state);
+        let why = status.reason.as_deref().or(status.health.as_deref());
+        Err(Unusable::NotReady(format!(
+            "state {}, {}",
+            state.as_str().unwrap_or("unknown"),
+            why.unwrap_or("no reason known")
+        )))
     }
 
     pub(super) fn stop_signal(&self) -> watch::Receiver<bool> {
@@ -329,6 +349,39 @@ mod tests {
         assert!(board.stop_all().await.is_empty());
     }
 
+    /// One answer from one look: a process that has ended is said to have ended, never
+    /// "not ready" with a ready and healthy state.
+    ///
+    /// Verifies: REQ-PRX-021/AC1
+    #[test]
+    fn why_a_helper_is_not_usable_does_not_contradict_itself() {
+        let board = board();
+        let why = |board: &HelperBoard| match board.endpoint(HelperRole::Embedding, "embed") {
+            Err(Unusable::NotReady(why)) => why,
+            _ => panic!("usable, or not known"),
+        };
+        let (exit, exited) = watch::channel(None);
+        board.runs("embed", Running::new(1, 9003, exited));
+        board.set("embed", |s| {
+            s.state = HelperState::Ready;
+            s.health = Some(HEALTHY.into());
+        });
+        exit.send_replace(Some("exit status: 0".into()));
+        assert_eq!(why(&board), "its process has ended");
+        board.set("embed", |s| {
+            s.without_process(HelperState::Unavailable, Some("no model".into()));
+        });
+        assert_eq!(why(&board), "state unavailable, no model");
+        assert!(matches!(
+            board.endpoint(HelperRole::Rerank, "embed"),
+            Err(Unusable::NoRole)
+        ));
+        assert!(matches!(
+            board.endpoint(HelperRole::Embedding, "nobody"),
+            Err(Unusable::UnknownId)
+        ));
+    }
+
     /// Ready, then `/health` fails or the process ends: it gets no request and no key.
     ///
     /// Verifies: REQ-PRX-021/AC1
@@ -337,6 +390,7 @@ mod tests {
         let board = board();
         let (exit, exited) = watch::channel(None);
         board.runs("embed", Running::new(1, 9003, exited));
+        let usable = || board.endpoint(HelperRole::Embedding, "embed").is_ok();
         let health = |state, health: &str| {
             board.set("embed", |s| {
                 s.state = state;
@@ -344,14 +398,14 @@ mod tests {
             })
         };
         health(HelperState::Ready, "healthy");
-        assert!(board.ready_endpoint("embed").is_some());
+        assert!(usable());
         health(HelperState::Ready, "unhealthy: /health returned 503");
-        assert!(board.ready_endpoint("embed").is_none(), "unhealthy");
+        assert!(!usable(), "unhealthy");
         health(HelperState::Starting, "healthy");
-        assert!(board.ready_endpoint("embed").is_none(), "not ready");
+        assert!(!usable(), "not ready");
         health(HelperState::Ready, "healthy");
         exit.send_replace(Some("exit status: 0".into()));
-        assert!(board.ready_endpoint("embed").is_none(), "it has ended");
+        assert!(!usable(), "it has ended");
     }
 
     /// Verifies: REQ-CFG-011/AC3

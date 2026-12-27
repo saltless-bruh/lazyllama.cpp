@@ -149,8 +149,8 @@ client ─▶ auth ─▶ body ≤ max_body_bytes ─▶ read "model" ─▶ hel
 
 `POST /v1/embeddings` goes to a helper with `role = "embedding"`, `POST /v1/rerank` to one with
 `role = "rerank"`. `model` is the helper ID, exactly as configured. The request and the answer
-pass byte for byte, and the answer is streamed. The client's credentials stop at the daemon.
-Neither route waits for a load, a switch or the main runtime.
+pass byte for byte, and the answer is streamed. The client's credentials
+(`Authorization`, `Cookie`, `Proxy-Authorization`, `X-Api-Key`) stop at the daemon. Neither route waits for a load, a switch or the main runtime.
 
 ```bash
 curl -H 'Authorization: Bearer <key>' -H 'Content-Type: application/json' \

@@ -15,7 +15,7 @@ use super::streaming::{self, RequestId, content_length, read_body_limited, valid
 use crate::config::HelperRole;
 use crate::error::{ApiError, ErrorCode};
 use crate::events::Event;
-use crate::runtime::helper_board::{HelperBoard, HelperEndpoint, HelperStatus};
+use crate::runtime::helper_board::Unusable;
 
 /// The helper that a request went to, for the request log line.
 #[derive(Debug, Clone)]
@@ -67,17 +67,9 @@ async fn to_helper(
         Err(e) => return e.request_id(rid).into_response(),
     };
     let board = api.status_source.as_ref().and_then(|s| s.helpers());
-    let target = match find(board, role, &model) {
+    let target = match board.map_or(Err(Unusable::NoRole), |b| b.endpoint(role, &model)) {
         Ok(t) => t,
-        Err(e) => {
-            let not_ready = e.code == ErrorCode::RuntimeUnhealthy;
-            let mut answer = e.request_id(rid).into_response();
-            // no upstream was asked: the helper is unavailable, not a bad gateway
-            if not_ready {
-                *answer.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
-            }
-            return answer;
-        }
+        Err(why) => return refusal(why, model, rid),
     };
     let url = format!("http://127.0.0.1:{}{path}", target.port);
     let tx = api.tx.clone();
@@ -101,40 +93,28 @@ async fn to_helper(
     answer
 }
 
-/// The endpoint of the helper `id` of `role`, taken while it is ready and healthy.
-fn find(
-    board: Option<&HelperBoard>,
-    role: HelperRole,
-    id: &str,
-) -> Result<HelperEndpoint, ApiError> {
-    // no board, or none of the role: external mode starts no helper
-    let board = board.filter(|b| b.has_role(role)).ok_or_else(|| {
-        ApiError::new(
+/// The answer to a request that no helper takes.
+fn refusal(why: Unusable, model: String, rid: &str) -> Response {
+    let (code, message) = match &why {
+        Unusable::NoRole => (
             ErrorCode::EndpointNotSupported,
-            "no helper of this route's role runs here",
-        )
-    })?;
-    let status = board.get(id).filter(|s| s.role == role).ok_or_else(|| {
-        ApiError::new(
-            ErrorCode::ModelNotFound,
-            format!("unknown model '{id}': no helper of this route's role has this ID"),
-        )
-    })?;
-    board
-        .ready_endpoint(id)
-        .ok_or_else(|| not_usable(id, &status))
-}
-
-/// The state and the reason as `/v1/status` gives them: they hold no host path and no key.
-fn not_usable(id: &str, s: &HelperStatus) -> ApiError {
-    let state = serde_json::json!(s.state);
-    let why = s.reason.as_deref().or(s.health.as_deref());
-    ApiError::new(
-        ErrorCode::RuntimeUnhealthy,
-        format!(
-            "helper '{id}' is not ready: state {}, {}",
-            state.as_str().unwrap_or("unknown"),
-            why.unwrap_or("no reason known")
+            "no helper of this route's role runs here".to_string(),
         ),
-    )
+        Unusable::UnknownId => (
+            ErrorCode::ModelNotFound,
+            format!("unknown model '{model}': no helper of this route's role has this ID"),
+        ),
+        Unusable::NotReady(why) => (
+            ErrorCode::RuntimeUnhealthy,
+            format!("helper '{model}' is not ready: {why}"),
+        ),
+    };
+    let mut answer = ApiError::new(code, message).request_id(rid).into_response();
+    if matches!(why, Unusable::NotReady(_)) {
+        // no upstream was asked: the helper is unavailable, not a bad gateway
+        *answer.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+        // a configured ID, so it goes on the log line; any other name is the client's text
+        answer.extensions_mut().insert(ServedBy(model));
+    }
+    answer
 }

@@ -64,7 +64,12 @@ pub const HOP_BY_HOP: [&str; 7] = [
     "upgrade",
 ];
 /// Never forwarded upstream (REQ-SEC-012/AC1).
-pub const CLIENT_CREDENTIALS: [&str; 3] = ["authorization", "cookie", "proxy-authorization"];
+pub const CLIENT_CREDENTIALS: [&str; 4] = [
+    "authorization",
+    "cookie",
+    "proxy-authorization",
+    "x-api-key",
+];
 
 pub fn is_hop_by_hop(name: &str, connection_header: Option<&str>) -> bool {
     let n = name.to_ascii_lowercase();

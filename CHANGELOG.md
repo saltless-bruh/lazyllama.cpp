@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
 - `profile derive-baseline` kept a `LLAMA_ARG_*` variable of the profile that turns an
   optimization on. It now removes it, and lists one that the runtime's `env` sets in
   `not_expressed`.
+- A client's `X-Api-Key` header reached the router and the helpers. The proxy now drops it with
+  the other credentials. The log line of a helper request that is refused with 503 names the
+  helper.
 - `profile derive-baseline` kept the optimizations of a profile's `extra_args` with no message,
   and a `spec-default` global turned speculation on unseen. It now drops the former and lists the
   latter. A global or variable with the documented off value is no longer listed.

@@ -5,7 +5,7 @@ mod common;
 
 use common::daemon_proc::{DaemonProc, ShortDir, free_port, wait_exit};
 use common::runtime_rig::{fake_bin, fake_nvidia_smi, proc_stat};
-use lazyllama::config::parse_v2;
+use lazyllama::config::{HelperRole, parse_v2};
 use lazyllama::daemon::server::{HostFacts, RuntimeModeName, Shared};
 use lazyllama::events::Event;
 use lazyllama::runtime::backend::Backend;
@@ -951,7 +951,12 @@ async fn a_helper_that_never_becomes_healthy_counts_as_a_crash() {
         })
         .await;
     assert!(first.health.unwrap().starts_with("unhealthy"));
-    assert!(d.shared.helpers.ready_endpoint("embed").is_none());
+    assert!(
+        d.shared
+            .helpers
+            .endpoint(HelperRole::Embedding, "embed")
+            .is_err()
+    );
     let pid = first.pid.unwrap();
     d.until("a second process", |s| s.restarts >= 1).await;
     assert!(!alive(pid), "the unhealthy helper still runs");
@@ -988,7 +993,8 @@ async fn the_back_off_starts_again_after_a_long_ready_time() {
         assert!(*took >= Duration::from_millis(delay), "{quick:?}");
     }
     d.until("ready", |s| s.state == HelperState::Ready).await;
-    let endpoint = d.shared.helpers.ready_endpoint("embed").unwrap();
+    let endpoint = d.shared.helpers.endpoint(HelperRole::Embedding, "embed");
+    let endpoint = endpoint.ok().expect("an endpoint");
     assert_eq!(
         Some(endpoint.port),
         d.shared.helpers.get("embed").map(|s| s.port)
@@ -1117,7 +1123,12 @@ async fn a_health_answer_of_another_process_does_not_make_a_helper_ready() {
     assert_eq!(h.state, HelperState::Starting, "{h:?}");
     let why = h.reason.unwrap();
     assert!(why.contains("not this helper"), "{why}");
-    assert!(d.shared.helpers.ready_endpoint("embed").is_none());
+    assert!(
+        d.shared
+            .helpers
+            .endpoint(HelperRole::Embedding, "embed")
+            .is_err()
+    );
     d.shared.helpers.stop_all().await;
     other.abort();
 }
