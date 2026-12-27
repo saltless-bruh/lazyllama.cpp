@@ -347,7 +347,7 @@ async fn external_mode_without_a_binary_reports_null_with_a_reason() {
     assert!(text.contains("no runtime binary is configured"), "{text}");
 }
 
-/// Verifies: REQ-RT-019/AC1
+/// Verifies: REQ-RT-019/AC1, REQ-PRX-021/AC2
 #[tokio::test]
 async fn helpers_unavailable_in_external_mode() {
     let w = world(true, true).await;
@@ -364,6 +364,16 @@ async fn helpers_unavailable_in_external_mode() {
         assert!(h["pid"].is_null(), "{h}");
         assert_eq!(h["port"], port, "{h}");
     }
+    // no helper runs, so its route is as one that is not there
+    let answer = reqwest::Client::new()
+        .post(w.d.url("/v1/embeddings"))
+        .body(r#"{"model":"embed","input":"x"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 404, "{}", w.d.log());
+    let error: serde_json::Value = answer.json().await.unwrap();
+    assert_eq!(error["error"]["code"], "ENDPOINT_NOT_SUPPORTED", "{error}");
     assert_eq!(w.calls(), Vec::<String>::new(), "no helper may be started");
     w.assert_nothing_spawned();
     let text = String::from_utf8_lossy(&w.cli(&["status"]).stdout).into_owned();

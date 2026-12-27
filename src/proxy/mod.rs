@@ -6,7 +6,8 @@
 //! load-progress SSE stream and the guarded OpenAI-compatible chat proxy.
 //!
 //! Layout: `routes` (route table, `serve`), `ensure` (ensure/status core), `openai` (chat,
-//! models), `health`, `envelope` (error-envelope extractors), `auth`, `streaming`.
+//! models), `helper_routes` (embeddings, rerank), `health`, `envelope` (error-envelope
+//! extractors), `auth`, `streaming`.
 
 use std::collections::HashMap;
 
@@ -22,6 +23,7 @@ mod catalog;
 mod ensure;
 mod envelope;
 mod health;
+mod helper_routes;
 pub mod inflight;
 pub mod keys;
 mod openai;
@@ -115,6 +117,10 @@ pub enum UpstreamState {
 /// Daemon state as `/v1/status` fields (`daemon_state`, `runtime`, `resident`, …).
 pub trait StatusSource: Send + Sync {
     fn status_fields(&self) -> serde_json::Map<String, serde_json::Value>;
+    /// The helpers that the helper routes forward to; `None`: no daemon runs any.
+    fn helpers(&self) -> Option<&crate::runtime::helper_board::HelperBoard> {
+        None
+    }
 }
 
 impl ControlApi {

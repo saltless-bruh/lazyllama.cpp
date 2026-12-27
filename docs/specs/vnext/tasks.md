@@ -649,10 +649,10 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Not in scope:** RAM admission (T5.10), scheduler rules (T6.1).
   - **Done when:** fake-runtime tests show each helper's argv and env (no GPU), a missing role flag → `RUNTIME_CAPABILITY_MISSING` with no spawn and main still running, a helper PID unchanged across a main switch and a main crash, a helper crash restarted without touching main, and no helper process 2 s after a daemon SIGKILL; config validation tests cover every REQ-CFG-014/AC2 rule.
 
-- [ ] **T4.19 — Helper routes** *(r2.8, CR-13)*
+- [x] **T4.19 — Helper routes** *(r2.8, CR-13)*
   - **Reqs:** REQ-PRX-021
   - **Depends:** T4.18
-  - **Files:** `src/proxy/helpers.rs`, `tests/proxy_helpers.rs`
+  - **Files:** `src/proxy/helper_routes.rs`, `tests/proxy_helpers.rs`
   - **Done when:** `/v1/embeddings` and `/v1/rerank` forward byte-exact to the matching helper with inference auth; a wrong-role or unknown `model` → 404 `MODEL_NOT_FOUND`; no helper of that role → 404 `ENDPOINT_NOT_SUPPORTED`; a helper request completes while a main load is in progress.
 
 ### Gate G4 — Runtime (v0.4) · BP §29 "Runtime gate"; TP §39 Phase 1

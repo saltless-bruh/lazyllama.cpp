@@ -1,5 +1,6 @@
 //! One authentication layer for the whole router, driven by the Appendix A policy table
 //! (REQ-SEC-001/002/004/005/011/015, REQ-PRX-016). Handlers contain no auth logic.
+use super::helper_routes::ServedBy;
 use super::keys::KeyStore;
 use crate::config::KeyScope;
 use crate::error::{ApiError, ErrorCode};
@@ -38,6 +39,17 @@ pub struct RoutePolicy {
     pub query_token_compat: bool,
 }
 
+/// A `POST` that needs a credential of the inference scope.
+const fn inference_post(path: &'static str) -> RoutePolicy {
+    RoutePolicy {
+        path,
+        methods: &[Method::POST],
+        auth: Auth::Required,
+        scope: Scope::Inference,
+        query_token_compat: false,
+    }
+}
+
 /// Appendix A, the P1 subset. A route exists only if it is listed here AND in
 /// `control_api::HANDLER_PATHS`; `tests/auth_policy.rs` fails otherwise (REQ-SEC-001/AC3).
 pub const POLICY: &[RoutePolicy] = &[
@@ -69,6 +81,8 @@ pub const POLICY: &[RoutePolicy] = &[
         scope: Scope::Inference,
         query_token_compat: false,
     },
+    inference_post("/v1/embeddings"),
+    inference_post("/v1/rerank"),
     RoutePolicy {
         path: "/v1/ensure",
         methods: &[Method::POST],
@@ -346,10 +360,9 @@ pub async fn middleware(
             let resp = next.run(req).await;
             if policy.auth == Auth::Required {
                 // REQ-SEC-014/AC2: the label is the client identity; never the secret.
-                tracing::info!(
-                    "request: {method} {path} client={client} status={}",
-                    resp.status().as_u16()
-                );
+                let status = resp.status().as_u16();
+                let helper = ServedBy::suffix(&resp);
+                tracing::info!("request: {method} {path} client={client} status={status}{helper}");
             }
             resp
         }

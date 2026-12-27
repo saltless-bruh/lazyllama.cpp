@@ -140,6 +140,18 @@ It works in both modes. In external mode the off switches follow the capabilitie
 configured binary, which may not be what the unit runs; if that binary cannot be probed, the
 command exits 5 with the probe's reason and writes nothing.
 
+## Helpers
+
+`lazyllama status` lists each helper with its state. No command sends them a request: a client
+posts to `/v1/embeddings` or `/v1/rerank` on the daemon ([helper routes](runtimes.md#helper-routes)):
+
+```bash
+curl -H 'Authorization: Bearer <key>' -H 'Content-Type: application/json' \
+  http://127.0.0.1:8765/v1/embeddings -d '{"model":"<helper-id>","input":"text"}'
+curl -H 'Authorization: Bearer <key>' -H 'Content-Type: application/json' \
+  http://127.0.0.1:8765/v1/rerank -d '{"model":"<helper-id>","query":"q","documents":["a"]}'
+```
+
 ## config migrate
 
 `lazyllama [--config FILE] config migrate [--router-ini PATH]` converts a v1 config to schema v2

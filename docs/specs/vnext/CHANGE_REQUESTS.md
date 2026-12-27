@@ -118,3 +118,13 @@ Not in the captured help (that does not say they are not in the binary):
 - `--moe-cache` (the MiB spelling of DEC-17): not in this build. The matcher stays as the second variant.
 Proposal: rewrite OQ-02 to say which names the capture confirms and which are open (`MOE_TRACE_OUT`, the two env names). No AC changes.
 Status: APPROVED (operator, 2026-12-27 — in session; applied as r2.12)
+
+CR-19 · 2026-12-27 · affects: Appendix B (`RUNTIME_UNHEALTHY`), REQ-PRX-021 · found in: T4.19
+- **Problem:** Appendix B maps `RUNTIME_UNHEALTHY` to HTTP 502. The T4.19 brief and design §8 give
+  503 `RUNTIME_UNHEALTHY` for a configured helper that is not ready (no upstream was asked).
+- **As implemented:** 503 for that one case (`src/proxy/helper_routes.rs`); a failed connection to
+  a helper is 502, as for chat.
+- **Proposal:** add "503: a helper that is not ready" to the Appendix B row. Or change the route to
+  502 (one line and one test).
+- **Impact:** the status code of one answer. No requirement was edited.
+Status: OPEN

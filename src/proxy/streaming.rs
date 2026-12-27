@@ -193,7 +193,7 @@ pub fn content_length(h: &HeaderMap) -> Option<u64> {
 /// Forward `body` to `url` and stream the reply back (REQ-PRX-002/003/004/005/008/010).
 #[expect(
     clippy::too_many_arguments,
-    reason = "one call site; every argument is a distinct input of the forward step"
+    reason = "every argument is a distinct input of the forward step"
 )]
 pub async fn forward(
     client: &reqwest::Client,

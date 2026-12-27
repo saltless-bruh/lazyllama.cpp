@@ -269,6 +269,10 @@ impl Shared {
 }
 
 impl StatusSource for Shared {
+    fn helpers(&self) -> Option<&crate::runtime::helper_board::HelperBoard> {
+        Some(&self.helpers)
+    }
+
     fn status_fields(&self) -> Map<String, Value> {
         // Residency first: its writer sets the resident profile before it (REQ-DMN-012/AC1),
         // so an answer that says "preloaded" also names the profile.

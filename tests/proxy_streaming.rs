@@ -131,13 +131,15 @@ async fn client_credentials_are_stripped_and_the_body_is_forwarded_verbatim() {
 
 /// Verifies: REQ-PRX-001/AC1
 #[tokio::test]
-async fn the_six_documented_routes_are_served() {
+async fn the_documented_routes_are_served() {
     let r = rig(scenario(raw(&["ok"], 0)), None, limits()).await;
     let routes = [
         ("GET", "/healthz"),
         ("GET", "/v1/models"),
         ("GET", "/v1/status"),
         ("POST", "/v1/chat/completions"),
+        ("POST", "/v1/embeddings"),
+        ("POST", "/v1/rerank"),
         ("POST", "/v1/ensure"),
         ("GET", "/v1/ensure/stream"),
     ];
@@ -147,9 +149,15 @@ async fn the_six_documented_routes_are_served() {
     documented.sort_unstable();
     assert_eq!(
         served, documented,
-        "the route table is exactly REQ-PRX-001/AC1"
+        "the route table is exactly REQ-PRX-001/AC1 and REQ-PRX-021/AC1"
     );
+    // the helper routes answer 404 `ENDPOINT_NOT_SUPPORTED` without a helper
+    // (REQ-PRX-021/AC2): `tests/proxy_helpers.rs` covers them
+    let without_helpers = ["/v1/embeddings", "/v1/rerank"];
     for (method, path) in routes {
+        if without_helpers.contains(&path) {
+            continue;
+        }
         let url = format!("{}{path}?profile=A", r.base);
         let req = if method == "GET" {
             r.http.get(url)

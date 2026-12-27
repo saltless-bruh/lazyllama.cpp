@@ -84,8 +84,8 @@ config gives: the same build, env, preset and command line. Else it restarts the
 ## Helpers
 
 `[helpers.<id>]` describes an embedding or rerank model that runs on the CPU beside the main
-runtime ([configuration](configuration.md#helpersid)). The routes that use it do not exist yet
-(T4.19).
+runtime ([configuration](configuration.md#helpersid)). [Helper routes](#helper-routes) says how
+a client uses it.
 
 ```
 daemon start ─▶ model readable? ─▶ flags in --help? ─▶ port free? ─▶ guard ─▶ llama-server (CPU)
@@ -139,6 +139,35 @@ daemon start ─▶ model readable? ─▶ flags in --help? ─▶ port free? �
 - Nothing that starts, stops or switches the main runtime touches a helper, and a helper never
   makes the daemon `DEGRADED`. A helper takes a changed `[runtimes.<id>]` at its own next start;
   until then a reload lists `runtimes.<id>.<key> (helper <id>)` in `pending_restart`.
+
+### Helper routes
+
+```
+client ─▶ auth ─▶ body ≤ max_body_bytes ─▶ read "model" ─▶ helper of the route, ready and healthy
+                                                             └─▶ 127.0.0.1:<port>, the helper's key
+```
+
+`POST /v1/embeddings` goes to a helper with `role = "embedding"`, `POST /v1/rerank` to one with
+`role = "rerank"`. `model` is the helper ID, exactly as configured. The request and the answer
+pass byte for byte, and the answer is streamed. The client's credentials stop at the daemon.
+Neither route waits for a load, a switch or the main runtime.
+
+```bash
+curl -H 'Authorization: Bearer <key>' -H 'Content-Type: application/json' \
+  http://127.0.0.1:8765/v1/embeddings -d '{"model":"<helper-id>","input":"text"}'
+curl -H 'Authorization: Bearer <key>' -H 'Content-Type: application/json' \
+  http://127.0.0.1:8765/v1/rerank -d '{"model":"<helper-id>","query":"q","documents":["a","b"]}'
+```
+
+| Answer | When |
+|---|---|
+| 404 `ENDPOINT_NOT_SUPPORTED` | no helper of the route's role runs (always so in external mode) |
+| 404 `MODEL_NOT_FOUND` | `model` names no helper of that role |
+| 503 `RUNTIME_UNHEALTHY` | the helper is not ready and healthy; the message gives its state and reason |
+| 502 `RUNTIME_UNHEALTHY`, 504 `UPSTREAM_TIMEOUT` | the connection to the helper failed or it answered too late, as for chat |
+
+The request log line names the helper (`helper=<id>`). Bodies are not logged. A body that is not
+JSON or has no `model` is answered as the chat route answers it.
 
 ## Validate, then promote
 

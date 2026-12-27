@@ -1,6 +1,7 @@
 //! What the daemon knows about its helpers (REQ-RT-023/AC1): the live state of each, for
 //! `/v1/status.helpers`; where a ready one listens, with its key; and the stop of all of them.
 //! Nothing here takes a lock of the main runtime.
+use super::backend::Running;
 use crate::config::reload::changed_start_inputs;
 use crate::config::{self, ConfigV2, HelperRole, RuntimeDef};
 use serde::Serialize;
@@ -38,6 +39,9 @@ pub enum HelperState {
     Stopped,
 }
 
+/// The `health` of a helper whose last probe passed.
+pub(super) const HEALTHY: &str = "healthy";
+
 /// One entry of `/v1/status.helpers`. It carries no host path and no key.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HelperStatus {
@@ -74,6 +78,8 @@ struct Entry {
     runtime: String,
     /// The runtime table that the newest process was started with.
     held: Option<RuntimeDef>,
+    /// The newest process that was started; it says whether it has ended.
+    running: Option<Running>,
     key: String,
     key_file: PathBuf,
 }
@@ -158,6 +164,7 @@ impl HelperBoard {
                 status,
                 runtime: def.runtime.clone(),
                 held: None,
+                running: None,
                 key,
                 key_file,
             };
@@ -176,6 +183,18 @@ impl HelperBoard {
         if let Some(e) = self.entries().get_mut(id) {
             e.held = def;
         }
+    }
+
+    /// `id` has the process `running` from now on.
+    pub(super) fn runs(&self, id: &str, running: Running) {
+        if let Some(e) = self.entries().get_mut(id) {
+            e.running = Some(running);
+        }
+    }
+
+    /// Is a helper of this role configured in this daemon (REQ-PRX-021/AC2)?
+    pub fn has_role(&self, role: HelperRole) -> bool {
+        self.entries().values().any(|e| e.status.role == role)
     }
 
     /// The settings that a running helper holds with another value than `now`, each with the
@@ -223,11 +242,16 @@ impl HelperBoard {
         (!all.is_empty()).then(|| ("helpers".into(), serde_json::json!(all)))
     }
 
-    /// Where `id` answers, only while it is ready (the helper routes, REQ-PRX-021).
+    /// Where `id` answers, only while it is ready, healthy and its process has not ended (the
+    /// helper routes, REQ-PRX-021). Port and key are taken from one entry under one lock.
     pub fn ready_endpoint(&self, id: &str) -> Option<HelperEndpoint> {
         let entries = self.entries();
         let e = entries.get(id)?;
-        (e.status.state == HelperState::Ready).then(|| HelperEndpoint {
+        let runs = e.running.as_ref().is_some_and(|r| r.exited().is_none());
+        let usable = runs
+            && e.status.state == HelperState::Ready
+            && e.status.health.as_deref() == Some(HEALTHY);
+        usable.then(|| HelperEndpoint {
             role: e.status.role,
             port: e.status.port,
             key: e.key.clone(),
@@ -303,6 +327,31 @@ mod tests {
         assert!(after.reason.unwrap().contains("pid 42"));
         drop(tree);
         assert!(board.stop_all().await.is_empty());
+    }
+
+    /// Ready, then `/health` fails or the process ends: it gets no request and no key.
+    ///
+    /// Verifies: REQ-PRX-021/AC1
+    #[test]
+    fn only_a_helper_that_is_healthy_now_has_an_endpoint() {
+        let board = board();
+        let (exit, exited) = watch::channel(None);
+        board.runs("embed", Running::new(1, 9003, exited));
+        let health = |state, health: &str| {
+            board.set("embed", |s| {
+                s.state = state;
+                s.health = Some(health.into());
+            })
+        };
+        health(HelperState::Ready, "healthy");
+        assert!(board.ready_endpoint("embed").is_some());
+        health(HelperState::Ready, "unhealthy: /health returned 503");
+        assert!(board.ready_endpoint("embed").is_none(), "unhealthy");
+        health(HelperState::Starting, "healthy");
+        assert!(board.ready_endpoint("embed").is_none(), "not ready");
+        health(HelperState::Ready, "healthy");
+        exit.send_replace(Some("exit status: 0".into()));
+        assert!(board.ready_endpoint("embed").is_none(), "it has ended");
     }
 
     /// Verifies: REQ-CFG-011/AC3

@@ -14,8 +14,10 @@ All notable changes to this project are documented here. The format follows
   is refused on a runtime without `turboquant_kv`. `runtime list` adds `build_source`.
 - Helper instances (T4.18, REQ-RT-023, REQ-CFG-014): in managed mode the daemon runs each
   `[helpers.<id>]` as its own guarded `llama-server` on the CPU, with its own key, restarts it
-  with back-off, and reports it in `/v1/status.helpers` and `lazyllama status`. Their routes come
-  with T4.19.
+  with back-off, and reports it in `/v1/status.helpers` and `lazyllama status`.
+- Helper routes (T4.19, REQ-PRX-021): `POST /v1/embeddings` and `POST /v1/rerank` forward a
+  request byte for byte to the helper that `model` names, also while a model loads or the main
+  runtime is down.
 
 ### Fixed
 - `profile derive-baseline` kept a `LLAMA_ARG_*` variable of the profile that turns an

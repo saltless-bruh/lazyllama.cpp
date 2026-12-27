@@ -222,7 +222,8 @@ the config the daemon started with. [configuration](configuration.md) says what 
 key.
 
 With `require_auth = true` (the v2 default) a request needs a valid credential even when no key
-is left. Each request's log line carries `client=<label>`. `lazyllama config reload` reaches the
+is left. Each request's log line carries `client=<label>`, and `helper=<id>` for a
+[helper request](runtimes.md#helper-routes). `lazyllama config reload` reaches the
 daemon by its socket even when the file on disk is invalid, so the daemon's error text is what
 you see.
 
@@ -230,6 +231,7 @@ you see.
 
 | Symptom | Do |
 |---|---|
+| `/v1/embeddings` or `/v1/rerank` answers 503 | the helper is not ready: the message gives its state and reason ([helper routes](runtimes.md#helper-routes)) |
 | a helper is `unavailable` or `restarting` | `lazyllama status --json` gives its `reason`; the daemon log has its output under `helper:<id>` ([runtimes](runtimes.md#helpers)) |
 | `lazyllama: daemon already running (pid N, socket S)` | one daemon per user; use the running one, or stop it (`systemctl --user stop lazyllama`) |
 | `XDG_RUNTIME_DIR is not set` | run from a login session, or use the units above |

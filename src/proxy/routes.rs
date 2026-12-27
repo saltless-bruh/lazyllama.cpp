@@ -17,6 +17,7 @@ use super::ControlApi;
 use super::ensure::{EnsureOutcome, EnsureRequest, EnsureResponse, ProgressSink, Stage};
 use super::envelope::{EnvelopeJson, EnvelopeQuery, oracle_rejected};
 use super::health::{h_health, h_status};
+use super::helper_routes::{h_embeddings, h_rerank};
 use super::openai::{h_chat, h_models, h_not_supported};
 use super::streaming::{self, RequestId};
 use crate::error::{ApiError, ErrorCode};
@@ -112,6 +113,8 @@ pub const HANDLER_PATHS: &[&str] = &[
     "/v1/models",
     "/v1/status",
     "/v1/chat/completions",
+    "/v1/embeddings",
+    "/v1/rerank",
     "/v1/ensure",
     "/v1/ensure/stream",
 ];
@@ -122,6 +125,8 @@ fn handler_for(path: &str) -> Option<MethodRouter<Arc<ControlApi>>> {
         "/v1/models" => get(h_models),
         "/v1/status" => get(h_status),
         "/v1/chat/completions" => post(h_chat),
+        "/v1/embeddings" => post(h_embeddings),
+        "/v1/rerank" => post(h_rerank),
         "/v1/ensure" => post(h_ensure),
         "/v1/ensure/stream" => get(h_ensure_stream),
         _ => return None,

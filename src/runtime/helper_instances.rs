@@ -3,7 +3,7 @@
 //! takes the main slot, the tree lock, the ensure lock or the in-flight counter, so nothing
 //! that starts, stops or switches the main runtime reaches it.
 use super::backend::{Backend, Health, Running};
-use super::helper_board::{HelperState, HelperStatus, Timing};
+use super::helper_board::{HEALTHY, HelperState, HelperStatus, Timing};
 use super::helper_launch::refusal;
 use super::helper_prepare::Retry;
 use super::helper_tree;
@@ -196,6 +196,7 @@ impl Helper {
             }
         };
         board.holds(&self.id, def);
+        board.runs(&self.id, running.clone());
         let again = self.started.swap(true, Ordering::SeqCst);
         self.set(|s| {
             s.state = HelperState::Starting;
@@ -276,7 +277,7 @@ impl Helper {
                     s.reason = None;
                 }
                 s.health = Some(match &verdict {
-                    Health::Healthy => "healthy".into(),
+                    Health::Healthy => HEALTHY.into(),
                     Health::Unhealthy(e) => format!("unhealthy: {e}"),
                 });
             });
