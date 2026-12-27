@@ -5,6 +5,7 @@ use super::backend::{Backend, BoxFuture, Health, Running, StartError, StopError}
 use super::launch::{LaunchSpec, LineSink};
 use super::process::Spawner;
 use super::{guard, health};
+use rustix::process::Pid;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -62,8 +63,18 @@ impl LlamaCpp {
     }
 }
 
-/// Read one output stream line by line; the guard's group line is kept for the exit watcher.
-fn capture<R>(stream: R, tag: &str, sink: LineSink, group: Arc<Mutex<Option<i32>>>)
+/// The group that a line of the guard names. Never 0 or 1, which a group signal would widen to
+/// the caller's group or to every process of the user, and never the daemon's own (INV-09).
+fn named_group(line: &str) -> Option<Pid> {
+    let n: i32 = line.strip_prefix(guard::GROUP_LINE)?.trim().parse().ok()?;
+    // checked first: `from_raw` panics on a negative number
+    let group = Pid::from_raw(Some(n).filter(|n| *n > 1)?)?;
+    (group != rustix::process::getpgrp()).then_some(group)
+}
+
+/// Read one output stream line by line. `group` is given for the guard's own stream only: the
+/// group it names is kept for the exit watcher.
+fn capture<R>(stream: R, tag: &str, sink: LineSink, group: Option<Arc<Mutex<Option<Pid>>>>)
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
@@ -71,8 +82,8 @@ where
     tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(stream).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            if let Some(g) = line.strip_prefix(guard::GROUP_LINE) {
-                *group.lock().unwrap_or_else(|p| p.into_inner()) = g.trim().parse().ok();
+            if let (Some(held), Some(named)) = (&group, named_group(&line)) {
+                *held.lock().unwrap_or_else(|p| p.into_inner()) = Some(named);
             }
             sink(&tag, &line);
         }
@@ -83,14 +94,12 @@ where
 /// would (REQ-SVC-002).
 fn watch_exit(
     mut child: std::process::Child,
-    group: Arc<Mutex<Option<i32>>>,
+    group: Arc<Mutex<Option<Pid>>>,
     tx: watch::Sender<Option<String>>,
 ) {
     tokio::spawn(async move {
         let status = tokio::task::spawn_blocking(move || child.wait()).await;
-        if let Some(g) = group.lock().unwrap_or_else(|p| p.into_inner()).take()
-            && let Some(pg) = rustix::process::Pid::from_raw(g)
-        {
+        if let Some(pg) = group.lock().unwrap_or_else(|p| p.into_inner()).take() {
             let _ = rustix::process::kill_process_group(pg, rustix::process::Signal::KILL);
         }
         let how = match status {
@@ -136,10 +145,10 @@ impl Backend for LlamaCpp {
                 .take()
                 .and_then(|s| tokio::process::ChildStderr::from_std(s).ok());
             if let Some(s) = out {
-                capture(s, &spec.log_tag, spec.on_line.clone(), group.clone());
+                capture(s, &spec.log_tag, spec.on_line.clone(), Some(group.clone()));
             }
             if let Some(s) = err {
-                capture(s, &spec.log_tag, spec.on_line.clone(), group.clone());
+                capture(s, &spec.log_tag, spec.on_line.clone(), None);
             }
             let (tx, rx) = watch::channel(None);
             watch_exit(child, group, tx);
@@ -152,7 +161,7 @@ impl Backend for LlamaCpp {
             if r.exited().is_some() {
                 return Ok(());
             }
-            if let Some(p) = rustix::process::Pid::from_raw(r.pid() as i32) {
+            if let Some(p) = Pid::from_raw(r.pid() as i32) {
                 let _ = rustix::process::kill_process(p, rustix::process::Signal::TERM);
             }
             let budget = self.stop_budget();
@@ -176,5 +185,26 @@ impl Backend for LlamaCpp {
                 Err(e) => Health::Unhealthy(e),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{guard, named_group};
+
+    /// Verifies: REQ-SVC-002/AC1
+    #[test]
+    fn a_group_that_a_signal_would_widen_is_never_kept() {
+        let line = |n: i32| format!("{}{n}", guard::GROUP_LINE);
+        let own = rustix::process::getpgrp().as_raw_nonzero().get();
+        for n in [-1, 0, 1, own] {
+            assert_eq!(named_group(&line(n)), None, "{n}");
+        }
+        assert_eq!(named_group("llama_server: group 7"), None);
+        let other = own.saturating_add(1);
+        assert_eq!(
+            named_group(&line(other)).map(|p| p.as_raw_nonzero().get()),
+            Some(other)
+        );
     }
 }

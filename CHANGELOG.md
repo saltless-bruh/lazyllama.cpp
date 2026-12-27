@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- The runtime's own output could replace the process group that the daemon kills when its guard
+  is killed; a printed `1` would have signaled every process of the user. The guard now reports
+  the group on a stream that the runtime does not hold.
 - A request over the size limit could get a broken pipe or a reset connection instead of its 413.
   The daemon now reads the rest of a refused body, up to 128 MiB and 10 s, stores none of it and
   then answers.
