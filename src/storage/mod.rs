@@ -3,5 +3,6 @@
 pub mod config_files;
 pub mod crash_dump;
 pub mod history;
+pub mod off_worker;
 pub mod presets;
 pub mod records;

@@ -168,3 +168,16 @@ pub fn write(
     crate::storage::presets::write_atomic_with_backup(&path, text)?;
     Ok(path)
 }
+
+/// [`write`], off the async workers: it syncs to disk.
+pub(super) async fn write_off_worker(
+    state_dir: &Path,
+    runtime: &str,
+    env_hash: &str,
+    text: &str,
+) -> std::io::Result<PathBuf> {
+    let state_dir = state_dir.to_path_buf();
+    let (runtime, env_hash, text) = (runtime.to_string(), env_hash.to_string(), text.to_string());
+    crate::storage::off_worker::off_worker(move || write(&state_dir, &runtime, &env_hash, &text))
+        .await
+}

@@ -8,6 +8,7 @@ use crate::error::{ApiError, ErrorCode};
 use crate::runtime::channels::{self, ChooseError, Chosen, PromoteRefusal};
 use crate::runtime::instances::Instances;
 use crate::runtime::validation_run::{self, Job, ValidateError};
+use crate::storage::off_worker::off_worker;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, routing::post};
@@ -242,7 +243,7 @@ async fn do_promote(ctx: &AdminCtx, b: PromoteBody) -> Result<Value, ApiError> {
         b.target,
         allowed.record.display()
     ));
-    let previous_note = note_of(ctx, &records, &allowed, changed, &b.target);
+    let previous_note = note_of(ctx, &records, &allowed, changed, &b.target).await;
     let reloaded = reload::reload_config(&reload).await;
     let running = ctx.runtime.as_ref().and_then(|r| r.instances());
     let active = match &running {
@@ -286,7 +287,7 @@ async fn do_promote(ctx: &AdminCtx, b: PromoteBody) -> Result<Value, ApiError> {
 
 /// Note the promotion, and say when the target's files changed since the last one: the config
 /// then has nothing to change and `previous` cannot give the earlier build back.
-fn note_of(
+async fn note_of(
     ctx: &AdminCtx,
     records: &std::path::Path,
     allowed: &channels::Allowed,
@@ -303,7 +304,13 @@ fn note_of(
                  give back the earlier build"
             )
         });
-    if let Err(e) = crate::storage::records::note_promotion(records, target, &allowed.build) {
+    let (dir, name, build) = (
+        records.to_path_buf(),
+        target.to_string(),
+        allowed.build.clone(),
+    );
+    let noted = off_worker(move || crate::storage::records::note_promotion(&dir, &name, &build));
+    if let Err(e) = noted.await {
         ctx.shared
             .log(format!(">>> PROMOTE: the promotion is not noted: {e}"));
     }

@@ -32,7 +32,7 @@ pub(super) fn refuse(e: impl std::fmt::Display) -> ValidateError {
 type Argv = Box<dyn Fn(u16) -> Vec<OsString> + Send + Sync>;
 
 /// The command line of the candidate with the chosen profile, and the preset it names.
-fn command_line(cfg: &ConfigV2, job: &Job) -> Result<Argv, ValidateError> {
+async fn command_line(cfg: &ConfigV2, job: &Job) -> Result<Argv, ValidateError> {
     let id = job.chosen.profile.clone();
     let caps = &job.chosen.caps;
     let p = cfg
@@ -67,7 +67,9 @@ fn command_line(cfg: &ConfigV2, job: &Job) -> Result<Argv, ValidateError> {
         args: &args,
     };
     let text = preset::render(PresetFormat::UPSTREAM_ROUTER, &[entry], &globals).map_err(refuse)?;
-    let path = preset::write(&job.scratch_dir, &job.runtime, "scratch0", &text).map_err(refuse)?;
+    let path = preset::write_off_worker(&job.scratch_dir, &job.runtime, "scratch0", &text)
+        .await
+        .map_err(refuse)?;
     let ini = path.to_string_lossy().into_owned();
     let no_autoload = caps.has("no_autoload");
     let argv = move |port| {
@@ -105,7 +107,7 @@ pub(super) async fn prepare(i: &Arc<Instances>, job: &Job) -> Result<Ready, Vali
     secrets.push(job.key.clone());
     secrets.push(i.main_cfg.api_key.clone());
     let redactor = Arc::new(Redactor::new(secrets.clone()));
-    let argv = command_line(&cfg, job)?;
+    let argv = command_line(&cfg, job).await?;
     let t = &cfg.daemon.timeouts;
     let scratch = Scratch {
         redactor,

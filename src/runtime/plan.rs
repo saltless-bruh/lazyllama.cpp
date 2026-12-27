@@ -70,7 +70,7 @@ impl Instances {
         // the runtime's own settings and the env of this unit, before anything is written
         self.check_unit_settings(cfg, unit, &caps)?;
         let ini = if caps.has("native_router") {
-            self.router_preset(cfg, unit, &caps)?
+            self.router_preset(cfg, unit, &caps).await?
         } else {
             self.shared.log(format!(
                 ">>> RUNTIME: {} has no router (--models-preset, --models-max): single-model mode",
@@ -219,7 +219,7 @@ impl Instances {
 
     /// Write the preset of the unit's env group again (a model-scope value changed). Returns
     /// whether a file was written: the operator's own `router_ini` is never rewritten.
-    pub fn rewrite_preset(
+    pub async fn rewrite_preset(
         &self,
         cfg: &ConfigV2,
         unit: &ResidentUnit,
@@ -228,14 +228,14 @@ impl Instances {
         if self.main_cfg.router_ini.is_some() {
             return Ok(false);
         }
-        Ok(self.router_preset(cfg, unit, caps)?.is_some())
+        Ok(self.router_preset(cfg, unit, caps).await?.is_some())
     }
 
     /// The preset file for router mode. A `router_ini` in the config is the operator's own
     /// file until `config migrate` (T4.6) turns it into profiles: it is passed on and never
     /// written. Otherwise the preset is generated from the profiles of this env group into the
     /// state dir (DEC-04). `None`: no profile, so the router starts with no preset.
-    pub(super) fn router_preset(
+    pub(super) async fn router_preset(
         &self,
         cfg: &ConfigV2,
         unit: &ResidentUnit,
@@ -247,12 +247,9 @@ impl Instances {
         let Some(text) = self.preset_text(cfg, unit, caps)? else {
             return Ok(None);
         };
-        let path = preset::write(
-            &self.main_cfg.state_dir,
-            &unit.runtime,
-            &env::hex(&unit.env_hash),
-            &text,
-        )?;
+        let hash = env::hex(&unit.env_hash);
+        let dir = &self.main_cfg.state_dir;
+        let path = preset::write_off_worker(dir, &unit.runtime, &hash, &text).await?;
         self.shared
             .log(format!(">>> RUNTIME: preset written to {}", path.display()));
         Ok(Some(path.to_string_lossy().into_owned()))

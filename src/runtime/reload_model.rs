@@ -139,6 +139,7 @@ impl Instances {
         // one reading of the config: what is recorded below is what was written
         let cfg = self.config();
         self.rewrite_preset(&cfg, unit, &caps)
+            .await
             .map_err(|e| failed("cannot write the preset", e))?;
         let written =
             std::fs::read_to_string(&file).map_err(|e| failed("cannot read the preset back", e))?;
@@ -210,7 +211,8 @@ impl Instances {
         old: &str,
     ) -> bool {
         let hex = super::env::hex(&unit.env_hash);
-        if let Err(e) = preset::write(&self.main_cfg.state_dir, &unit.runtime, &hex, old) {
+        let dir = &self.main_cfg.state_dir;
+        if let Err(e) = preset::write_off_worker(dir, &unit.runtime, &hex, old).await {
             self.shared
                 .log(format!("runtime: preset not restored: {e}"));
             return false;

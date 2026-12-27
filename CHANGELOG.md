@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- Router presets and the promotion note are written off the daemon's async workers, so a slow
+  disk does not stall proxied streams. A change that is stopped still waits for its write before
+  it releases its locks.
 - A daemon that stopped while it probed a helper's runtime could leave that probe's processes
   running. The stop now waits for the probe to be given up, and ending a probe kills its whole
   process group.
