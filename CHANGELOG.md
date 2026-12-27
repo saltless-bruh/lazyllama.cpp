@@ -23,6 +23,8 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- A secret file is opened once, and the file that is read is the one whose owner and mode were
+  checked.
 - A wrongly typed value of a secret-named key in any case (`HF_TOKEN`, `DB_PASSWORD`) is no
   longer printed in the config diagnostic.
 - The port audit shows `SECURE` only when every socket that listens on the runtime's port

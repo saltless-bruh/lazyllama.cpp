@@ -625,3 +625,36 @@ fn a_secret_named_value_is_not_echoed_in_any_case() {
     let e = parse(&with("[runtimes.rt.env]\nTHREADS = 987654321")).unwrap_err();
     assert!(e.found.contains("987654321"), "{e}");
 }
+
+/// A FIFO with no writer is refused at once: the open does not wait for one.
+///
+/// Verifies: REQ-SEC-003/AC2
+#[test]
+fn a_fifo_as_a_key_file_is_refused_without_waiting() {
+    let d = tempfile::tempdir().unwrap();
+    let fifo = d.path().join("key");
+    let made = std::process::Command::new("mkfifo")
+        .args(["-m", "600"])
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let cfg = parse(&with(&format!(
+        "[[security.keys]]\nlabel = \"k\"\nscope = \"inference\"\nfile = {:?}",
+        fifo.display().to_string()
+    )))
+    .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tx.send(config::resolve_keys(
+            &cfg,
+            Path::new("/cfg/config.toml"),
+            &env,
+        ))
+    });
+    let e = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the open of the FIFO waited for a writer")
+        .unwrap_err();
+    assert!(e.found.contains("not a regular file"), "{e}");
+}

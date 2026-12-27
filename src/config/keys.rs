@@ -1,8 +1,9 @@
 //! Labeled keys (REQ-SEC-014): turn `[[security.keys]]` entries into secrets the daemon can
 //! match a bearer against. A missing variable or a file that is not private is a config error.
 
-use super::loader::{Env, validate_key_file};
+use super::loader::Env;
 use super::schema_v2::{ConfigV2, KeyScope};
+use super::secret_source::{PrivateFile, read_private};
 use super::validation::ConfigError;
 use std::path::Path;
 
@@ -72,11 +73,10 @@ pub fn resolve_keys(
 }
 
 fn read_key_file(path: &str) -> Result<String, String> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
-    let my_uid = rustix::process::geteuid().as_raw();
-    validate_key_file(meta.is_file(), meta.mode(), meta.uid(), my_uid)?;
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let text = read_private(path).map_err(|e| match e {
+        PrivateFile::Unreadable(e) => format!("{path}: {e}"),
+        PrivateFile::NotPrivate(why) => why,
+    })?;
     let secret = text.trim_end_matches(['\n', '\r']);
     if secret.is_empty() {
         return Err(format!("{path}: empty file"));
