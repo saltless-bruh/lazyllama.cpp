@@ -103,7 +103,7 @@ pub(super) fn render(
 }
 
 /// A token that starts a flag: `-x` or `--long`, not a negative number.
-pub(super) fn is_flag(t: &str) -> bool {
+pub(crate) fn is_flag(t: &str) -> bool {
     t.len() > 1 && t.starts_with('-') && t.parse::<f64>().is_err()
 }
 

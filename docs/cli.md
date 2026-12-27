@@ -132,10 +132,14 @@ With `router_ini` set, your INI holds the model settings, so `profile apply` is 
 `profile derive-baseline` needs a v2 config. It adds `[profiles.<new>]` at the end of the
 config file, with every optimization off, after a numbered backup, and reloads the config. An
 ID in use (ignoring case) and a profile with a secret-looking `process_env` name are refused.
-It removes the `LLAMA_ARG_*` variables of the profile that turn an optimization on (a draft
-model from a repository among them). `not_expressed` names, without its value, each one that
-the runtime's `env` sets and, in router mode, each such key of its `preset_globals`, unless the
-new profile writes that option itself. The runtime table is not changed: remove the entry there.
+It removes the profile's `extra_args` and `LLAMA_ARG_*` variables that turn an optimization on,
+with their values: speculation and draft options (`--spec-type`, `--spec-default`, a draft model,
+a preset that brings one), the MoE cache and the default-on async split. Other arguments stay.
+An option's documented off value (`spec-type = none`, `moe-cache-slots = 0`) turns nothing on.
+`not_expressed` names, without its value, each optimization that the runtime's `env` sets and, in
+router mode, each such key of its `preset_globals`, unless the new profile writes that option
+itself. It also names a switch in `extra_args` that has a value after it, which stays. The
+runtime table is not changed: remove the entry there.
 It works in both modes. In external mode the off switches follow the capabilities of the
 configured binary, which may not be what the unit runs; if that binary cannot be probed, the
 command exits 5 with the probe's reason and writes nothing.

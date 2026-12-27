@@ -29,10 +29,146 @@ const AUTO: Kind = Int {
 /// variant)])`. The capability's probed variant picks the flag (REQ-RT-004/AC2).
 pub static VARIANT_FLAGS: &[(&str, &[(&str, &str)])] = &[("moe_cache", MOE_CACHE)];
 
-/// Options that set a param in a form that the param does not take (a draft model from a
-/// repository name): no flag of the param, and no less the same optimization in a baseline.
-pub static OTHER_SOURCES: &[(&str, &[&str])] =
-    &[("draft_model", &["--hf-repo-draft", "--spec-draft-hf"])];
+/// One way to turn an optimization on.
+#[derive(Debug)]
+pub struct Source {
+    /// The optimization: a param of `PARAMS`.
+    pub param: &'static str,
+    /// The flag spellings, in every build; for a param that is a variable, its name.
+    pub spellings: &'static [&'static str],
+    /// The option takes a value. A switch takes none.
+    pub value: bool,
+    /// The values that are documented to turn nothing on. A switch without one is on whatever
+    /// is written after it.
+    pub off: &'static [&'static str],
+}
+
+const fn with_value(
+    param: &'static str,
+    spellings: &'static [&'static str],
+    off: &'static [&'static str],
+) -> Source {
+    Source {
+        param,
+        spellings,
+        value: true,
+        off,
+    }
+}
+
+const fn switch(
+    param: &'static str,
+    spellings: &'static [&'static str],
+    off: &'static [&'static str],
+) -> Source {
+    Source {
+        param,
+        spellings,
+        value: false,
+        off,
+    }
+}
+
+/// What llama.cpp reads as "no" for a switch.
+pub const FALSY: &[&str] = &["false", "0", "off", "disabled"];
+
+/// Everything that turns an optimization on, however it reaches the runtime: the one table that
+/// a derived baseline is judged by (REQ-PROF-006/AC1).
+pub static TURNS_ON: &[Source] = &[
+    with_value("cache_type_k", &["--cache-type-k", "-ctk"], &["f16"]),
+    with_value("cache_type_v", &["--cache-type-v", "-ctv"], &["f16"]),
+    with_value(
+        "draft_model",
+        &[
+            "--model-draft",
+            "-md",
+            "--spec-draft-model",
+            "--hf-repo-draft",
+            "--spec-draft-hf",
+            "-hfd",
+            "-hfrd",
+        ],
+        &[],
+    ),
+    // presets that bring a draft model
+    switch(
+        "draft_model",
+        &["--fim-qwen-7b-spec", "--fim-qwen-14b-spec"],
+        &[],
+    ),
+    with_value(
+        "draft_max",
+        &["--draft-max", "--draft", "--draft-n", "--spec-draft-n-max"],
+        &[],
+    ),
+    with_value(
+        "draft_min",
+        &["--draft-min", "--draft-n-min", "--spec-draft-n-min"],
+        &[],
+    ),
+    with_value("spec_type", &["--spec-type"], &["none"]),
+    switch("spec_type", &["--spec-default"], &[]),
+    with_value(
+        "moe_cache_capacity",
+        &["--moe-cache-slots", "--moe-cache"],
+        &["0"],
+    ),
+    switch("async_cpu", &["--sched-async-cpu"], FALSY),
+    with_value("host_register", &["GGML_CUDA_REGISTER_HOST"], &[]),
+    with_value("expert_prefetch", &["GGML_SCHED_PREFETCH_EXPERTS"], &[]),
+];
+
+/// The other options that belong to an optimization: each only tunes it, and does nothing
+/// while nothing of `TURNS_ON` is set. A test goes through both captured helps, so that a new
+/// option of this kind is put in one of the two lists.
+pub static INERT: &[&str] = &[
+    // the draft model's own settings
+    "--cache-type-k-draft",
+    "--cache-type-v-draft",
+    "--threads-draft",
+    "--threads-batch-draft",
+    "--cpu-mask-draft",
+    "--cpu-range-draft",
+    "--cpu-strict-draft",
+    "--prio-draft",
+    "--poll-draft",
+    "--cpu-mask-batch-draft",
+    "--cpu-strict-batch-draft",
+    "--prio-batch-draft",
+    "--poll-batch-draft",
+    "--override-tensor-draft",
+    "--cpu-moe-draft",
+    "--n-cpu-moe-draft",
+    "--draft-p-split",
+    "--draft-p-min",
+    "--ctx-size-draft",
+    "--device-draft",
+    "--n-gpu-layers-draft",
+    "--spec-replace",
+    "--spec-draft-backend-sampling",
+    // tuning of a speculation type
+    "--spec-ngram-mod-n-min",
+    "--spec-ngram-mod-n-max",
+    "--spec-ngram-mod-n-match",
+    "--spec-ngram-simple-size-n",
+    "--spec-ngram-simple-size-m",
+    "--spec-ngram-simple-min-hits",
+    "--spec-ngram-map-k-size-n",
+    "--spec-ngram-map-k-size-m",
+    "--spec-ngram-map-k-min-hits",
+    "--spec-ngram-map-k4v-size-n",
+    "--spec-ngram-map-k4v-size-m",
+    "--spec-ngram-map-k4v-min-hits",
+    "--spec-ngram-size-n",
+    "--spec-ngram-size-m",
+    "--spec-ngram-min-hits",
+    "--lookup-cache-static",
+    "--lookup-cache-dynamic",
+    "--spec-synth-len",
+    "--spec-synth-rates",
+    // which experts the MoE cache takes
+    "--moe-cache-profile",
+];
 
 pub static PARAMS: &[ParamSpec] = &[
     ParamSpec::new("ctx_size", Flag("--ctx-size"), COUNT, Model, true).also(&["-c"]),

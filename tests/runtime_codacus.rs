@@ -828,6 +828,121 @@ fn baseline_drops_the_draft_repository_env_name() {
     }
 }
 
+/// Verifies: REQ-PROF-006/AC1, REQ-PROF-006/AC2
+///
+/// `spec-default` takes no value: the key alone turns speculation on, whatever follows it.
+#[test]
+fn the_spec_default_global_is_named_whatever_its_value() {
+    for caps in [codacus(), upstream()] {
+        let base = derive_baseline(&profile(""), &caps);
+        for value in ["true", "false", "0", "none"] {
+            let set = globals(&[("spec-default", value)]);
+            let gaps = params::preset_global_gaps(&base, &caps, &set);
+            assert_eq!(gaps.len(), 1, "{value}: {gaps:?}");
+            assert_eq!(gaps[0].0, "spec_type", "{gaps:?}");
+        }
+    }
+}
+
+/// Verifies: REQ-PROF-006/AC1
+///
+/// The baseline drops from `extra_args` what turns an optimization on, with its value, in
+/// every form, and nothing else.
+#[test]
+fn a_baseline_drops_the_optimizations_of_extra_args() {
+    let on = [
+        "--spec-type",
+        "ngram-mod",
+        "--moe-cache-slots=8",
+        "-md",
+        "/m/d.gguf",
+        "--spec-default",
+        "--hf-repo-draft",
+        "a/b",
+        "-hfd=a/b",
+        "--fim-qwen-7b-spec",
+        "--sched-async-cpu",
+        "--draft-max",
+        "8",
+        "--draft-n-min=2",
+        "-ctk",
+        "q8_0",
+    ];
+    // flags of their own, values of other flags, and what is switched off already
+    let other = [
+        "--threads-http",
+        "4",
+        "--api-key",
+        "--spec-default",
+        "--seed",
+        "-1",
+        "--alias=x",
+        "--spec-type",
+        "none",
+        "--moe-cache-slots=0",
+    ];
+    let mut p = profile("");
+    p.extra_args = on.iter().chain(&other).map(|s| s.to_string()).collect();
+    for (caps, switch) in [
+        (codacus(), Some("--no-sched-async-cpu")),
+        (upstream(), None),
+    ] {
+        let base = derive_baseline(&p, &caps);
+        let mut want: Vec<&str> = other.to_vec();
+        want.extend(switch);
+        assert_eq!(base.extra_args, want);
+        assert_eq!(derive_baseline(&base, &caps), base);
+        let gaps = params::baseline_gaps(&base, &caps, &runtime_env());
+        assert!(!format!("{gaps:?}").contains("extra_args"), "{gaps:?}");
+    }
+}
+
+/// Verifies: REQ-PROF-006/AC1, REQ-PROF-006/AC2
+///
+/// A switch with a value after it cannot be taken out without leaving or losing that value:
+/// it stays, and is named.
+#[test]
+fn what_cannot_be_dropped_from_extra_args_safely_is_a_gap() {
+    let mut p = profile("");
+    p.extra_args = vec!["--spec-default".into(), "stray".into()];
+    let base = derive_baseline(&p, &upstream());
+    assert_eq!(base.extra_args, p.extra_args);
+    let gaps = params::baseline_gaps(&base, &upstream(), &runtime_env());
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert!(gaps[0].1.contains("extra_args"), "{gaps:?}");
+    assert!(gaps[0].1.contains("--spec-default"), "{gaps:?}");
+    assert!(!gaps[0].1.contains("stray"), "{gaps:?}");
+}
+
+/// Verifies: REQ-PROF-006/AC1, REQ-PROF-006/AC2
+///
+/// The documented off value turns nothing on.
+#[test]
+fn an_off_value_is_no_gap() {
+    let base = derive_baseline(&profile(""), &codacus());
+    let off = globals(&[
+        ("spec-type", "none"),
+        ("moe-cache-slots", "0"),
+        ("cache-type-v", "f16"),
+        ("sched-async-cpu", "disabled"),
+    ]);
+    let gaps = params::preset_global_gaps(&base, &codacus(), &off);
+    assert!(gaps.is_empty(), "{gaps:?}");
+    let off = globals(&[
+        ("LLAMA_ARG_SPEC_TYPE", "none"),
+        ("LLAMA_ARG_MOE_CACHE_SLOTS", "0"),
+    ]);
+    let gaps = params::baseline_gaps(&base, &codacus(), &off);
+    assert!(gaps.is_empty(), "{gaps:?}");
+    // a build where the feature is off by default: denying the switch turns it on
+    let gaps = params::preset_global_gaps(
+        &profile(""),
+        &codacus(),
+        &globals(&[("no-sched-async-cpu", "disabled")]),
+    );
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+}
+
 /// Verifies: REQ-PROF-006/AC1
 ///
 /// Through a real daemon: the globals of the router are listed in `not_expressed` beside the
@@ -914,5 +1029,130 @@ async fn the_daemon_refuses_a_turbo_kv_type_before_it_stops_anything() {
             "the running runtime was restarted"
         );
         w.healthy().await;
+    }
+}
+
+/// The flags of each option of a help text, with its section and everything it says.
+fn help_options(help: &str) -> Vec<(Vec<String>, String, String)> {
+    let mut out: Vec<(Vec<String>, String, String)> = Vec::new();
+    let mut section = String::new();
+    for raw in help.lines() {
+        let line = raw.trim();
+        let flags: Vec<String> = line
+            .split_whitespace()
+            .map(|t| t.trim_end_matches(','))
+            .take_while(|t| t.starts_with('-') && t.trim_start_matches('-') != "")
+            .map(str::to_string)
+            .collect();
+        if line.starts_with("-----") {
+            section = line.to_string();
+        } else if raw.len() - raw.trim_start().len() < 16 && !flags.is_empty() {
+            out.push((flags, section.clone(), line.to_string()));
+        } else if let Some(last) = out.last_mut() {
+            last.2.push('\n');
+            last.2.push_str(line);
+        }
+    }
+    out
+}
+
+/// Does this option belong to an optimization of a baseline?
+fn of_an_optimization(flags: &[String], section: &str, text: &str) -> bool {
+    let registry = params::PARAMS
+        .iter()
+        .filter(|s| s.optimization.is_some())
+        .flat_map(|s| {
+            let own = match s.flag {
+                params::FlagSpec::Flag(f) => Some(f),
+                _ => None,
+            };
+            own.into_iter().chain(s.aliases.iter().copied())
+        })
+        .chain(
+            params::VARIANT_FLAGS
+                .iter()
+                .flat_map(|(_, v)| v.iter().map(|v| v.0)),
+        );
+    let known: Vec<&str> = registry.collect();
+    let words = [
+        "draft",
+        "spec-",
+        "ngram",
+        "lookup",
+        "moe-cache",
+        "cache-type",
+    ];
+    section.contains("speculative")
+        || text.contains("speculative")
+        || text.contains("draft")
+        || flags.iter().any(|f| {
+            known.contains(&f.as_str())
+                || f.ends_with("-spec")
+                || words.iter().any(|w| f.contains(w))
+        })
+}
+
+/// Verifies: REQ-PROF-006/AC1
+///
+/// Every option of both captured helps that belongs to an optimization is in one of the two
+/// lists: it turns something on, with every spelling it has, or it only tunes. A new option or
+/// spelling of a later build cannot be missed without this failing.
+#[test]
+fn every_option_of_an_optimization_is_in_one_of_the_two_lists() {
+    let helps = [
+        include_str!("fixtures/runtimes/upstream/8cef8201a/help.txt"),
+        include_str!("fixtures/runtimes/codacus/27c54b4bb/llama-server.help.txt"),
+    ];
+    for help in helps {
+        let mut seen = 0;
+        for (flags, section, text) in help_options(help) {
+            if !of_an_optimization(&flags, &section, &text) {
+                continue;
+            }
+            seen += 1;
+            let positive: Vec<&str> = flags
+                .iter()
+                .map(String::as_str)
+                .filter(|f| !f.starts_with("--no-"))
+                .collect();
+            let source = params::TURNS_ON
+                .iter()
+                .find(|s| positive.iter().any(|f| s.spellings.contains(f)));
+            let inert = positive.iter().any(|f| params::INERT.contains(f));
+            match source {
+                Some(s) => {
+                    assert!(!inert, "in both lists: {flags:?}");
+                    for f in &positive {
+                        assert!(s.spellings.contains(f), "{f} is not listed: {flags:?}");
+                    }
+                }
+                None => assert!(inert, "in no list: {flags:?}"),
+            }
+        }
+        assert!(seen > 50, "the help was not read: {seen}");
+    }
+}
+
+/// Verifies: REQ-PROF-006/AC1
+///
+/// The table holds every spelling that the registry has for an optimization.
+#[test]
+fn the_table_holds_the_spellings_of_the_registry() {
+    for spec in params::PARAMS {
+        if spec.optimization.is_none() {
+            continue;
+        }
+        let own = match spec.flag {
+            params::FlagSpec::Env(name) => Some(name),
+            // the off switch of a default-on feature turns nothing on
+            params::FlagSpec::Flag(f) => Some(f).filter(|f| !f.starts_with("--no-")),
+            params::FlagSpec::Variant(_) => None,
+        };
+        for flag in own.into_iter().chain(spec.aliases.iter().copied()) {
+            let held = params::TURNS_ON
+                .iter()
+                .any(|s| s.param == spec.name && s.spellings.contains(&flag));
+            assert!(held, "{}: {flag}", spec.name);
+        }
     }
 }

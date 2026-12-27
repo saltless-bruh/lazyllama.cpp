@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
 - `profile derive-baseline` kept a `LLAMA_ARG_*` variable of the profile that turns an
   optimization on. It now removes it, and lists one that the runtime's `env` sets in
   `not_expressed`.
+- `profile derive-baseline` kept the optimizations of a profile's `extra_args` with no message,
+  and a `spec-default` global turned speculation on unseen. It now drops the former and lists the
+  latter. A global or variable with the documented off value is no longer listed.
 - A key of the runtime's `preset_globals` that turns an optimization on reached a derived
   baseline with no message. `not_expressed` now lists it, and the draft repository variable.
 - The `version:` line of the Codacus build was not read, so its commit was never compared with
