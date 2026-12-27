@@ -23,6 +23,8 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- A request whose `model` is not a string no longer builds that value in memory before it is
+  refused.
 - A config reload could let one request pass without a credential: the key table and
   `require_auth` are now one value. The record of authentication failures forgets a peer after
   one second instead of keeping every address.

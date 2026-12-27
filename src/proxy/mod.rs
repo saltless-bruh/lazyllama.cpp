@@ -28,6 +28,7 @@ mod helper_routes;
 pub mod inflight;
 pub mod keys;
 mod load_task;
+mod model_probe;
 mod openai;
 mod redact;
 mod refused_body;

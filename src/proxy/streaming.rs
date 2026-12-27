@@ -4,6 +4,7 @@
 //! REQ-PRX-002/AC3, mechanised by `tests/proxy_streaming.rs`).
 use super::body_guard::AbortOnError;
 use super::inflight::InFlightGuard;
+use super::model_probe::{ModelProbe, ModelValue};
 use crate::config::{DEFAULT_MAX_BODY_BYTES, Timeouts};
 use crate::error::{ApiError, ErrorCode};
 use axum::body::{Body, Bytes};
@@ -11,7 +12,6 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -108,39 +108,6 @@ pub fn forwardable_response_headers(h: &HeaderMap) -> Vec<(HeaderName, HeaderVal
         .collect()
 }
 
-/// Only the top-level `model` of a JSON *object*. Deserialized through `deserialize_map` so a
-/// sequence (`["A"]`) or scalar is an error, which a derived `Deserialize` would not give.
-struct ModelProbe {
-    model: Option<serde_json::Value>,
-}
-impl<'de> Deserialize<'de> for ModelProbe {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> serde::de::Visitor<'de> for V {
-            type Value = ModelProbe;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a JSON object")
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut m: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut model = None;
-                while let Some(key) = m.next_key::<String>()? {
-                    if key == "model" {
-                        model = Some(m.next_value::<serde_json::Value>()?);
-                    } else {
-                        m.next_value::<serde::de::IgnoredAny>()?;
-                    }
-                }
-                // `"model": null` is present-but-not-a-string, same as any other non-string.
-                Ok(ModelProbe { model })
-            }
-        }
-        d.deserialize_map(V)
-    }
-}
-
 pub struct Validated {
     pub model: String,
 }
@@ -155,7 +122,7 @@ pub fn validate_chat_body(body: &[u8]) -> Result<Validated, ApiError> {
         )
     })?;
     match probe.model {
-        Some(serde_json::Value::String(m)) if !m.is_empty() => Ok(Validated { model: m }),
+        Some(ModelValue(Some(m))) if !m.is_empty() => Ok(Validated { model: m }),
         Some(_) => Err(ApiError::new(
             ErrorCode::RequestInvalid,
             "'model' must be a non-empty string",
