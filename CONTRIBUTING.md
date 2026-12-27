@@ -77,6 +77,11 @@ may only shrink. Three of its rules protect this layout.
 | `file-size` | A `src/**/*.rs` file has more than 400 lines before its first column-0 `#[cfg(test)]` | Split the file by responsibility. A file named `tests.rs` is exempt |
 | `vague-name` | A file or directory under `src/` is named `utils`, `util`, `helpers`, `helper`, `common`, `misc`, `manager`, `stuff` or `shared` | Name it for what it does |
 
+`fork-literal` (INV-11) fails when `qwen` or `codacus`, in any case, is in a line or a file name under
+`src/`. Only `src/runtime/codacus.rs` and the registry data (`src/model/params.rs`,
+`src/model/param_table.rs`) may name a fork. Use neutral text elsewhere. The one exempted line is the
+module declaration in `src/runtime/mod.rs`, which needs the file name.
+
 Two more limits come from clippy: no function over 100 lines (`clippy::too_many_lines`, threshold in
 `clippy.toml`), and `src/main.rs` stays at or under 150 lines.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Self-test: every rule must fire on a planted violation and stay quiet on the marker.
 # Runs in a throwaway worktree seeded with a ratchet of whatever the tree already violates, so only
-# the planted line can be "new". Verifies: REQ-CI-008/AC1, REQ-CI-008/AC2, REQ-CI-008/AC3
+# the planted line can be "new". Verifies: REQ-CI-008/AC1, REQ-CI-008/AC2, REQ-CI-008/AC3, REQ-CI-008/AC4
 set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 work=$(mktemp -d)
@@ -56,6 +56,17 @@ quiet() { # rule, planted text, file: must NOT fire
 quiet tui-boundary 'use crate::process::{ProcessInfo, Target};' src/tui/modes/demo/panel.rs
 quiet tui-boundary 'fn f() { let _ = reqwest::Client::new(); }' src/tui/dispatch.rs
 quiet file-size    "$(seq 401 | sed 's|.*|// filler|')" src/model/tests.rs
+# fork-literal (AC4, INV-11): any case, in a line or in a file name, outside the three allowed files
+check fork-literal 'const N: &str = "qwen3";' src/events.rs
+check fork-literal 'const N: &str = "codacus";' src/events.rs
+check fork-literal '// tuned for QWEN on a CoDaCuS build' src/events.rs
+check fork-literal '//! x' src/model/Qwen_moe.rs
+check fork-literal '//! x' src/model/codacus.rs
+mkdir -p src/CODACUS
+check fork-literal '//! x' src/CODACUS/mod.rs
+quiet fork-literal '// Qwen, Codacus' src/runtime/codacus.rs
+quiet fork-literal '// Qwen, Codacus' src/model/params.rs
+quiet fork-literal '// Qwen, Codacus' src/model/param_table.rs
 # marker suppresses
 printf '%s\n' "const P: &str = \"$home/someone/x\"; // invariants: allow home-path — sanitizer test input" >> src/events.rs
 if scripts/check-invariants.sh >/dev/null 2>&1; then echo "ok: marker honoured"; else echo "FAIL: marker not honoured"; fail=1; fi

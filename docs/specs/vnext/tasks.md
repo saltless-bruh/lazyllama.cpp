@@ -630,7 +630,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Do:** F2 Runtime, F3 Models, and F4 Tuner with pages Compute / Context-KV / Speculation / Server (MoE page in P8). Each control is bound to a registry param; unsupported controls are hidden or disabled with a reason; each shows its scope label. Writes go through the daemon to the profile TOML with `toml_edit` (atomic, comments kept). The "derive baseline" action is available.
   - **Done when:** the REQ-TUI-004/AC1 property test passes; the REQ-CFG-012/AC2 round-trip property passes; new snapshots are human-approved.
 
-- [ ] **T4.16 — Invariant scan: fork/model literals**
+- [x] **T4.16 — Invariant scan: fork/model literals**
   - **Reqs:** REQ-CI-008/AC4
   - **Depends:** T4.13
   - **Done when:** the allowlist covers only `src/runtime/codacus.rs`, the registry data, tests/fixtures, examples, and docs; CI is green.

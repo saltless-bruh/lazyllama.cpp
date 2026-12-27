@@ -16,14 +16,15 @@ declare -A FIX=(
   [vague-name]="name the file for what it does (design §2 anti-goals)"
   [artifact]="untrack it (git rm --cached) and add it to .gitignore (REQ-REPO-002)"
   [old-name]="the project is LazyLlama (CR-15): use lazyllama / LAZYLLAMA; old-name lookups live only in src/config/legacy.rs (REQ-MIG-008)"
+  [fork-literal]="name a fork only in src/runtime/codacus.rs or the parameter registry data (src/model/params.rs, param_table.rs); use neutral text here (INV-11)"
 )
 hits=()   # "rule<TAB>file:line<TAB>message"
-scan() { # rule, grep -E pattern, pathspec...
+scan() { # rule, grep -E pattern, pathspec...   (SCAN_FLAGS=-i: any case)
   local rule=$1 pat=$2; shift 2
   while IFS= read -r line; do
     [[ $line == *"invariants: allow $rule"* ]] && { echo "marker: $line"; continue; }
     hits+=("$rule"$'\t'"${line%%:*}:$(cut -d: -f2 <<<"$line")"$'\t'"$(cut -d: -f3- <<<"$line")")
-  done < <(git grep -nE "$pat" -- "$@" 2>/dev/null || true)
+  done < <(git grep -nE ${SCAN_FLAGS:+"$SCAN_FLAGS"} "$pat" -- "$@" 2>/dev/null || true)
 }
 scan kill-by-name '\b(killall|pkill)\b' 'src/' 'tools/*/src/'
 scan home-path    '/home/[a-z_][a-z0-9_-]*/' ':!docs/specs' ':!*.md' ':!tests/fixtures/captures'
@@ -37,6 +38,14 @@ scan old-name     '[Ss]altnitor|SALTNITOR' ':!src/config/legacy.rs' ':!docs/spec
   ':!docs/superpowers/specs/2026-1[01]-*' ':!docs/superpowers/specs/2026-12-03-*' ':!CHANGELOG.md' \
   ':!tests/fixtures/' ':!.gitignore' ':!scripts/check-invariants.sh' ':!scripts/gate.sh' ':!CLAUDE.md' \
   ':!docs/upgrade.md' ':!README.md'
+# fork-literal (REQ-CI-008/AC4, INV-11): a fork is named, in a line or a file name, only in its
+# backend module and in the parameter registry data.
+fork_names='qwen|codacus'
+fork_scope=('src/' ':!src/runtime/codacus.rs' ':!src/model/params.rs' ':!src/model/param_table.rs')
+SCAN_FLAGS=-i scan fork-literal "$fork_names" "${fork_scope[@]}"
+while IFS= read -r f; do
+  hits+=("fork-literal"$'\t'"$f:1"$'\t'"fork name in a file name")
+done < <(git ls-files -- "${fork_scope[@]}" | grep -iE "$fork_names")
 # tui-boundary (design §5): only src/tui/dispatch.rs may do I/O or call side-effect functions.
 # Importing types (process::ProcessInfo, process::Target) stays allowed; only the calls below are banned.
 tui_banned_calls=(

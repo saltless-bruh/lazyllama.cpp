@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn parse_params_b_reads_the_first_size_token() {
         for (name, want) in [
-            ("Qwen3-30B-A3B-Q4_K_M.gguf", Some(30.0)),
+            ("Model3-30B-A3B-Q4_K_M.gguf", Some(30.0)),
             ("llama-2-7b-chat.Q8_0.gguf", Some(7.0)),
             ("gemma-3-270M.gguf", None),
             ("mistral.gguf", None),
@@ -192,11 +192,11 @@ mod tests {
             (8.9, 0.0)
         );
         assert_eq!(
-            estimate_footprint(&meta("Qwen3-30B-A3B-Q4_K_M.gguf", true, None, None)),
+            estimate_footprint(&meta("Model3-30B-A3B-Q4_K_M.gguf", true, None, None)),
             (4.7, 15.5)
         );
         assert_eq!(
-            estimate_footprint(&meta("Qwen3-30B-A3B-Q4_K_M.gguf", true, Some(3.0), None)),
+            estimate_footprint(&meta("Model3-30B-A3B-Q4_K_M.gguf", true, Some(3.0), None)),
             (5.7, 15.5)
         );
         assert_eq!(

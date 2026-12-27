@@ -142,3 +142,140 @@ pub(crate) enum ValueProblem {
     NoCapability,
     NotListed,
 }
+
+/// What a CPU-only helper gets, judged by the captured help of upstream and of this build.
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
+    use crate::runtime::capability::from_help;
+    use crate::runtime::helper_launch::tests::{UPSTREAM, def};
+    use crate::runtime::helper_launch::{helper_env, role_args};
+    use std::collections::BTreeMap;
+
+    const CODACUS: &str =
+        include_str!("../../tests/fixtures/runtimes/codacus/27c54b4bb/llama-server.help.txt");
+
+    /// The device flag and its value, in whatever spelling it is passed.
+    fn device(help: &str) -> Option<(String, String)> {
+        let args = role_args(&def(), &from_help(help, "")).unwrap();
+        let at = args
+            .iter()
+            .position(|a| ["--device", "-dev"].contains(&a.as_str()) || a == "none")?;
+        Some((
+            args[at].clone(),
+            args.get(at + 1).cloned().unwrap_or_default(),
+        ))
+    }
+
+    /// Verifies: REQ-RT-023/AC2
+    #[test]
+    fn no_device_is_given_exactly_when_the_help_offers_none() {
+        let none = Some(("--device".to_string(), "none".to_string()));
+        assert_eq!(device(UPSTREAM), none);
+        assert_eq!(device(CODACUS), none);
+        // neither spelling is listed
+        let without = UPSTREAM.replace("-dev,  --device <", "--devices-of <");
+        assert_eq!(device(&without), None);
+        let no_none = UPSTREAM.replacen("(none = don't", "(all = every", 1);
+        assert_eq!(device(&no_none), None);
+    }
+
+    /// What places a tensor, loads a second model or a projector, or is not the helper's to
+    /// set, by the names the two captured helps give.
+    const NOT_FOR_A_HELPER: [&str; 12] = [
+        "LLAMA_ARG_OVERRIDE_TENSOR",
+        "LLAMA_ARG_SPEC_DRAFT_MODEL",
+        "LLAMA_ARG_SPEC_DRAFT_HF_REPO",
+        "LLAMA_ARG_SPEC_DRAFT_CPU_MOE",
+        "LLAMA_ARG_SPEC_TYPE",
+        "LLAMA_ARG_MMPROJ",
+        "LLAMA_ARG_MMPROJ_URL",
+        "LLAMA_ARG_MMPROJ_OFFLOAD",
+        "MTMD_BACKEND_DEVICE",
+        "LLAMA_ARG_MODEL",
+        "LLAMA_API_KEY",
+        "HF_TOKEN",
+    ];
+
+    /// What tunes a helper on the CPU, or its log.
+    const FOR_A_HELPER: [&str; 6] = [
+        "LLAMA_ARG_THREADS",
+        "LLAMA_ARG_BATCH",
+        "LLAMA_ARG_UBATCH",
+        "LLAMA_ARG_POOLING",
+        "LLAMA_ARG_MLOCK",
+        "LLAMA_ARG_THREADS_HTTP",
+    ];
+
+    /// Verifies: REQ-RT-023/AC2
+    #[test]
+    fn a_helper_takes_only_the_env_names_of_the_help_that_it_needs() {
+        let set = |names: &[&str]| -> BTreeMap<String, String> {
+            names
+                .iter()
+                .map(|n| (n.to_string(), "1".to_string()))
+                .collect()
+        };
+        for help in [UPSTREAM, CODACUS] {
+            let caps = from_help(help, "");
+            let mut runtime_env = set(&NOT_FOR_A_HELPER);
+            runtime_env.extend(set(&FOR_A_HELPER));
+            runtime_env.insert("NOT_IN_THE_HELP".into(), "1".into());
+            let got = helper_env(&[], &runtime_env, &def(), &caps).ok().unwrap();
+            for name in NOT_FOR_A_HELPER {
+                // a name that this help does not give is not the business of this build
+                let known = caps.preset_key(name).is_some() || name.starts_with("MTMD_");
+                assert_eq!(got.dropped.contains(&name.to_string()), known, "{name}");
+            }
+            for name in FOR_A_HELPER {
+                assert_eq!(
+                    got.env.vars().get(name).map(String::as_str),
+                    Some("1"),
+                    "{name}"
+                );
+            }
+            assert!(got.env.vars().contains_key("NOT_IN_THE_HELP"));
+            for name in NOT_FOR_A_HELPER {
+                if caps.preset_key(name).is_none() {
+                    continue;
+                }
+                let mut d = def();
+                d.process_env.insert(name.into(), "1".into());
+                let why = helper_env(&[], &BTreeMap::new(), &d, &caps).err().unwrap();
+                assert!(why.contains(&format!("process_env.{name}")), "{why}");
+                let text = if name.starts_with("MTMD_") {
+                    "use a GPU"
+                } else {
+                    "helper does not take"
+                };
+                assert!(why.contains(text), "{why}");
+            }
+        }
+    }
+
+    /// Names that the help does not give, which would move the listener of the helper or make it
+    /// log into the file of the main runtime.
+    ///
+    /// Verifies: REQ-RT-023/AC1, REQ-RT-023/AC2
+    #[test]
+    fn a_listener_or_log_file_name_never_reaches_a_helper() {
+        for name in [
+            "AIP_MODE",
+            "AIP_HTTP_PORT",
+            "AIP_PREDICT_ROUTE",
+            "LLAMA_ARG_LOG_FILE",
+            "LLAMA_LOG_FILE",
+        ] {
+            for help in [UPSTREAM, CODACUS, ""] {
+                let caps = from_help(help, "");
+                let runtime_env = BTreeMap::from([(name.to_string(), "1".to_string())]);
+                let got = helper_env(&[], &runtime_env, &def(), &caps).ok().unwrap();
+                assert_eq!(got.dropped, [name]);
+                let mut d = def();
+                d.process_env.insert(name.into(), "1".into());
+                let why = helper_env(&[], &BTreeMap::new(), &d, &caps).err().unwrap();
+                assert!(why.contains(&format!("process_env.{name}")), "{why}");
+            }
+        }
+    }
+}

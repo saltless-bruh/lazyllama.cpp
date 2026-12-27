@@ -14,8 +14,9 @@ pub mod facts;
 pub mod fingerprint;
 mod fingerprint_git;
 /// The fork's capability mappings. The module has this name so that the fork's own name is
-/// written only here and in that file (INV-11).
-#[path = "codacus.rs"]
+/// written only for its file (INV-11).
+#[rustfmt::skip] // keeps the marker on the line it exempts
+#[path = "codacus.rs"] // invariants: allow fork-literal — Rust needs the file name to declare the module
 pub(crate) mod fork_caps;
 pub mod guard;
 pub mod health;

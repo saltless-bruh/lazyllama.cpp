@@ -154,7 +154,7 @@ mod tests {
     /// The INI as `config migrate` leaves it: short, old, env-name and negated spellings.
     const WRITTEN: &str = "[*]\nngl = 99\nfa = on\nt = 7\nalias = x\ntags = y\n\n\
         [A_STD]\nLLAMA_ARG_CACHE_REUSE = 256\nb = 2048\nc = 65536\nctk = q8_0\nctv = q8_0\n\
-        ub = 1024\nmodel = ${HOME}/ai-models/llama.cpp/models/Qwen3.5-9B-UD-Q5_K_XL.gguf\n";
+        ub = 1024\n";
 
     /// Verifies: REQ-PROF-003/AC1
     ///
@@ -162,8 +162,16 @@ mod tests {
     #[test]
     fn a_captured_listing_confirms_short_spellings() {
         let listing: Value = serde_json::from_str(&fixture("captures/g2/r0/models.json")).unwrap();
+        // the model path as the router's own command line for A_STD gives it
+        let args = listing["data"]
+            .as_array()
+            .and_then(|m| m.iter().find(|m| m["id"] == "A_STD"))
+            .and_then(|m| m["status"]["args"].as_array())
+            .unwrap();
+        let at = args.iter().position(|a| a == "--model").unwrap();
+        let written = format!("{WRITTEN}model = {}\n", args[at + 1].as_str().unwrap());
         assert_eq!(
-            confirm(&real_caps(), &listing, "A_STD", "", WRITTEN),
+            confirm(&real_caps(), &listing, "A_STD", "", &written),
             Ok(())
         );
     }
