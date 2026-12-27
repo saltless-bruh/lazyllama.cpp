@@ -29,6 +29,11 @@ const AUTO: Kind = Int {
 /// variant)])`. The capability's probed variant picks the flag (REQ-RT-004/AC2).
 pub static VARIANT_FLAGS: &[(&str, &[(&str, &str)])] = &[("moe_cache", MOE_CACHE)];
 
+/// Options that set a param in a form that the param does not take (a draft model from a
+/// repository name): no flag of the param, and no less the same optimization in a baseline.
+pub static OTHER_SOURCES: &[(&str, &[&str])] =
+    &[("draft_model", &["--hf-repo-draft", "--spec-draft-hf"])];
+
 pub static PARAMS: &[ParamSpec] = &[
     ParamSpec::new("ctx_size", Flag("--ctx-size"), COUNT, Model, true).also(&["-c"]),
     ParamSpec::new("ngl", Flag("--n-gpu-layers"), AUTO, Model, true)

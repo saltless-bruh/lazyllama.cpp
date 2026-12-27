@@ -62,16 +62,31 @@ async fn derive(State(ctx): State<Arc<AdminCtx>>, Json(b): Json<DeriveBody>) -> 
         Err(e) => return e.into_response(),
     };
     let mut base = crate::model::params::derive_baseline(source, &facts.caps);
-    let runtime_env = cfg
-        .runtimes
-        .get(&source.runtime)
-        .map(|r| r.env.clone())
+    let def = cfg.runtimes.get(&source.runtime);
+    let runtime_env = def.map(|r| r.env.clone()).unwrap_or_default();
+    // the globals reach a model only through the preset that the daemon generates
+    let generated = ctx
+        .runtime
+        .as_ref()
+        .and_then(|r| r.external_probe())
+        .is_none()
+        && facts.caps.has("native_router")
+        && cfg.legacy.router_ini.is_none()
+        && ctx.upstream.router_ini.is_none();
+    let globals = def
+        .filter(|_| generated)
+        .map(|r| r.preset_globals.clone())
         .unwrap_or_default();
-    let not_expressed: Vec<Value> =
-        crate::model::params::baseline_gaps(&base, &facts.caps, &runtime_env)
-            .into_iter()
-            .map(|(param, reason)| json!({ "param": param, "reason": reason }))
-            .collect();
+    let mut gaps = crate::model::params::baseline_gaps(&base, &facts.caps, &runtime_env);
+    gaps.extend(crate::model::params::preset_global_gaps(
+        &base,
+        &facts.caps,
+        &globals,
+    ));
+    let not_expressed: Vec<Value> = gaps
+        .into_iter()
+        .map(|(param, reason)| json!({ "param": param, "reason": reason }))
+        .collect();
     if base.description.is_none() {
         base.description = Some(format!("baseline of {}", b.profile));
     }

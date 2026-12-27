@@ -6,7 +6,9 @@
 use crate::config::Profile;
 use crate::runtime::capability::CapabilitySet;
 
-pub use super::param_table::{PARAMS, PRESET_ONLY_FLAGS, SAMPLER_FLAGS, VARIANT_FLAGS};
+pub use super::param_table::{
+    OTHER_SOURCES, PARAMS, PRESET_ONLY_FLAGS, SAMPLER_FLAGS, VARIANT_FLAGS,
+};
 
 /// How a param reaches the runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,12 +216,7 @@ pub fn baseline_gaps(
 ) -> Vec<(&'static str, String)> {
     let mut gaps = Vec::new();
     for (var, value) in runtime_env {
-        let Some(spec) = env_optimization(var, caps) else {
-            continue;
-        };
-        // the value that switches it off is no gap
-        let off = spec.optimization.map(|o| o.off);
-        if !matches!(off, Some(OffValue::Value(v)) if v == value) {
+        if let Some(spec) = stays_on(baseline, caps, var, value) {
             let why = format!("the runtime's own env sets {var}; remove it there");
             gaps.push((spec.name, why));
         }
@@ -268,23 +265,86 @@ pub fn baseline_gaps(
     gaps
 }
 
-/// The optimization that the env name `var` turns on: the help gives the option that the name
-/// belongs to, and the registry says which optimization has that option.
-fn env_optimization(var: &str, caps: &CapabilitySet) -> Option<&'static ParamSpec> {
-    let listed = format!("--{}", caps.preset_key(var)?.listed);
+/// The optimizations that the runtime's `preset_globals` turn on for `baseline` (REQ-PROF-006):
+/// a global reaches its router preset section unless the section writes that option itself.
+/// Only the key is named, never its value.
+pub fn preset_global_gaps(
+    baseline: &Profile,
+    caps: &CapabilitySet,
+    preset_globals: &std::collections::BTreeMap<String, String>,
+) -> Vec<(&'static str, String)> {
+    let gap = |key: &str, value: &str| {
+        let spec = stays_on(baseline, caps, key, value)
+            .or_else(|| switched_on(baseline, caps, key, value))?;
+        let why = format!("the runtime's preset_globals sets {key}; remove it there");
+        Some((spec.name, why))
+    };
+    preset_globals
+        .iter()
+        .filter_map(|(k, v)| gap(k, v))
+        .collect()
+}
+
+/// The optimization that `name`, an env name or a preset key, leaves on in `baseline` with
+/// this value: not the value that switches it off, and not written over by the baseline.
+fn stays_on(
+    baseline: &Profile,
+    caps: &CapabilitySet,
+    name: &str,
+    value: &str,
+) -> Option<&'static ParamSpec> {
+    let spec = optimization_of(name, caps)?;
+    match spec.optimization.map(|o| o.off) {
+        Some(OffValue::Value(off)) if off == value || baseline.params.contains_key(spec.name) => {
+            None
+        }
+        _ => Some(spec),
+    }
+}
+
+/// A feature that is on by default has only an off switch. A preset key can still turn it on,
+/// by the positive spelling or by denying the switch, unless the baseline writes the switch.
+fn switched_on(
+    baseline: &Profile,
+    caps: &CapabilitySet,
+    key: &str,
+    value: &str,
+) -> Option<&'static ParamSpec> {
+    let denied = matches!(value, "false" | "0" | "off");
+    PARAMS.iter().find(|spec| {
+        let Some(OffValue::Flag(flag)) = spec.optimization.map(|o| o.off) else {
+            return false;
+        };
+        let switch = flag.trim_start_matches('-');
+        let on = (key == switch && denied) || (switch.strip_prefix("no-") == Some(key) && !denied);
+        on && spec.capability.is_some_and(|c| caps.has(c))
+            && !baseline.extra_args.iter().any(|a| a == flag)
+    })
+}
+
+/// The optimization that `name` turns on: an env name or preset key that the help gives for an
+/// option, or a flag spelling of the registry without its dashes. The off switch of a
+/// default-on feature turns nothing on.
+fn optimization_of(name: &str, caps: &CapabilitySet) -> Option<&'static ParamSpec> {
+    let mut flags = vec![format!("--{name}"), format!("-{name}")];
+    flags.extend(caps.preset_key(name).map(|k| format!("--{}", k.listed)));
     PARAMS.iter().find(|spec| {
         let Some(opt) = &spec.optimization else {
             return false;
         };
+        let is = |f: &str| flags.iter().any(|g| g == f);
         let own = match spec.flag {
-            FlagSpec::Flag(f) => f == listed,
+            FlagSpec::Flag(f) => is(f),
             FlagSpec::Variant(cap) => VARIANT_FLAGS
                 .iter()
-                .any(|(c, s)| *c == cap && s.iter().any(|(f, _)| *f == listed)),
+                .any(|(c, s)| *c == cap && s.iter().any(|(f, _)| is(f))),
             FlagSpec::Env(_) => false,
         };
-        // the off switch of a default-on feature turns nothing on
-        !matches!(opt.off, OffValue::Flag(_)) && (own || spec.aliases.contains(&listed.as_str()))
+        let other = OTHER_SOURCES
+            .iter()
+            .any(|(p, s)| *p == spec.name && s.iter().any(|f| is(f)));
+        !matches!(opt.off, OffValue::Flag(_))
+            && (own || other || spec.aliases.iter().any(|f| is(f)))
     })
 }
 
@@ -325,6 +385,6 @@ pub fn derive_baseline(p: &Profile, caps: &CapabilitySet) -> Profile {
         }
     }
     out.process_env
-        .retain(|var, _| env_optimization(var, caps).is_none());
+        .retain(|var, _| optimization_of(var, caps).is_none());
     out
 }

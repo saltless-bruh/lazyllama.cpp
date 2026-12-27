@@ -729,6 +729,134 @@ fn baseline_drops_the_env_names_of_optimizations() {
     assert!(params::baseline_gaps(&base, &codacus(), &off).is_empty());
 }
 
+fn globals(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+/// Verifies: REQ-PROF-006/AC1, REQ-PROF-006/AC2
+///
+/// A preset global reaches the baseline's section unless that section writes the option. Each
+/// one that turns an optimization on is named, in every spelling of the registry and the help,
+/// and never with its value.
+#[test]
+fn a_preset_global_that_turns_an_optimization_on_is_named_as_a_gap() {
+    let on = [
+        "moe-cache-slots",
+        "moe-cache",
+        "spec-type",
+        "model-draft",
+        "md",
+        "spec-draft-model",
+        "hf-repo-draft",
+        "spec-draft-hf",
+        "hfd",
+        "draft-max",
+        "draft",
+        "spec-draft-n-max",
+        "draft-min",
+        "cache-type-k",
+        "ctv",
+        "LLAMA_ARG_MOE_CACHE_SLOTS",
+        "LLAMA_ARG_SPEC_DRAFT_HF_REPO",
+    ];
+    let base = derive_baseline(&profile(""), &codacus());
+    for key in on {
+        let gaps = params::preset_global_gaps(&base, &codacus(), &globals(&[(key, "s3cret")]));
+        assert_eq!(gaps.len(), 1, "{key}: {gaps:?}");
+        assert!(gaps[0].1.contains(&format!("sets {key};")), "{gaps:?}");
+        assert!(gaps[0].1.contains("preset_globals"), "{gaps:?}");
+        assert!(!format!("{gaps:?}").contains("s3cret"), "{gaps:?}");
+    }
+    // a registry spelling counts whether or not this build's help lists it
+    let gaps = params::preset_global_gaps(
+        &base,
+        &upstream(),
+        &globals(&[("moe-cache-slots", "8"), ("draft-max", "8")]),
+    );
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
+    // what turns nothing on
+    let off = globals(&[
+        ("threads", "4"),
+        ("cache-type-k", "f16"),
+        ("no-sched-async-cpu", "true"),
+        ("sched-async-cpu", "false"),
+    ]);
+    let gaps = params::preset_global_gaps(&base, &codacus(), &off);
+    assert!(gaps.is_empty(), "{gaps:?}");
+}
+
+/// Verifies: REQ-PROF-006/AC1, REQ-PROF-006/AC2
+///
+/// What the baseline's own section writes wins over a global and over the runtime's env.
+#[test]
+fn what_the_baseline_writes_itself_is_no_gap() {
+    let p = profile("cache_type_k = \"q8_0\"\n");
+    let base = derive_baseline(&p, &codacus());
+    let set = globals(&[
+        ("cache-type-k", "q8_0"),
+        ("ctk", "q8_0"),
+        ("sched-async-cpu", "true"),
+        ("no-sched-async-cpu", "false"),
+    ]);
+    let gaps = params::preset_global_gaps(&base, &codacus(), &set);
+    assert!(gaps.is_empty(), "{gaps:?}");
+    let env = globals(&[("LLAMA_ARG_CACHE_TYPE_K", "q8_0")]);
+    assert!(params::baseline_gaps(&base, &codacus(), &env).is_empty());
+    // without the switch in the section, the global turns the feature on
+    let bare = profile("");
+    let set = globals(&[("sched-async-cpu", "true")]);
+    let gaps = params::preset_global_gaps(&bare, &codacus(), &set);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+}
+
+/// Verifies: REQ-PROF-006/AC1, REQ-PROF-006/AC2
+///
+/// A draft model can come from a repository name too: the env name of that is treated as the
+/// others are.
+#[test]
+fn baseline_drops_the_draft_repository_env_name() {
+    for caps in [codacus(), upstream()] {
+        let name = "LLAMA_ARG_SPEC_DRAFT_HF_REPO";
+        let p = profile(&format!("process_env = {{ {name} = \"a/b\" }}\n"));
+        let base = derive_baseline(&p, &caps);
+        assert!(base.process_env.is_empty(), "{:?}", base.process_env);
+        let gaps = params::baseline_gaps(&base, &caps, &globals(&[(name, "a/b")]));
+        assert!(gaps.iter().any(|g| g.1.contains(name)), "{gaps:?}");
+    }
+}
+
+/// Verifies: REQ-PROF-006/AC1
+///
+/// Through a real daemon: the globals of the router are listed in `not_expressed` beside the
+/// env gaps, and stay in the config as they are.
+#[tokio::test]
+async fn the_daemon_lists_a_preset_global_in_not_expressed() {
+    let w = world_with(
+        "",
+        "\n[runtimes.up.preset_globals]\nspec-type = \"ngram-mod\"\nthreads = \"2\"\n",
+    )
+    .await;
+    let o = w.cli(&[
+        "profile",
+        "derive-baseline",
+        "U",
+        "--as",
+        "U-base",
+        "--json",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", said(&o), w.d.log());
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let gaps = v["not_expressed"].as_array().unwrap();
+    assert_eq!(gaps.len(), 1, "{v}");
+    assert_eq!(gaps[0]["param"], "spec_type", "{v}");
+    assert!(!v.to_string().contains("ngram-mod"), "{v}");
+    let cfg = std::fs::read_to_string(w.d.config_path()).unwrap();
+    assert!(cfg.contains("spec-type = \"ngram-mod\""), "{cfg}");
+}
+
 /// Verifies: REQ-PROF-006/AC1, REQ-PROF-006/AC2
 #[test]
 fn the_router_preset_of_a_derived_baseline_holds_the_switch_and_no_optimization() {
