@@ -81,16 +81,20 @@ impl Rig {
     }
 }
 
+const REASON: &str = "no validation workload has run on this profile; `runtime validate` does \
+    not set this mark, and this version cannot set it yet, so no action is needed";
+
 fn warning(profile: &str) -> Value {
     json!({
         "profile": profile,
         "stable": false,
-        "reason": "no validation workload record",
+        "reason": REASON,
     })
 }
 
-const LINE: &str =
-    "warning:   fallback profile B is not marked stable (no validation workload record)";
+const LINE: &str = "warning:   fallback profile B is not marked stable (no validation \
+    workload has run on this profile; `runtime validate` does not set this mark, and this \
+    version cannot set it yet, so no action is needed)";
 
 /// Verifies: REQ-PROF-008/AC2
 #[tokio::test]

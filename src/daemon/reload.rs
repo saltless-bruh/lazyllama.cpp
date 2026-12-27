@@ -38,7 +38,8 @@ fn fallback_warning(profile: Option<&str>, marked_stable: bool) -> Option<serde_
     Some(serde_json::json!({
         "profile": profile,
         "stable": false,
-        "reason": "no validation workload record",
+        "reason": "no validation workload has run on this profile; `runtime validate` does not \
+                   set this mark, and this version cannot set it yet, so no action is needed",
     }))
 }
 

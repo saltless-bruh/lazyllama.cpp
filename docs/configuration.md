@@ -58,7 +58,7 @@ says what the program does then.
 |---|---|---|---|---|---|
 | `daemon.port` | integer | `8765` | 1 to 65535, not `upstream.port` | daemon restart | LazyLlama's own loopback port |
 | `daemon.default_runtime` | string | unset (the only runtime, when there is one) | a runtime ID | daemon restart | The runtime that the daemon starts |
-| `daemon.fallback_profile` | string | unset | a profile ID | reload | Used by `runtime validate` and `status`. In `runtime validate` it is tried after the resident profile and the candidate's own profiles. `status` warns while the profile is not marked stable, which only a validation workload record does; this version makes no such record. Nothing else reads it |
+| `daemon.fallback_profile` | string | unset | a profile ID | reload | Used by `runtime validate` and `status`. In `runtime validate` it is tried after the resident profile and the candidate's own profiles. `status` warns while the profile is not marked stable, which only a completed validation workload on that profile sets. `runtime validate` does not set it, and this version cannot set it yet, so no action is needed. Nothing else reads it |
 | `daemon.preload_profile` | string | unset (no preload) | a profile ID | daemon restart | Loaded once the runtime is healthy |
 | `daemon.runtime_process_mode` | string | unset (`managed` with a default runtime, else `external`) | `external`, `managed` | daemon restart | Who starts `llama-server`: the daemon, or your systemd unit. `managed` without a default runtime is an error |
 | `daemon.service_name` | string | unset (`llama-router`) | a systemd unit name | daemon restart | The unit of external mode. `--service-name` overrides it |
