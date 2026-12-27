@@ -108,7 +108,7 @@ daemon start ─▶ model readable? ─▶ flags in --help? ─▶ port free? �
   (`--threads`, `--threads-http`, `--ctx-size`, `--batch-size`, `--ubatch-size`, `--parallel`,
   `--cont-batching`, `--pooling`, `--flash-attn`, `--cache-type-k`, `--cache-type-v`), memory and
   loading (`--mlock`, `--mmap`, `--direct-io`, `--load-mode`, `--numa`), `--timeout`, `--offline`
-  and the log (`--log-*`).
+  and the log format (`--log-colors`, `--log-prefix`, `--log-timestamps`, `--log-verbosity`).
 - Every other one is left out of the runtime's `env`, with one log line: GPU layers and devices,
   `--override-tensor`, the draft model, the multimodal projector, router mode, the model source
   and the API key among them. In `process_env` it is refused (`CONFIG_INVALID`), and the helper
@@ -116,7 +116,9 @@ daemon start ─▶ model readable? ─▶ flags in --help? ─▶ port free? �
 - Left out or refused in the same way, named by the help or not: a non-empty
   `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES`, `GPU_DEVICE_ORDINAL`,
   `GGML_VK_VISIBLE_DEVICES`, `ONEAPI_DEVICE_SELECTOR` or `ZE_AFFINITY_MASK`, every
-  `LLAMA_ARG_*DEVICE*` and every `MTMD_*`. Any other variable that the help does not name (a
+  `LLAMA_ARG_*DEVICE*`, every `MTMD_*`, every `AIP_*` (it can move the listener), and
+  `LLAMA_ARG_LOG_FILE` and `LLAMA_LOG_FILE` (the helper would write over the main runtime's
+  log; its own output is in the daemon log). Any other variable that the help does not name (a
   `GGML_*` one, for example) passes unchanged, and is not checked.
 - What is guaranteed about the GPU: no layer is offloaded (`--n-gpu-layers 0`) and no CUDA
   device is visible. When the help of the build lists `--device` with the value `none`, the

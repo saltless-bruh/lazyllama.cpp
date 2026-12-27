@@ -36,8 +36,13 @@ All notable changes to this project are documented here. The format follows
   killed if it does not stop. When the listener cannot be proven to be its own, the reason
   says why (`ss` missing, failed or too slow, or another process).
   A changed runtime table that a running helper holds is listed as pending.
-- A helper takes from a runtime's `env` only the variables of the help that tune it on the CPU
-  or its log: no tensor placement, draft model or multimodal projector reaches it.
+- A helper takes from a runtime's `env`, of the variables that the help names, only those that
+  tune it on the CPU or its log format: no tensor placement, draft model or multimodal
+  projector reaches it. Other names pass, except `AIP_*` (it can move the listener) and the log
+  file variables, which would make the helper write over the main runtime's log.
+- The CLI and the TUI read a daemon answer that was cut off as an empty list or as done. It is
+  now an error, and a lost answer to an action says that the result is unknown and names the
+  command that shows the state.
 - A daemon that accepts a connection and does not answer in time is no longer reported as
   `OFFLINE: no daemon`: the message says that it did not answer within the limit (exit 3).
 - A reload listed only a helper's `port` and `model` as pending. It now lists each changed helper

@@ -233,8 +233,10 @@ you see.
 | a helper is `unavailable` or `restarting` | `lazyllama status --json` gives its `reason`; the daemon log has its output under `helper:<id>` ([runtimes](runtimes.md#helpers)) |
 | `lazyllama: daemon already running (pid N, socket S)` | one daemon per user; use the running one, or stop it (`systemctl --user stop lazyllama`) |
 | `XDG_RUNTIME_DIR is not set` | run from a login session, or use the units above |
-| a command prints `OFFLINE` and "did not answer within … s" (exit 3) | the daemon runs and is slow or stuck: try again, then see `journalctl --user -u lazyllama`. The first `runtime list` after a new binary probes and hashes it |
-| `status` prints `OFFLINE` (exit 3) | the daemon is not running: `systemctl --user status lazyllama`, `journalctl --user -u lazyllama` |
+| a command prints `OFFLINE` and "did not answer within … s" (exit 3) | the daemon runs and is slow or stuck: after a read, try again; after an action, the daemon may still complete it, so look with `lazyllama status` first. Then see `journalctl --user -u lazyllama`. The first `runtime list` after a new binary probes and hashes it |
+| a command says "the result is unknown" | the answer of a change was lost (exit 1, or 3 after a time limit): run the command that the message names before you send it again |
+| a command says "could not be read" | the daemon's answer was cut off or is not JSON (exit 1): see `journalctl --user -u lazyllama` |
+| `status` prints `OFFLINE` and lists the endpoints tried (exit 3) | the daemon is not running: `systemctl --user status lazyllama`, `journalctl --user -u lazyllama` |
 | exit 4 (unauthorized) from the CLI over loopback | the admin token changes at every daemon start; make sure the client sees the same `XDG_RUNTIME_DIR` |
 | `daemon_state` is `CRASHED` | the runtime exited on its own; the log shows its last lines; `lazyllama service start` |
 | `daemon_state` is `DEGRADED` | the runtime is unhealthy or a listener failed; see `tasks` in `lazyllama status --json` |

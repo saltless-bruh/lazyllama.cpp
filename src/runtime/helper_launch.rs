@@ -87,8 +87,8 @@ pub(super) fn role_args(def: &HelperDef, caps: &CapabilitySet) -> Result<Vec<Str
 }
 
 /// The options, as `preset_key` lists them, whose env name a helper takes: what tunes it on
-/// the CPU, and its log. Every other name that the help gives is left out.
-const HELPER_OPTIONS: [&str; 23] = [
+/// the CPU, and how it logs. Every other name that the help gives is left out.
+const HELPER_OPTIONS: [&str; 22] = [
     "batch-size",
     "cache-type-k",
     "cache-type-v",
@@ -98,7 +98,6 @@ const HELPER_OPTIONS: [&str; 23] = [
     "flash-attn",
     "load-mode",
     "log-colors",
-    "log-file",
     "log-prefix",
     "log-timestamps",
     "log-verbosity",
@@ -114,9 +113,14 @@ const HELPER_OPTIONS: [&str; 23] = [
     "ubatch-size",
 ];
 
+/// The log file of a runtime, in the spellings of the builds. A helper would open the main
+/// runtime's log and write over it; its own output is in the daemon log.
+const LOG_FILE_ENV: [&str; 2] = ["LLAMA_ARG_LOG_FILE", "LLAMA_LOG_FILE"];
+
 /// Why a helper does not take this variable, or `None`: it would show it a GPU, place a
-/// tensor, add a model or a projector, make a router of it, or set what is not its own. The
-/// runtime's help says which option each of its variables sets; one it does not name passes.
+/// tensor, add a model or a projector, make a router of it, move its listener, or set what is
+/// not its own. The runtime's help says which option each of its variables sets; one that it
+/// does not name passes, unless it is named here.
 fn not_for_a_helper(caps: &CapabilitySet, name: &str, value: &str) -> Option<String> {
     let gpu = || Some("would let the helper use a GPU".to_string());
     if name == GPU_ENV || OTHER_GPU_ENV.contains(&name) {
@@ -125,6 +129,13 @@ fn not_for_a_helper(caps: &CapabilitySet, name: &str, value: &str) -> Option<Str
     // whether or not the help names it: a device of the draft model or of the projector
     if (name.starts_with("LLAMA_ARG_") && name.contains("DEVICE")) || name.starts_with("MTMD_") {
         return gpu();
+    }
+    // the help gives none of them: `AIP_MODE` with `AIP_HTTP_PORT` overrides `--port`
+    if name.starts_with("AIP_") {
+        return Some("would move the listener of the helper".to_string());
+    }
+    if LOG_FILE_ENV.contains(&name) {
+        return Some("names a log file, which a helper does not take".to_string());
     }
     // an env name; `preset_key` also knows the flag spellings, which are lower case
     if name.bytes().any(|b| b.is_ascii_lowercase()) {
@@ -306,6 +317,32 @@ mod tests {
                     "helper does not take"
                 };
                 assert!(why.contains(text), "{why}");
+            }
+        }
+    }
+
+    /// Names that the help does not give, which would move the listener of the helper or make it
+    /// log into the file of the main runtime.
+    ///
+    /// Verifies: REQ-RT-023/AC1, REQ-RT-023/AC2
+    #[test]
+    fn a_listener_or_log_file_name_never_reaches_a_helper() {
+        for name in [
+            "AIP_MODE",
+            "AIP_HTTP_PORT",
+            "AIP_PREDICT_ROUTE",
+            "LLAMA_ARG_LOG_FILE",
+            "LLAMA_LOG_FILE",
+        ] {
+            for help in [UPSTREAM, CODACUS, ""] {
+                let caps = from_help(help, "");
+                let runtime_env = BTreeMap::from([(name.to_string(), "1".to_string())]);
+                let got = helper_env(&[], &runtime_env, &def(), &caps).ok().unwrap();
+                assert_eq!(got.dropped, [name]);
+                let mut d = def();
+                d.process_env.insert(name.into(), "1".into());
+                let why = helper_env(&[], &BTreeMap::new(), &d, &caps).err().unwrap();
+                assert!(why.contains(&format!("process_env.{name}")), "{why}");
             }
         }
     }

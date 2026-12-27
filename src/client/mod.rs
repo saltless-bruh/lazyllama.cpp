@@ -3,4 +3,4 @@
 pub mod events;
 pub mod transport;
 
-pub use transport::{Client, ClientError, Offline, connect};
+pub use transport::{Client, ClientError, DAEMON_AT, Offline, connect};

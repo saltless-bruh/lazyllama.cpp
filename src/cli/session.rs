@@ -44,13 +44,21 @@ pub async fn connect_without_valid_config(
 /// Report a failed call and return its exit code. `OFFLINE` goes to stdout, so scripts and
 /// operators reading only stdout see it (REQ-DMN-007/AC2).
 pub fn fail(e: &ClientError, json: bool) -> Exit {
-    let (code, label) = match e {
+    // a lost answer exits as its cause does
+    let cause = match e {
+        ClientError::Unknown { cause, .. } => cause,
+        e => e,
+    };
+    let (code, label) = match cause {
         ClientError::Offline(_) | ClientError::NoAnswer { .. } => (Exit::Offline, "OFFLINE"),
         ClientError::Unauthorized(_) => (Exit::Unauthorized, "UNAUTHORIZED"),
         ClientError::Rejected { code, .. } => {
             (Exit::Rejected, code.as_deref().unwrap_or("REJECTED"))
         }
-        ClientError::Http(..) | ClientError::Decode(_) => (Exit::Error, "ERROR"),
+        ClientError::Http(..)
+        | ClientError::Decode(_)
+        | ClientError::BrokenAnswer { .. }
+        | ClientError::Unknown { .. } => (Exit::Error, "ERROR"),
     };
     if !json && code == Exit::Offline {
         outln("OFFLINE");

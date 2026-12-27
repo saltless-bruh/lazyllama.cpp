@@ -15,7 +15,7 @@ Global flags: `--json` (print JSON only), `--config <file>`, and the v0.2 overri
 | 0 | ok |
 | 1 | error (including a command whose feature is not built yet: "not available in this version") |
 | 2 | usage or invalid config; also a destructive command without `--yes` |
-| 3 | daemon unreachable — stdout says `OFFLINE`, stderr lists the endpoints tried, or names the daemon that took the connection and did not answer within the limit (10 s for a read, 120 s for an action) |
+| 3 | daemon unreachable — stdout says `OFFLINE`, stderr lists the endpoints tried, or names the daemon that took the connection and did not answer within the limit (10 s for a read, 120 s for an action). An action then also says that its result is unknown |
 | 4 | unauthorized (for example a stale admin token) |
 | 5 | the daemon refused or could not do it: every answer with a daemon error code (`MODEL_BUSY`, `ORACLE_REJECTED`, `MODEL_NOT_FOUND`, `RUNTIME_NOT_FOUND`, `CONFIG_INVALID` from the daemon, capability missing), except `INTERNAL` (exit 1) and a bad token (exit 4) |
 | 6 | verification failed |

@@ -13,6 +13,18 @@ const CONNECT_MS: u64 = 1_000;
 const READ_MS: u64 = 10_000;
 /// An action may wait for a process grace period or a runtime stop (≤ 2 × term grace + probe).
 const ACTION_MS: u64 = 120_000;
+/// In every message about a daemon that took the connection: it is there.
+pub const DAEMON_AT: &str = "the daemon at ";
+
+/// The command that shows what a change at `path` did.
+fn check_command(path: &str) -> &'static str {
+    match path {
+        "/admin/profile/derive-baseline" => "lazyllama profile list",
+        "/admin/runtime/promote" => "lazyllama runtime list",
+        p if p.starts_with("/admin/processes/") => "lazyllama process list",
+        _ => "lazyllama status",
+    }
+}
 
 /// Every endpoint tried, in order, when none answered (REQ-TUI-001/AC2).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +40,17 @@ pub enum ClientError {
     NoAnswer {
         endpoint: String,
         limit: Duration,
+    },
+    /// The daemon is there, and its answer was cut off or is not JSON.
+    BrokenAnswer {
+        endpoint: String,
+        why: String,
+    },
+    /// A change was sent and its answer was lost, so it may or may not be made. `check` is the
+    /// command that shows the state.
+    Unknown {
+        cause: Box<ClientError>,
+        check: &'static str,
     },
     Unauthorized(String),
     /// The daemon refused or could not do it: any answer with the daemon's own error code, and
@@ -46,8 +69,16 @@ impl std::fmt::Display for ClientError {
             ClientError::Offline(o) => write!(f, "OFFLINE: no daemon at {}", o.tried.join(", ")),
             ClientError::NoAnswer { endpoint, limit } => write!(
                 f,
-                "the daemon at {endpoint} did not answer within {} s",
+                "{DAEMON_AT}{endpoint} did not answer within {} s",
                 limit.as_secs()
+            ),
+            ClientError::BrokenAnswer { endpoint, why } => write!(
+                f,
+                "the answer of {DAEMON_AT}{endpoint} could not be read: {why}"
+            ),
+            ClientError::Unknown { cause, check } => write!(
+                f,
+                "{cause}; the result is unknown: `{check}` shows the state"
             ),
             ClientError::Unauthorized(m) => write!(f, "unauthorized: {m}"),
             ClientError::Rejected { message, .. } => write!(f, "rejected: {message}"),
@@ -125,25 +156,47 @@ impl Client {
 
     pub async fn get(&self, path: &str) -> Result<Value, ClientError> {
         let req = self.http.get(format!("{}{path}", self.base));
-        self.send(req, Some(Duration::from_millis(READ_MS))).await
+        self.send(req, Some(Duration::from_millis(READ_MS)), false)
+            .await
     }
 
     pub async fn post(&self, path: &str, body: &Value) -> Result<Value, ClientError> {
-        let req = self.http.post(format!("{}{path}", self.base)).json(body);
-        self.send(req, Some(Duration::from_millis(ACTION_MS))).await
+        self.change(path, body, Some(Duration::from_millis(ACTION_MS)))
+            .await
     }
 
     /// POST with no time limit: a switch waits for streams to end, and the operator ends the
     /// wait (Ctrl-C), not a timer (REQ-RT-010/AC1).
     pub async fn post_unbounded(&self, path: &str, body: &Value) -> Result<Value, ClientError> {
+        self.change(path, body, None).await
+    }
+
+    /// A POST: an answer that is lost leaves its result unknown. A `dry_run` changes nothing.
+    async fn change(
+        &self,
+        path: &str,
+        body: &Value,
+        limit: Option<Duration>,
+    ) -> Result<Value, ClientError> {
         let req = self.http.post(format!("{}{path}", self.base)).json(body);
-        self.send(req, None).await
+        self.send(req, limit, true).await.map_err(|e| match e {
+            ClientError::NoAnswer { .. } | ClientError::BrokenAnswer { .. }
+                if body["dry_run"] != true =>
+            {
+                ClientError::Unknown {
+                    cause: Box::new(e),
+                    check: check_command(path),
+                }
+            }
+            e => e,
+        })
     }
 
     async fn send(
         &self,
         mut req: reqwest::RequestBuilder,
         limit: Option<Duration>,
+        post: bool,
     ) -> Result<Value, ClientError> {
         if let Some(limit) = limit {
             req = req.timeout(limit);
@@ -151,15 +204,22 @@ impl Client {
         if let Some(b) = &self.bearer {
             req = req.bearer_auth(b);
         }
-        let resp = req.send().await.map_err(|e| match limit {
-            Some(limit) if e.is_timeout() && !e.is_connect() => ClientError::NoAnswer {
-                endpoint: self.endpoint.clone(),
-                limit,
-            },
-            _ => self.transport_error(e),
-        })?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| self.send_error(e, limit, post))?;
         let code = resp.status().as_u16();
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
+        let success = resp.status().is_success();
+        let body: Value = match resp.bytes().await {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(v) => v,
+                Err(e) if success => return Err(self.broken(e.to_string())),
+                Err(_) => Value::Null, // an error page: the status says what happened
+            },
+            // never an empty answer: the caller would read it as an empty list, or as done
+            Err(e) if success => return Err(self.body_error(e, limit)),
+            Err(_) => Value::Null,
+        };
         let message = body["error"]["message"]
             .as_str()
             .map_or_else(|| body.to_string(), str::to_string);
@@ -180,6 +240,40 @@ impl Client {
                 message,
             }),
             _ => Err(ClientError::Http(code, message)),
+        }
+    }
+
+    /// The request got no response at all.
+    fn send_error(&self, e: reqwest::Error, limit: Option<Duration>, post: bool) -> ClientError {
+        match limit {
+            _ if e.is_connect() => self.transport_error(e),
+            Some(limit) if e.is_timeout() => self.no_answer(limit),
+            // the connection was taken and then lost: the daemon may have the request
+            _ if post && e.is_request() => {
+                self.broken("the connection closed with no answer".into())
+            }
+            _ => self.transport_error(e),
+        }
+    }
+
+    fn body_error(&self, e: reqwest::Error, limit: Option<Duration>) -> ClientError {
+        match limit {
+            Some(limit) if e.is_timeout() => self.no_answer(limit),
+            _ => self.broken(e.to_string()),
+        }
+    }
+
+    fn no_answer(&self, limit: Duration) -> ClientError {
+        ClientError::NoAnswer {
+            endpoint: self.endpoint.clone(),
+            limit,
+        }
+    }
+
+    fn broken(&self, why: String) -> ClientError {
+        ClientError::BrokenAnswer {
+            endpoint: self.endpoint.clone(),
+            why,
         }
     }
 
