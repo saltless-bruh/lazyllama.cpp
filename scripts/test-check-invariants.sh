@@ -64,6 +64,10 @@ check fork-literal '//! x' src/model/Qwen_moe.rs
 check fork-literal '//! x' src/model/codacus.rs
 mkdir -p src/CODACUS
 check fork-literal '//! x' src/CODACUS/mod.rs
+# a sibling of each allowed file, so that a wider allowlist (a directory, a glob) is caught
+check fork-literal '// qwen' src/runtime/env.rs
+check fork-literal '// qwen' src/model/params_extra.rs
+check fork-literal '// qwen' src/model/param_table_extra.rs
 quiet fork-literal '// Qwen, Codacus' src/runtime/codacus.rs
 quiet fork-literal '// Qwen, Codacus' src/model/params.rs
 quiet fork-literal '// Qwen, Codacus' src/model/param_table.rs
