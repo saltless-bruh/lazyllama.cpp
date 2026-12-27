@@ -9,14 +9,18 @@ All notable changes to this project are documented here. The format follows
 - The capabilities of the Codacus `perf` build (T4.13, REQ-RT-015, REQ-MOE-011): `moe_cache`
   (slots), `moe_cache_profile`, `mtp`, `async_cpu_split` (on by default) and `turboquant_kv` are
   read from `--help`. A profile can set `moe_cache_capacity` on such a build, and
-  `profile derive-baseline` writes `--no-sched-async-cpu` there. A `turbo*` KV type is refused on
-  a runtime without `turboquant_kv`. `runtime list` adds `build_source`.
+  `profile derive-baseline` writes `--no-sched-async-cpu` there. A `turbo*` KV type, of the
+  model or the draft, from a param, `extra_args`, `preset_globals` or a `LLAMA_ARG_*` variable,
+  is refused on a runtime without `turboquant_kv`. `runtime list` adds `build_source`.
 - Helper instances (T4.18, REQ-RT-023, REQ-CFG-014): in managed mode the daemon runs each
   `[helpers.<id>]` as its own guarded `llama-server` on the CPU, with its own key, restarts it
   with back-off, and reports it in `/v1/status.helpers` and `lazyllama status`. Their routes come
   with T4.19.
 
 ### Fixed
+- `profile derive-baseline` kept a `LLAMA_ARG_*` variable of the profile that turns an
+  optimization on. It now removes it, and lists one that the runtime's `env` sets in
+  `not_expressed`.
 - The `version:` line of the Codacus build was not read, so its commit was never compared with
   the git tree. A list of values that runs over several lines of `--help` was cut after its
   first line.

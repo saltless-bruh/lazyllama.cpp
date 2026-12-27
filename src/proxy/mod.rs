@@ -64,6 +64,9 @@ pub struct ProfileMeta {
     /// The profile itself, for validation against the probed capabilities (REQ-RT-008).
     #[serde(default)]
     pub profile: Option<crate::config::Profile>,
+    /// The settings of the profile's runtime that reach the process, for the same validation.
+    #[serde(default)]
+    pub runtime: Option<crate::config::RuntimeDef>,
 }
 
 fn serve_default() -> bool {

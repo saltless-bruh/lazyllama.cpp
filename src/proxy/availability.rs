@@ -3,7 +3,7 @@
 //! (REQ-RT-008). `/v1/models` lists the usable ones; `/v1/status.unavailable` lists the rest
 //! with the reason (REQ-PRX-014, REQ-PRX-015/AC2).
 use super::ControlApi;
-use crate::config::{Check, Profile, profile_check};
+use crate::config::{Check, Profile, RuntimeDef, profile_check};
 use crate::error::{ApiError, ErrorCode};
 use crate::runtime::capability::CapabilitySet;
 use crate::runtime::validate;
@@ -17,6 +17,8 @@ struct Target {
     server: Option<PathBuf>,
     /// The profile and the capabilities of its probed runtime; `None` when not judged.
     validation: Option<(Profile, CapabilitySet)>,
+    /// The profile's runtime settings, which the validation judges too.
+    runtime: Option<RuntimeDef>,
     /// False when an external router owns the files: they are not measured (CR-17).
     judge_files: bool,
 }
@@ -26,8 +28,9 @@ fn judge(t: Target) -> (String, Check) {
         return (t.id, Ok(()));
     }
     let check = profile_check(&t.model, t.server.as_deref()).and_then(|()| {
-        t.validation
-            .map_or(Ok(()), |(p, c)| validate::availability(&p, &c))
+        t.validation.map_or(Ok(()), |(p, c)| {
+            validate::availability(&p, t.runtime.as_ref(), &c)
+        })
     });
     (t.id, check)
 }
@@ -55,6 +58,7 @@ impl ControlApi {
                     model: m.model.into(),
                     server: m.server,
                     validation,
+                    runtime: m.runtime,
                     judge_files: m.files_authoritative,
                 }
             })

@@ -65,6 +65,7 @@ pub(crate) fn profile_metas(
                     profile: Some(p.clone()),
                     files_authoritative: owns_model_files(managed),
                     server: cfg.runtimes.get(&p.runtime).map(|r| r.server.clone()),
+                    runtime: cfg.runtimes.get(&p.runtime).cloned(),
                 },
             )
         })

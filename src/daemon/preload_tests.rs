@@ -42,6 +42,7 @@ fn profile(est_vram_gb: f64) -> ProfileMeta {
         serve: true,
         server: None,
         files_authoritative: false,
+        runtime: None,
         profile: None,
     }
 }

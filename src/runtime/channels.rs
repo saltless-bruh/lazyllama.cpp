@@ -90,7 +90,7 @@ pub async fn choose(i: &Arc<Instances>, runtime: &str) -> Result<Chosen, ChooseE
         let Some(p) = cfg.profiles.get(&id).filter(|p| p.serve) else {
             continue;
         };
-        if let Err(e) = validate::profile(p, &facts.caps, mode) {
+        if let Err(e) = validate::profile_on(p, Some(def), &facts.caps, mode) {
             capability.push(format!("profile {id:?}: {}", e.reasons.join("; ")));
         } else if let Err(e) = profile_check(&p.model, Some(&def.server)) {
             model.push(format!("profile {id:?}: {}", e.reason));

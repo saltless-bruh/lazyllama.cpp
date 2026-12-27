@@ -6,11 +6,11 @@
 //! as `stop-timeout`, which the help cannot list, is allowed in router mode. Only flag and
 //! param names go into a message, never a value.
 use super::capability::CapabilitySet;
-use super::fork_caps;
+use super::fork_caps::{self, ValueProblem};
 use super::resolved::{self, ResolveError, ResolvedArgs, resolve_args_with};
-use crate::config::{Check, Profile, Unavailable};
+use crate::config::{Check, Profile, RuntimeDef, Unavailable};
 use crate::model::params::{self, FlagSpec, OffValue, ParamSpec};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where the arguments of a profile go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,9 +146,11 @@ fn check_param(name: &str, value: &toml::Value, caps: &CapabilitySet, out: &mut 
         out.resolve(&ResolveError::UnknownParam(name.into()));
         return;
     };
-    let of_value = fork_caps::value_capability(name, value);
-    if let Some(cap) = of_value.filter(|c| !caps.has(c)) {
-        out.capability(true, name, missing(cap, caps));
+    if let FlagSpec::Flag(flag) = spec.flag
+        && let Some(text) = value.as_str()
+        && let Some(why) = refused_value(caps, flag.trim_start_matches('-'), text)
+    {
+        out.capability(true, name, why);
         return;
     }
     if let Some(cap) = spec.capability {
@@ -227,23 +229,82 @@ fn check_extra(flag: &str, caps: &CapabilitySet, mode: ServeMode, out: &mut Prob
     }
 }
 
-/// The flag names of `extra_args`, without their values or a `=value`. The token after a flag
-/// whose name carries a credential is its value even when it starts with a dash, so it is never
-/// read as a flag and never echoed (T4.6's `secret_key`).
-fn extra_flags(extra: &[String]) -> BTreeSet<&str> {
-    let mut out = BTreeSet::new();
-    let mut it = extra.iter();
+/// The reason that `value_refused` gives, as text.
+fn refused_value(caps: &CapabilitySet, key: &str, value: &str) -> Option<String> {
+    fork_caps::value_refused(caps, key, value).map(|(capability, why)| match why {
+        ValueProblem::NoCapability => missing(capability, caps),
+        ValueProblem::NotListed => format!(
+            "the runtime's help lists no such value for this option (capability {capability})"
+        ),
+    })
+}
+
+/// The settings that reach the runtime beside the typed params: the values in `extra_args`, the
+/// router's preset globals and the `LLAMA_ARG_*` env. All are judged by the rule of the typed
+/// params.
+fn check_values(
+    extra_args: &[String],
+    process_env: &BTreeMap<String, String>,
+    def: Option<&RuntimeDef>,
+    caps: &CapabilitySet,
+    mode: ServeMode,
+    out: &mut Problems,
+) {
+    for (flag, value) in extra_pairs(extra_args) {
+        if let Some(why) = value.and_then(|v| refused_value(caps, flag.trim_start_matches('-'), v))
+        {
+            out.capability(false, flag, why);
+        }
+    }
+    let globals = def.filter(|_| mode == ServeMode::Router);
+    for (key, value) in globals.iter().flat_map(|d| &d.preset_globals) {
+        if let Some(why) = refused_value(caps, key, value) {
+            out.capability(false, &format!("preset_globals.{key}"), why);
+        }
+    }
+    let mut env = def.map(|d| d.env.clone()).unwrap_or_default();
+    env.extend(process_env.clone());
+    for (name, value) in &env {
+        if let Some(why) = refused_value(caps, name, value) {
+            out.capability(false, name, why);
+        }
+    }
+}
+
+/// The settings that a start gets without any profile's params: the runtime's preset globals
+/// and env, with `process_env` over that env.
+pub fn runtime_settings(
+    def: Option<&RuntimeDef>,
+    process_env: BTreeMap<String, String>,
+    caps: &CapabilitySet,
+    mode: ServeMode,
+) -> Result<(), CapabilityError> {
+    let mut problems = Problems::default();
+    check_values(&[], &process_env, def, caps, mode, &mut problems);
+    problems.into_error().map_or(Ok(()), Err)
+}
+
+/// The flags of `extra_args`, each with its value (`flag value` or `flag=value`). The token
+/// after a flag whose name carries a credential is its value even when it starts with a dash, so
+/// it is never read as a flag, and a credential's value is never given out (T4.6's
+/// `secret_key`).
+fn extra_pairs(extra: &[String]) -> Vec<(&str, Option<&str>)> {
+    let mut out = Vec::new();
+    let mut it = extra.iter().peekable();
     while let Some(t) = it.next() {
         if !resolved::is_flag(t) {
             continue;
         }
-        let (head, has_value) = t
+        let (head, inline) = t
             .split_once('=')
-            .map_or((t.as_str(), false), |(h, _)| (h, true));
-        out.insert(head);
-        if !has_value && crate::config::secret_key(head) {
-            it.next();
-        }
+            .map_or((t.as_str(), None), |(h, v)| (h, Some(v)));
+        let secret = crate::config::secret_key(head);
+        let next = match inline {
+            Some(_) => None,
+            None => it.next_if(|n| secret || !resolved::is_flag(n)),
+        };
+        let value = inline.or(next.map(String::as_str));
+        out.push((head, value.filter(|_| !secret)));
     }
     out
 }
@@ -255,13 +316,35 @@ pub fn profile(
     caps: &CapabilitySet,
     mode: ServeMode,
 ) -> Result<ResolvedArgs, CapabilityError> {
+    profile_on(p, None, caps, mode)
+}
+
+/// `profile` on a runtime whose own settings, `def`, reach the process too.
+pub fn profile_on(
+    p: &Profile,
+    def: Option<&RuntimeDef>,
+    caps: &CapabilitySet,
+    mode: ServeMode,
+) -> Result<ResolvedArgs, CapabilityError> {
     let mut problems = Problems::default();
     for (name, value) in &p.params {
         check_param(name, value, caps, &mut problems);
     }
-    for flag in extra_flags(&p.extra_args) {
+    let flags: BTreeSet<&str> = extra_pairs(&p.extra_args)
+        .into_iter()
+        .map(|(flag, _)| flag)
+        .collect();
+    for flag in flags {
         check_extra(flag, caps, mode, &mut problems);
     }
+    check_values(
+        &p.extra_args,
+        &p.process_env,
+        def,
+        caps,
+        mode,
+        &mut problems,
+    );
     if let Some(e) = problems.into_error() {
         return Err(e);
     }
@@ -279,14 +362,16 @@ pub fn profile(
 /// The availability of `p` on a probed runtime: `Ok` when `profile` accepts it. The mode is the
 /// runtime's own: a router when it has one. One check for the start path and for
 /// `/v1/models` and `/v1/status` (REQ-PRX-014/AC2).
-pub fn availability(p: &Profile, caps: &CapabilitySet) -> Check {
+pub fn availability(p: &Profile, def: Option<&RuntimeDef>, caps: &CapabilitySet) -> Check {
     let mode = if caps.has("native_router") {
         ServeMode::Router
     } else {
         ServeMode::Single
     };
-    profile(p, caps, mode).map(|_| ()).map_err(|e| Unavailable {
-        code: e.code,
-        reason: e.reasons.join("; "),
-    })
+    profile_on(p, def, caps, mode)
+        .map(|_| ())
+        .map_err(|e| Unavailable {
+            code: e.code,
+            reason: e.reasons.join("; "),
+        })
 }

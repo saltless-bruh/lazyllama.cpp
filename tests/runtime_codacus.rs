@@ -7,10 +7,11 @@ mod common;
 use common::DaemonProc;
 use common::daemon_proc::{ShortDir, free_port};
 use common::runtime_rig::fake_bin;
-use lazyllama::config::{Env, Profile, parse_v2};
+use lazyllama::config::{Env, Profile, RuntimeDef, parse_v2};
 use lazyllama::model::params::{self, OffValue, PARAMS, derive_baseline};
 use lazyllama::runtime::capability::{CapabilitySet, from_help, probe};
 use lazyllama::runtime::env;
+use lazyllama::runtime::preset::{self, PresetEntry, PresetFormat};
 use lazyllama::runtime::resolved::resolve_args_with;
 use lazyllama::runtime::tuner_controls::controls_of;
 use lazyllama::runtime::validate::{self, ServeMode};
@@ -382,7 +383,6 @@ fn both_version_forms_give_a_build() {
 /// Verifies: REQ-RT-006/AC1, REQ-RT-006/AC2
 #[tokio::test]
 async fn the_commit_of_the_new_version_form_is_checked_against_the_tree() {
-    use lazyllama::config::RuntimeDef;
     use lazyllama::runtime::fingerprint::compute;
     let commit = "27c54b4bb0000000000000000000000000000000";
     let dir = tempfile::tempdir().unwrap();
@@ -450,6 +450,11 @@ struct World {
 }
 
 async fn world() -> World {
+    world_with("", "moe_cache_capacity = 8\n").await
+}
+
+/// `world` with more variables in `up`'s env (`, K = "v"`) and `body` for its profile `U`.
+async fn world_with(up_env: &str, body: &str) -> World {
     let dir = ShortDir::new("cx");
     let scenario = dir.0.join("scenario.toml");
     std::fs::write(
@@ -458,12 +463,12 @@ async fn world() -> World {
     )
     .unwrap();
     let q = |p: &Path| format!("{:?}", p.display().to_string());
-    let runtime = |id: &str, help: PathBuf, version: PathBuf| {
+    let runtime = |id: &str, help: PathBuf, version: PathBuf, more: &str| {
         let rec = dir.0.join(format!("{id}.jsonl"));
         std::fs::write(&rec, "").unwrap();
         format!(
             "[runtimes.{id}]\ntype = \"llama.cpp\"\nserver = {}\nenv = {{ FAKE_SCENARIO = {}, \
-             FAKE_RECORD = {}, FAKE_HELP_FIXTURE = {}, FAKE_VERSION_FIXTURE = {} }}\n\n",
+             FAKE_RECORD = {}, FAKE_HELP_FIXTURE = {}, FAKE_VERSION_FIXTURE = {}{more} }}\n\n",
             q(fake_bin()),
             q(&scenario),
             q(&rec),
@@ -471,14 +476,14 @@ async fn world() -> World {
             q(&version),
         )
     };
-    let profile = |id: &str, rt: &str| {
+    let profile = |id: &str, rt: &str, body: &str| {
         let model = dir.0.join(format!("{id}.gguf"));
         let mut bytes = b"GGUF".to_vec();
         bytes.extend_from_slice(&[0u8; 28]);
         std::fs::write(&model, bytes).unwrap();
         format!(
             "[profiles.{id}]\nruntime = \"{rt}\"\nmodel = {}\nest_vram_gb = 0.1\n\
-             est_ram_gb = 0.1\nmoe_cache_capacity = 8\n\n",
+             est_ram_gb = 0.1\n{body}\n",
             q(&model)
         )
     };
@@ -490,15 +495,17 @@ async fn world() -> World {
         runtime(
             "cod",
             path(&format!("{CODACUS}/llama-server.help.txt")),
-            path(&format!("{CODACUS}/llama-server.version.txt"))
+            path(&format!("{CODACUS}/llama-server.version.txt")),
+            ""
         ),
         runtime(
             "up",
             path(&format!("{UPSTREAM}/help.txt")),
-            path(&format!("{UPSTREAM}/version.txt"))
+            path(&format!("{UPSTREAM}/version.txt")),
+            up_env
         ),
-        profile("C", "cod"),
-        profile("U", "up"),
+        profile("C", "cod", "moe_cache_capacity = 8\n"),
+        profile("U", "up", body),
     );
     let d = DaemonProc::start_config(control, &cfg, &[]);
     assert_eq!(
@@ -586,4 +593,198 @@ async fn the_daemon_starts_the_cache_with_slots_and_refuses_it_on_upstream() {
     assert!(text.contains("RUNTIME_CAPABILITY_MISSING"), "{text}");
     assert!(text.contains("moe_cache_capacity"), "{text}");
     assert!(w.starts("up").is_empty(), "upstream was started");
+}
+
+/// The draft KV type options, every spelling that the captured helps give them.
+const DRAFT_KV: [&str; 6] = [
+    "--spec-draft-type-k",
+    "-ctkd",
+    "--cache-type-k-draft",
+    "--spec-draft-type-v",
+    "-ctvd",
+    "--cache-type-v-draft",
+];
+
+fn layer(body: &str) -> RuntimeDef {
+    toml::from_str(&format!(
+        "type = \"llama.cpp\"\nserver = \"/bin/true\"\n{body}"
+    ))
+    .unwrap()
+}
+
+/// Verifies: REQ-RT-008/AC1, REQ-RT-008/AC2
+///
+/// A draft KV type in `extra_args` is judged by the values that the help lists for that option.
+#[test]
+fn a_turbo_draft_kv_type_in_extra_args_needs_the_capability() {
+    for flag in DRAFT_KV {
+        for body in [
+            format!("extra_args = [\"{flag}\", \"turbo3\"]\n"),
+            format!("extra_args = [\"{flag}=turbo3\"]\n"),
+        ] {
+            let p = profile(&body);
+            for mode in [ServeMode::Router, ServeMode::Single] {
+                validate::profile(&p, &codacus(), mode).unwrap();
+                let e = validate::profile(&p, &upstream(), mode).unwrap_err();
+                assert_eq!(e.code, "RUNTIME_CAPABILITY_MISSING", "{body}");
+                assert_eq!(e.params, [flag], "{body}");
+                assert!(e.reasons[0].contains("turboquant_kv"), "{e}");
+            }
+        }
+        let plain = profile(&format!("extra_args = [\"{flag}\", \"q8_0\"]\n"));
+        validate::profile(&plain, &upstream(), ServeMode::Router).unwrap();
+    }
+    // a value that the help of the build does not list for this option
+    let p = profile("extra_args = [\"-ctkd\", \"turbo9\"]\n");
+    let e = validate::profile(&p, &codacus(), ServeMode::Router).unwrap_err();
+    assert!(e.reasons[0].contains("lists no"), "{e}");
+}
+
+/// Verifies: REQ-RT-008/AC2
+#[test]
+fn the_value_of_a_credential_flag_is_not_read_as_a_kv_type() {
+    let p = profile("extra_args = [\"--api-key\", \"turbo-s3cret\", \"-ctkd\", \"turbo3\"]\n");
+    let e = validate::profile(&p, &upstream(), ServeMode::Router).unwrap_err();
+    assert_eq!(e.params, ["-ctkd"], "{e}");
+    assert!(!format!("{e:?}").contains("s3cret"), "{e:?}");
+}
+
+/// Verifies: REQ-RT-008/AC1, REQ-RT-008/AC2
+///
+/// The preset globals of a router and the env of the runtime and of the profile are judged by
+/// the same rule. The env names are the ones the help gives for the options.
+#[test]
+fn a_turbo_kv_type_in_preset_globals_or_env_needs_the_capability() {
+    let plain = profile("");
+    let judge = |p: &Profile, def: &RuntimeDef, caps: CapabilitySet, mode| {
+        validate::profile_on(p, Some(def), &caps, mode)
+    };
+    for key in [
+        "cache-type-k",
+        "ctv",
+        "cache-type-k-draft",
+        "LLAMA_ARG_CACHE_TYPE_V",
+    ] {
+        let def = layer(&format!("preset_globals = {{ {key} = \"turbo3\" }}\n"));
+        judge(&plain, &def, codacus(), ServeMode::Router).unwrap();
+        let e = judge(&plain, &def, upstream(), ServeMode::Router).unwrap_err();
+        assert_eq!(e.code, "RUNTIME_CAPABILITY_MISSING", "{key}");
+        assert_eq!(e.params, [format!("preset_globals.{key}")], "{e}");
+        // a single-model server has no preset
+        judge(&plain, &def, upstream(), ServeMode::Single).unwrap();
+    }
+    for name in [
+        "LLAMA_ARG_CACHE_TYPE_K",
+        "LLAMA_ARG_CACHE_TYPE_V",
+        "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K",
+        "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V",
+    ] {
+        let def = layer(&format!("env = {{ {name} = \"turbo3\" }}\n"));
+        let own = profile(&format!("process_env = {{ {name} = \"turbo3\" }}\n"));
+        for (p, def) in [(&plain, &def), (&own, &layer(""))] {
+            for mode in [ServeMode::Router, ServeMode::Single] {
+                let e = judge(p, def, upstream(), mode).unwrap_err();
+                assert_eq!(e.code, "RUNTIME_CAPABILITY_MISSING", "{name}");
+                assert_eq!(e.params, [name], "{e}");
+            }
+        }
+        // the profile's value wins over the runtime's
+        let over = profile(&format!("process_env = {{ {name} = \"f16\" }}\n"));
+        judge(&over, &def, upstream(), ServeMode::Router).unwrap();
+    }
+}
+
+/// Verifies: REQ-PROF-006/AC1, REQ-PROF-006/AC2
+///
+/// An env name that the help gives for an optimization turns it on as its flag does: the
+/// baseline drops it from the profile, and names it as a gap when the runtime's env sets it.
+#[test]
+fn baseline_drops_the_env_names_of_optimizations() {
+    let names = [
+        "LLAMA_ARG_MOE_CACHE_SLOTS",
+        "LLAMA_ARG_SPEC_TYPE",
+        "LLAMA_ARG_CACHE_TYPE_K",
+        "LLAMA_ARG_SPEC_DRAFT_MODEL",
+    ];
+    let env: Vec<String> = names.iter().map(|n| format!("{n} = \"1\"")).collect();
+    let p = profile(&format!(
+        "process_env = {{ {}, LLAMA_ARG_THREADS = \"4\" }}\n",
+        env.join(", ")
+    ));
+    let base = derive_baseline(&p, &codacus());
+    let kept: Vec<&str> = base.process_env.keys().map(String::as_str).collect();
+    assert_eq!(kept, ["LLAMA_ARG_THREADS"]);
+    assert_eq!(derive_baseline(&base, &codacus()), base);
+    assert!(params::baseline_gaps(&base, &codacus(), &runtime_env()).is_empty());
+
+    let runtime: BTreeMap<String, String> = names
+        .iter()
+        .map(|n| (n.to_string(), "1".to_string()))
+        .collect();
+    let gaps = params::baseline_gaps(&base, &codacus(), &runtime);
+    for name in names {
+        assert!(gaps.iter().any(|(_, why)| why.contains(name)), "{gaps:?}");
+    }
+    let off = BTreeMap::from([("LLAMA_ARG_CACHE_TYPE_K".to_string(), "f16".to_string())]);
+    assert!(params::baseline_gaps(&base, &codacus(), &off).is_empty());
+}
+
+/// Verifies: REQ-PROF-006/AC1, REQ-PROF-006/AC2
+#[test]
+fn the_router_preset_of_a_derived_baseline_holds_the_switch_and_no_optimization() {
+    let p = profile(
+        "moe_cache_capacity = 8\nspec_type = \"draft-mtp\"\ndraft_model = \"/m/d.gguf\"\n\
+         draft_max = 8\n",
+    );
+    let base = derive_baseline(&p, &codacus());
+    let args = validate::profile(&base, &codacus(), ServeMode::Router).unwrap();
+    let entry = PresetEntry {
+        id: "A",
+        model: &base.model,
+        args: &args,
+    };
+    let text = preset::render(PresetFormat::UPSTREAM_ROUTER, &[entry], &[]).unwrap();
+    let keys: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.split_once(" = ").map(|(k, _)| k))
+        .collect();
+    assert!(text.contains("no-sched-async-cpu = true"), "{text}");
+    for off in [
+        "moe-cache-slots",
+        "spec-type",
+        "model-draft",
+        "draft-max",
+        "spec-draft-n-max",
+        "cache-type-k",
+    ] {
+        assert!(!keys.contains(&off), "{off} in {text}");
+    }
+}
+
+/// Verifies: REQ-RT-008/AC2
+///
+/// Through a real daemon: a turbo value in the upstream runtime's env or in a draft flag is
+/// refused with nothing started and the running runtime left alone.
+#[tokio::test]
+async fn the_daemon_refuses_a_turbo_kv_type_before_it_stops_anything() {
+    let cases = [
+        (", LLAMA_ARG_CACHE_TYPE_K = \"turbo3\"", ""),
+        ("", "extra_args = [\"-ctkd\", \"turbo3\"]\n"),
+    ];
+    for (up_env, body) in cases {
+        let w = world_with(up_env, body).await;
+        for args in [["profile", "apply", "U"], ["runtime", "use", "up"]] {
+            let o = w.cli(&[args[0], args[1], args[2], "--json"]);
+            assert_ne!(o.status.code(), Some(0), "{args:?}: {}", said(&o));
+            let text = said(&o);
+            assert!(text.contains("RUNTIME_CAPABILITY_MISSING"), "{text}");
+        }
+        assert!(w.starts("up").is_empty(), "upstream was started");
+        assert_eq!(
+            w.starts("cod").len(),
+            1,
+            "the running runtime was restarted"
+        );
+        w.healthy().await;
+    }
 }

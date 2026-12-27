@@ -5,6 +5,7 @@
 //! a name has the capability. There is no code here for start, health or lifecycle: that build
 //! runs as any llama.cpp build does. Its bench and trace executables are the runtime's own
 //! `bench` and `moe_trace` keys, and its env names are rows of the parameter registry.
+use super::capability::{CapabilitySet, Provenance};
 use super::capability_help::{HelpOption, choices_of, live_option};
 
 /// `(present, variant, evidence)` of one capability.
@@ -20,6 +21,8 @@ pub(crate) const DEFAULT_ON: &str = "default-on";
 const MTP_TYPE: &str = "draft-mtp";
 const KV_TYPE_FLAGS: &[&str] = &["--cache-type-k", "--cache-type-v"];
 const TURBO: &str = "turbo";
+/// How the listed spelling of every KV type option starts.
+const KV_TYPE_PREFIX: &str = "cache-type-";
 
 fn absent(why: String) -> Decision {
     (false, None, why)
@@ -105,9 +108,37 @@ pub(super) fn turboquant_kv(opts: &[HelpOption]) -> Decision {
     present(Some(&types.join(",")), &lines)
 }
 
-/// The capability that a value of a profile param needs beyond the param's own.
-pub(crate) fn value_capability(param: &str, value: &toml::Value) -> Option<&'static str> {
-    let kv = matches!(param, "cache_type_k" | "cache_type_v");
-    let turbo = value.as_str().is_some_and(|v| v.starts_with(TURBO));
-    (kv && turbo).then_some("turboquant_kv")
+/// Why a value of the setting `key` needs more than this build has: `None` when it may go to
+/// the runtime. `key` is a flag without its dashes (any spelling) or an env name, as a router
+/// preset takes it; the parsed help says which option it is. A `turbo*` KV type, of the model or
+/// of the draft, is taken only when the help lists that value for that option, or when an
+/// override says that the build has the types. The answer never holds the value.
+pub(crate) fn value_refused(
+    caps: &CapabilitySet,
+    key: &str,
+    value: &str,
+) -> Option<(&'static str, ValueProblem)> {
+    if !value.starts_with(TURBO) {
+        return None;
+    }
+    let option = caps.preset_key(key).map_or(key, |k| k.listed.as_str());
+    if !option.starts_with(KV_TYPE_PREFIX) {
+        return None;
+    }
+    let capability = "turboquant_kv";
+    let Some(c) = caps.get(capability).filter(|c| c.present) else {
+        return Some((capability, ValueProblem::NoCapability));
+    };
+    let listed = caps
+        .choices(&format!("--{option}"))
+        .is_some_and(|types| types.iter().any(|t| t == value));
+    (!listed && c.provenance != Provenance::Override)
+        .then_some((capability, ValueProblem::NotListed))
+}
+
+/// Which of the two reasons refused a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ValueProblem {
+    NoCapability,
+    NotListed,
 }

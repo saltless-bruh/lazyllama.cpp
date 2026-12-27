@@ -86,7 +86,7 @@ pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, S
     if router && i.main_cfg.router_ini.is_some() {
         return Err(SwitchError::OperatorPreset);
     }
-    validate::profile(p, &caps, mode(router))?;
+    validate::profile_on(p, cfg.runtimes.get(&p.runtime), &caps, mode(router))?;
     let unit = i.unit_for(&p.runtime, Some(id)).map_err(refuse)?;
     i.preflight_unit(&unit, &caps).map_err(refuse)?;
     let resolved = i.resolve_with(id, &caps)?;
@@ -134,7 +134,8 @@ pub async fn prepare_runtime(i: &Arc<Instances>, runtime: &str) -> Result<Prepar
         .iter()
         .filter(|(_, p)| p.runtime == runtime && p.serve)
     {
-        validate::profile(p, &facts.caps, mode(router)).map_err(|mut e| {
+        let def = cfg.runtimes.get(runtime);
+        validate::profile_on(p, def, &facts.caps, mode(router)).map_err(|mut e| {
             for r in &mut e.reasons {
                 *r = format!("profile {id:?}: {r}");
             }

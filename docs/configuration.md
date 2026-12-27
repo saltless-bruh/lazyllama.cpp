@@ -164,6 +164,12 @@ not started, and the error names every such param (`RUNTIME_CAPABILITY_MISSING`)
 A switch whose `false` writes no flag (`mlock`, `no_mmap`, `jinja`, `cont_batching`, `ctx_shift`)
 cannot turn off a feature that the runtime has on by default. The tuner cannot turn these off.
 
+A `turbo*` KV type needs `turboquant_kv` however it reaches the runtime: the two typed params,
+the draft KV type flags in `extra_args`, the runtime's `preset_globals` (router mode), and the
+`LLAMA_ARG_*` env of the runtime or the profile. The help of the runtime must list the value for
+that option. An override of `turboquant_kv` to `true` takes the list's place. The refusal is
+`RUNTIME_CAPABILITY_MISSING`, before a process starts or stops.
+
 | Key | Type | Default | Allowed | Applies by | Flag and meaning |
 |---|---|---|---|---|---|
 | `profiles.<id>.ctx_size` | integer | unset | `0` or more | model reload | `--ctx-size`: context size |

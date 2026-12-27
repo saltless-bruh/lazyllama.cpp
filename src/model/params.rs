@@ -213,6 +213,17 @@ pub fn baseline_gaps(
     runtime_env: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(&'static str, String)> {
     let mut gaps = Vec::new();
+    for (var, value) in runtime_env {
+        let Some(spec) = env_optimization(var, caps) else {
+            continue;
+        };
+        // the value that switches it off is no gap
+        let off = spec.optimization.map(|o| o.off);
+        if !matches!(off, Some(OffValue::Value(v)) if v == value) {
+            let why = format!("the runtime's own env sets {var}; remove it there");
+            gaps.push((spec.name, why));
+        }
+    }
     for spec in PARAMS {
         let Some(opt) = &spec.optimization else {
             continue;
@@ -257,6 +268,26 @@ pub fn baseline_gaps(
     gaps
 }
 
+/// The optimization that the env name `var` turns on: the help gives the option that the name
+/// belongs to, and the registry says which optimization has that option.
+fn env_optimization(var: &str, caps: &CapabilitySet) -> Option<&'static ParamSpec> {
+    let listed = format!("--{}", caps.preset_key(var)?.listed);
+    PARAMS.iter().find(|spec| {
+        let Some(opt) = &spec.optimization else {
+            return false;
+        };
+        let own = match spec.flag {
+            FlagSpec::Flag(f) => f == listed,
+            FlagSpec::Variant(cap) => VARIANT_FLAGS
+                .iter()
+                .any(|(c, s)| *c == cap && s.iter().any(|(f, _)| *f == listed)),
+            FlagSpec::Env(_) => false,
+        };
+        // the off switch of a default-on feature turns nothing on
+        !matches!(opt.off, OffValue::Flag(_)) && (own || spec.aliases.contains(&listed.as_str()))
+    })
+}
+
 /// A copy of the profile with every optimization off (REQ-PROF-006). A feature the runtime has
 /// on by default gets its explicit off switch in `extra_args`, when the capability variant says
 /// it is on by default. Deriving from a baseline returns the same profile.
@@ -293,5 +324,7 @@ pub fn derive_baseline(p: &Profile, caps: &CapabilitySet) -> Profile {
             FlagSpec::Flag(_) | FlagSpec::Variant(_) => {}
         }
     }
+    out.process_env
+        .retain(|var, _| env_optimization(var, caps).is_none());
     out
 }

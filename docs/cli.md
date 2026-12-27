@@ -132,6 +132,8 @@ With `router_ini` set, your INI holds the model settings, so `profile apply` is 
 `profile derive-baseline` needs a v2 config. It adds `[profiles.<new>]` at the end of the
 config file, with every optimization off, after a numbered backup, and reloads the config. An
 ID in use (ignoring case) and a profile with a secret-looking `process_env` name are refused.
+It removes the `LLAMA_ARG_*` variables of the profile that turn an optimization on, and lists
+one that the runtime's `env` sets in `not_expressed`.
 It works in both modes. In external mode the off switches follow the capabilities of the
 configured binary, which may not be what the unit runs; if that binary cannot be probed, the
 command exits 5 with the probe's reason and writes nothing.

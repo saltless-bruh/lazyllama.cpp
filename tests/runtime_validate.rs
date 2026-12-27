@@ -447,6 +447,7 @@ fn meta(model: &Path, server: &Path, serve: bool) -> ProfileMeta {
         serve,
         server: Some(server.to_path_buf()),
         files_authoritative: true,
+        runtime: None,
         profile: None,
     }
 }

@@ -46,7 +46,8 @@ fn command_line(cfg: &ConfigV2, job: &Job) -> Result<Argv, ValidateError> {
     } else {
         ServeMode::Single
     };
-    let args = validate::profile(p, caps, mode).map_err(refuse)?;
+    let def = cfg.runtimes.get(&job.runtime);
+    let args = validate::profile_on(p, def, caps, mode).map_err(refuse)?;
     if !router {
         let model = p.model.to_string_lossy().into_owned();
         let argv = move |port| {

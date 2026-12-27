@@ -126,7 +126,8 @@ pub(super) async fn check_change(
     } else {
         ServeMode::Single
     };
-    validate::profile(&profile, &caps, mode).map_err(|e| api_error(e.into()))?;
+    let def = cfg.runtimes.get(&profile.runtime);
+    validate::profile_on(&profile, def, &caps, mode).map_err(|e| api_error(e.into()))?;
     let oracle = consult(ctx, id).await?;
     let resident = i.holds(id).await.map_err(|e| {
         ApiError::new(

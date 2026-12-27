@@ -52,6 +52,7 @@ pub fn profile() -> ProfileMeta {
         serve: true,
         server: None,
         files_authoritative: false,
+        runtime: None,
         profile: None,
     }
 }

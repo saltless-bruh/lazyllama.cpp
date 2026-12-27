@@ -67,6 +67,8 @@ impl Instances {
         self.shared
             .capabilities
             .publish(&unit.runtime, caps.clone());
+        // the runtime's own settings and the env of this unit, before anything is written
+        self.check_unit_settings(cfg, unit, &caps)?;
         let ini = if caps.has("native_router") {
             self.router_preset(cfg, unit, &caps)?
         } else {
@@ -111,10 +113,33 @@ impl Instances {
                 .get(id)
                 .cloned()
                 .ok_or_else(|| StartError::Unit(format!("unknown profile {id:?}")))?;
-            let args = validate::profile(&p, caps, ServeMode::Single)?;
+            let def = cfg.runtimes.get(&unit.runtime);
+            let args = validate::profile_on(&p, def, caps, ServeMode::Single)?;
             single_model_args(&p.model.to_string_lossy(), id, &args.args, port, &key_file)
         };
         Ok(argv.into_iter().map(Into::into).collect())
+    }
+
+    /// What reaches the process of `unit` whatever the profiles of its group say: the env it
+    /// is started with and the runtime's preset globals, judged as a profile's settings are.
+    fn check_unit_settings(
+        &self,
+        cfg: &ConfigV2,
+        unit: &ResidentUnit,
+        caps: &CapabilitySet,
+    ) -> Result<(), StartError> {
+        let mode = match (caps.has("native_router"), &self.main_cfg.router_ini) {
+            (true, None) => ServeMode::Router,
+            _ => ServeMode::Single, // no generated preset: the globals reach nothing
+        };
+        let profile = unit.profile.as_deref().and_then(|id| cfg.profiles.get(id));
+        let process_env = profile
+            .filter(|p| p.runtime == unit.runtime)
+            .map(|p| p.process_env.clone())
+            .unwrap_or_default();
+        let def = cfg.runtimes.get(&unit.runtime);
+        validate::runtime_settings(def, process_env, caps, mode)?;
+        Ok(())
     }
 
     /// The profiles of the unit's env group, each resolved against `caps`. A setting the
@@ -139,7 +164,8 @@ impl Instances {
             if env.hash() != unit.env_hash {
                 continue; // another env group: it gets its own preset and its own start
             }
-            let a = validate::profile(p, caps, ServeMode::Router).map_err(|mut e| {
+            let def = cfg.runtimes.get(&unit.runtime);
+            let a = validate::profile_on(p, def, caps, ServeMode::Router).map_err(|mut e| {
                 for reason in &mut e.reasons {
                     *reason = format!("profile {id:?}: {reason}");
                 }
@@ -168,6 +194,7 @@ impl Instances {
         unit: &ResidentUnit,
         caps: &CapabilitySet,
     ) -> Result<(), StartError> {
+        self.check_unit_settings(cfg, unit, caps)?;
         if caps.has("native_router") {
             if self.main_cfg.router_ini.is_none() {
                 self.group_args(cfg, unit, caps)?;
@@ -185,7 +212,8 @@ impl Instances {
             .get(id)
             .cloned()
             .ok_or_else(|| StartError::Unit(format!("unknown profile {id:?}")))?;
-        validate::profile(&p, caps, ServeMode::Single)?;
+        let def = cfg.runtimes.get(&unit.runtime);
+        validate::profile_on(&p, def, caps, ServeMode::Single)?;
         Ok(())
     }
 
