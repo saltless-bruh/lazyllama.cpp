@@ -13,6 +13,12 @@ pub const DEFAULT_CONTROL_PORT: u16 = 8765;
 pub const DEFAULT_UPSTREAM_PORT: u16 = 8080;
 /// §6 default for `max_body_bytes` (32 MiB); consumed by the proxy body limit (REQ-PRX-017).
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 33_554_432;
+/// How much of a refused, over-limit body is still read and thrown away, so that a client which
+/// reads only after it has sent all gets its 413 and not a broken pipe (REQ-PRX-017/AC1): four
+/// times the default limit.
+pub const REFUSED_BODY_DRAIN_BYTES: u64 = 4 * DEFAULT_MAX_BODY_BYTES;
+/// The longest time that such a body is read for, so that a slow client cannot hold the request.
+pub const REFUSED_BODY_DRAIN_MS: u64 = 10_000;
 /// §6 `shutdown_grace_ms`: how long in-flight requests may finish after SIGTERM (REQ-PRX-012).
 pub const SHUTDOWN_GRACE_MS: u64 = 30_000;
 /// §6 `timeouts.health_probe_ms`: one runtime `/health` probe (REQ-RT-016).

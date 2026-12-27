@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- A request over the size limit could get a broken pipe or a reset connection instead of its 413.
+  The daemon now reads the rest of a refused body, up to 128 MiB and 10 s, stores none of it and
+  then answers.
 - `profile derive-baseline` kept a `LLAMA_ARG_*` variable of the profile that turns an
   optimization on. It now removes it, and lists one that the runtime's `env` sets in
   `not_expressed`.

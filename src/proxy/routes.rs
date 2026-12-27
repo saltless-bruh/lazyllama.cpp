@@ -19,6 +19,7 @@ use super::envelope::{EnvelopeJson, EnvelopeQuery, oracle_rejected};
 use super::health::{h_health, h_status};
 use super::helper_routes::{h_embeddings, h_rerank};
 use super::openai::{h_chat, h_models, h_not_supported};
+use super::refused_body;
 use super::streaming::{self, RequestId};
 use crate::error::{ApiError, ErrorCode};
 use crate::events::Event;
@@ -154,12 +155,14 @@ pub fn router_with_admin(
     if let Some(admin) = admin {
         r = r.merge(admin);
     }
-    Ok(r.layer(axum::middleware::from_fn_with_state(
-        auth,
-        crate::auth::middleware,
-    ))
-    // Outermost (added last): the id exists before auth runs, so every envelope carries it.
-    .layer(axum::middleware::from_fn(streaming::request_id_middleware)))
+    // inside the auth layer: only the body of an accepted request is read on
+    Ok(r.layer(axum::middleware::from_fn(refused_body::middleware))
+        .layer(axum::middleware::from_fn_with_state(
+            auth,
+            crate::auth::middleware,
+        ))
+        // Outermost (added last): the id exists before auth runs, so every envelope carries it.
+        .layer(axum::middleware::from_fn(streaming::request_id_middleware)))
 }
 
 /// The full app (auth, request ids, routes) over `api`, logging auth decisions to its event channel.

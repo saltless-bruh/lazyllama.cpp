@@ -28,6 +28,7 @@ pub mod inflight;
 pub mod keys;
 mod openai;
 mod redact;
+mod refused_body;
 mod routes;
 pub mod streaming;
 #[cfg(test)]
