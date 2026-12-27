@@ -212,7 +212,7 @@ impl App {
         self.history_index = self.console_history.len();
         self.console_input =
             r#"{"model": "None", "messages": [{"role": "user", "content": "ping"}]}"#.to_string();
-        self.console_cursor = 69;
+        self.console_cursor = self.console_input.chars().count();
         self.last_api_result = "Ready. Press 'i' to focus console, Enter to fire.".to_string();
     }
 

@@ -134,6 +134,20 @@ mod tests {
         app
     }
 
+    /// The first edit of the placeholder text, before anything else has set the input.
+    #[test]
+    fn route_key_console_edits_the_placeholder_of_a_new_app() {
+        let mut app = app();
+        app.console_focused = true;
+        let placeholder = app.console_input.clone();
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(app.console_input, format!("{placeholder}x"));
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(app.console_input, &placeholder[..placeholder.len() - 1]);
+        assert_eq!(app.console_cursor, app.console_input.chars().count());
+    }
+
     fn proc(pid: u32, name: &str) -> ProcessInfo {
         ProcessInfo {
             pid,

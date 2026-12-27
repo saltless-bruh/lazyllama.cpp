@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- The TUI no longer panics on the first edit of the console's placeholder text.
 - A request whose `model` is not a string no longer builds that value in memory before it is
   refused.
 - A config reload could let one request pass without a credential: the key table and
