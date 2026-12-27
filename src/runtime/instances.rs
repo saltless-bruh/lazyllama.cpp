@@ -153,7 +153,7 @@ impl Instances {
     }
 
     /// Fires at the next operator stop.
-    pub(super) fn stop_signal(&self) -> watch::Receiver<u64> {
+    pub(crate) fn stop_signal(&self) -> watch::Receiver<u64> {
         self.stops.subscribe()
     }
 

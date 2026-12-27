@@ -26,6 +26,7 @@ mod health;
 mod helper_routes;
 pub mod inflight;
 pub mod keys;
+mod load_task;
 mod openai;
 mod redact;
 mod refused_body;
@@ -102,6 +103,8 @@ pub struct ControlApi {
     load_budget: std::time::Duration,
     /// Managed mode: the models this daemon loaded, shared with the runtime's reconcile.
     loaded: Option<crate::runtime::router::LoadedModels>,
+    /// Managed mode: counts the operator's stops; a load under way ends at the next one.
+    stops: Option<tokio::sync::watch::Receiver<u64>>,
 }
 
 /// The managed runtime as the proxy sees it.
@@ -157,6 +160,7 @@ impl ControlApi {
             upstream_ready: None,
             load_budget: std::time::Duration::from_millis(crate::config::MODEL_LOAD_MS),
             loaded: None,
+            stops: None,
         })
     }
 
@@ -175,6 +179,12 @@ impl ControlApi {
     ) -> Self {
         self.ensure_lock = lock;
         self.in_flight = in_flight;
+        self
+    }
+
+    /// End a load under way when the operator stops the runtime.
+    pub(crate) fn operator_stops(mut self, rx: tokio::sync::watch::Receiver<u64>) -> Self {
+        self.stops = Some(rx);
         self
     }
 
@@ -258,11 +268,6 @@ impl ControlApi {
                 crate::config::MODEL_LOAD_MS
             )),
         }
-    }
-
-    async fn emit(&self, ev: Event) {
-        // ignored: send fails only when the event receiver is gone (shutting down), so there is no one left to tell
-        let _ = self.tx.send(ev).await;
     }
 
     fn infer_endpoint(&self) -> String {

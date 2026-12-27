@@ -28,6 +28,11 @@ All notable changes to this project are documented here. The format follows
   the group on a stream that the runtime does not hold.
 - A runtime start whose caller gave up could leave its guard and runtime running, untracked,
   until the daemon ended. That guard is now ended.
+- A client that closed its connection during a model load released the load lock while the
+  router still loaded, so a second load or a runtime switch could start beside it. The load now
+  keeps the lock until it ends, or until the runtime is stopped or goes down.
+- A request whose client left while it waited for the load lock, on `GET /v1/ensure/stream`,
+  still loaded its model later. It now leaves the queue.
 - A request over the size limit could get a broken pipe or a reset connection instead of its 413.
   The daemon now reads the rest of a refused body, up to 128 MiB and 10 s, stores none of it and
   then answers.

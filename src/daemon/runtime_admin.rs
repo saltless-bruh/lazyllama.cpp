@@ -44,7 +44,9 @@ pub(super) fn bind_runtime(
     }
     if let Some(i) = rt.instances() {
         reload.attach_instances(i.clone());
-        api = api.gate(i.ensure_lock(), i.in_flight());
+        api = api
+            .gate(i.ensure_lock(), i.in_flight())
+            .operator_stops(i.stop_signal());
     }
     api
 }
