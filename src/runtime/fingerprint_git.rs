@@ -1,6 +1,7 @@
 //! Git facts of a runtime's source tree, read from the files of its `.git` (REQ-RT-006). No
 //! `git` process runs and nothing is written (INV-12). A fact that cannot be read is `None`
 //! with the reason, and a credential in a remote URL is dropped before it is stored.
+use super::capability_help::{version_parts, version_value};
 use super::fingerprint::Sourced;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -246,13 +247,9 @@ fn clean_url(url: &str, source: String) -> Sourced<String> {
     }
 }
 
-/// The commit that the binary names in `--version`: `version: 9105 (8cef8201a)`.
+/// The commit that the binary names in `--version`, in either form of the version line.
 fn reported_commit(version: &str) -> Option<&str> {
-    let line = version
-        .lines()
-        .map(str::trim)
-        .find(|l| l.starts_with("version:"))?;
-    let hash = line.rsplit_once('(')?.1.split(')').next()?;
+    let (_, hash) = version_parts(version_value(version)?)?;
     // git abbreviates to seven digits or more; `unknown` and a bare number are no commit
     (hash.len() >= 7 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
 }

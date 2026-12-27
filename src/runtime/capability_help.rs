@@ -4,6 +4,7 @@
 //! the searched flag, decides nothing. An option that the build marks as removed is recorded
 //! as removed and never counts as supported.
 use super::capability::{Capability, CapabilitySet, PresetKey, Provenance};
+use super::fork_caps::{self, Decision};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A line that starts an option is indented less than this; the runtime indents the
@@ -13,7 +14,7 @@ const HEADER_MAX_INDENT: usize = 16;
 const REMOVED_MARK: &str = "has been removed";
 
 /// One option of the help: its flags and everything the help says about it.
-struct HelpOption {
+pub(super) struct HelpOption {
     flags: Vec<String>,
     /// The first line, trimmed: the evidence for a capability that this option decides.
     line: String,
@@ -22,6 +23,14 @@ struct HelpOption {
 }
 
 impl HelpOption {
+    pub(super) fn line(&self) -> &str {
+        &self.line
+    }
+
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
     fn removed(&self) -> bool {
         self.text.contains(REMOVED_MARK)
     }
@@ -108,13 +117,9 @@ enum Rule {
     All(&'static [&'static str]),
     /// Any listed flag has a live option; the variant, when there is one, belongs to the flag.
     Any(&'static [(&'static str, Option<&'static str>)]),
-    /// No spelling is verified against a captured help yet: never detected from help, so only
-    /// `capability_overrides` can set it (INV-02). The text is the evidence.
-    Unverified(&'static str),
+    /// The options need more than their names read: a value list or a default.
+    Read(fn(&[HelpOption]) -> Decision),
 }
-
-/// The evidence of a capability whose spelling no captured help shows (OQ-02 is README-derived).
-const UNVERIFIED: &str = "no fixture-verified spelling; T4.13";
 
 /// Appendix C: the capabilities a help text decides.
 const RULES: &[(&str, Rule)] = &[
@@ -139,11 +144,14 @@ const RULES: &[(&str, Rule)] = &[
     ),
     ("alias", Rule::Any(&[("--alias", None)])),
     ("api_key", Rule::Any(&[("--api-key", None)])),
-    ("moe_cache", Rule::Unverified(UNVERIFIED)),
-    ("moe_cache_profile", Rule::Unverified(UNVERIFIED)),
-    ("mtp", Rule::Unverified(UNVERIFIED)),
-    ("async_cpu_split", Rule::Unverified(UNVERIFIED)),
-    ("turboquant_kv", Rule::Unverified(UNVERIFIED)),
+    ("moe_cache", Rule::Read(fork_caps::moe_cache)),
+    (
+        "moe_cache_profile",
+        Rule::Any(&[("--moe-cache-profile", None)]),
+    ),
+    ("mtp", Rule::Read(fork_caps::mtp)),
+    ("async_cpu_split", Rule::Read(fork_caps::async_cpu_split)),
+    ("turboquant_kv", Rule::Read(fork_caps::turboquant_kv)),
     (
         "embedding",
         Rule::Any(&[("--embedding", None), ("--embeddings", None)]),
@@ -154,12 +162,12 @@ const RULES: &[(&str, Rule)] = &[
     ),
 ];
 
-fn live_option<'a>(opts: &'a [HelpOption], flag: &str) -> Option<&'a HelpOption> {
+pub(super) fn live_option<'a>(opts: &'a [HelpOption], flag: &str) -> Option<&'a HelpOption> {
     opts.iter().find(|o| !o.removed() && o.lists(flag))
 }
 
 /// `(present, variant, evidence)` of one rule.
-fn decide(rule: &Rule, opts: &[HelpOption]) -> (bool, Option<String>, String) {
+fn decide(rule: &Rule, opts: &[HelpOption]) -> Decision {
     match rule {
         Rule::All(flags) => {
             let found: Vec<Option<&HelpOption>> =
@@ -188,13 +196,26 @@ fn decide(rule: &Rule, opts: &[HelpOption]) -> (bool, Option<String>, String) {
                 format!("the help lists no option {}", names.join(" or ")),
             )
         }
-        Rule::Unverified(why) => (false, None, (*why).to_string()),
+        Rule::Read(read) => read(opts),
     }
 }
 
-/// The values that the help gives for an option: `[a|b]` or `{a,b}` after its flags, else the
-/// list after `allowed values:`. A placeholder such as `N` or `<a|b>` text is not a list.
-fn choices_of(o: &HelpOption) -> Vec<String> {
+/// The text at `from` and, while it ends in a list separator or is empty, the lines after it.
+fn whole_list<'a>(from: &str, mut rest: impl Iterator<Item = &'a str>) -> String {
+    let mut out = from.trim().to_string();
+    while out.is_empty() || out.ends_with(',') {
+        match rest.next() {
+            Some(l) => out.push_str(l.trim()),
+            None => break,
+        }
+    }
+    out.trim_end_matches(',').to_string()
+}
+
+/// The values that the help gives for an option: `[a|b]`, `{a,b}` or `a,b` after its flags,
+/// else the list after `allowed values:`. A list may run over several lines. A placeholder such
+/// as `N`, `N0,N1,...` or `<a|b>` text is not a list.
+pub(super) fn choices_of(o: &HelpOption) -> Vec<String> {
     let value = |part: &str| {
         let v = part.trim().trim_matches('\'');
         let plain = !v.is_empty()
@@ -208,24 +229,33 @@ fn choices_of(o: &HelpOption) -> Vec<String> {
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default()
     };
+    // a list with no brackets: only lower-case names, so that `N0,N1,...` is not one
+    let bare = |t: &str| -> Option<Vec<String>> {
+        let name = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-,".contains(c);
+        (t.contains(',') && t.chars().all(name)).then(|| {
+            let whole = whole_list(t, o.text.lines().skip(1));
+            list(&whole, ',')
+        })
+    };
     let head = o
         .line
         .split_whitespace()
         .find(|t| !is_flag(t.trim_end_matches(',')));
-    let bracketed = head.and_then(|t| {
+    let listed = head.and_then(|t| {
         let square = t.strip_prefix('[').and_then(|t| t.strip_suffix(']'));
         let curly = t.strip_prefix('{').and_then(|t| t.strip_suffix('}'));
         square
             .map(|t| list(t, '|'))
             .or_else(|| curly.map(|t| list(t, ',')))
+            .or_else(|| bare(t))
     });
-    if let Some(found) = bracketed.filter(|v| v.len() > 1) {
+    if let Some(found) = listed.filter(|v| v.len() > 1) {
         return found;
     }
-    o.text
-        .lines()
+    let mut lines = o.text.lines();
+    lines
         .find_map(|l| l.split_once("allowed values:"))
-        .map(|(_, rest)| list(rest.trim().trim_end_matches(','), ','))
+        .map(|(_, rest)| list(&whole_list(rest, lines), ','))
         .unwrap_or_default()
 }
 
@@ -240,13 +270,31 @@ fn flag_choices(opts: &[HelpOption]) -> BTreeMap<String, Vec<String>> {
     out
 }
 
-/// The build line of `--version`: `version: 9105 (8cef8201a)` gives `9105 (8cef8201a)`.
-fn build_line(version: &str) -> Option<String> {
+/// The build number and the commit of a `version:` line, in either form that a capture shows:
+/// `9105 (8cef8201a)` or `0.3.0-dev (build 10818, commit 27c54b4bb)`.
+pub(super) fn version_parts(version: &str) -> Option<(&str, &str)> {
+    let (name, inside) = version.strip_suffix(')')?.rsplit_once('(')?;
+    let (build, commit) = match inside.strip_prefix("build ") {
+        Some(rest) => rest.split_once(", commit ")?,
+        None => (name.trim(), inside),
+    };
+    let number = !build.is_empty() && build.bytes().all(|b| b.is_ascii_digit());
+    (number && !commit.is_empty()).then_some((build, commit))
+}
+
+/// What follows `version:` on its line of the `--version` text.
+pub(super) fn version_value(version: &str) -> Option<&str> {
     version
         .lines()
         .find_map(|l| l.trim().strip_prefix("version:"))
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+        .map(str::trim)
+}
+
+/// The build line of `--version`, when it has one of the two known forms.
+fn build_line(version: &str) -> Option<String> {
+    version_value(version)
+        .filter(|v| version_parts(v).is_some())
+        .map(str::to_string)
 }
 
 /// The capabilities that a help text decides, with the help line as evidence. A capability

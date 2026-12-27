@@ -17,11 +17,10 @@ flash_attention = "on"                     # TP §10; a string: "on", "off" or "
 # measurement (TP §24). BP §10 gives no such value: you can remove the line to follow it.
 n_cpu_moe = 99
 
-# The rest of TP §10 waits for the capture of the Codacus runtime (T4.13). No probe reports
-# these capabilities yet, and the daemon refuses to start a runtime with a profile whose
-# capability it does not have (capability_overrides: docs/configuration.md).
-# moe_cache_capacity = 88                  # TP §10 (moe_cache_slots). Do not set it: this
-#                                          # version has no flag for it and refuses the start.
+# The rest of TP §10 is not enabled here: it has not been measured on the reference host. The
+# daemon refuses to start a runtime with a profile whose capability it does not have
+# (docs/runtimes.md, "Capabilities").
+# moe_cache_capacity = 88                  # TP §10 (moe_cache_slots); needs moe_cache
 # moe_cache_profile = "/path/to/qwen36-agent.csv"   # TP §10; needs moe_cache_profile
 # spec_type = "draft-mtp"                  # TP §10 (mtp) and §19; needs mtp
 # async_cpu = true                         # TP §10; needs async_cpu_split

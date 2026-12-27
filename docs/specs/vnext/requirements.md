@@ -1,6 +1,6 @@
 # LazyLlama vNext — Requirements Specification
 
-> **Spec:** `lazyllama-vnext` · **File:** `requirements.md` · **Revision:** r2.11 · **Date:** 2026-12-14
+> **Spec:** `lazyllama-vnext` · **File:** `requirements.md` · **Revision:** r2.12 · **Date:** 2026-12-27
 > **Baseline code:** `saltless-bruh/saltnitor` @ `c89f278` (`master`) · **Work branch:** `vnext`
 > **Sources:** **[BP]** `SALTNITOR_VNEXT_BLUEPRINT.md` · **[TP]** *Technical Proposal — Saltnitor Qwen MoE Runtime, Tuning Laboratory, and Remote Agent Server*
 > **Companion:** `tasks.md` — the work queue. This file is the contract every task is checked against.
@@ -172,7 +172,7 @@ These are BP §30 design rules plus TP principles, restated so they can be check
 | ID | Question | Status / default |
 |---|---|---|
 | OQ-01 | DeepSeek Harness provider config | **Resolved (research):** `deepseek-ai/deepseek-harness`; custom provider in `$DSH_HOME/settings.yaml` with `api: openai-completions`, `baseURL`, `apiKeyEnv`, `models`; model discovery uses `GET /models` relative to `baseURL`. Re-verify against current docs in T9.6. |
-| OQ-02 | Exact Codacus names | **Partly resolved (perf README, Sep 2026):** `--moe-cache-slots`, `--moe-cache-profile`, `llama-moe-trace` with `MOE_TRACE_OUT`, merge by concatenation, `--spec-type draft-mtp`, `--no-sched-async-cpu` (async is **on by default**), env `GGML_CUDA_REGISTER_HOST`, `GGML_SCHED_PREFETCH_EXPERTS`. A README is not the binary: fixtures from the actual build stay authoritative (REQ-RT-005). |
+| OQ-02 | Exact Codacus names | **Partly resolved (capture of build 27c54b4bb, 2026-12-26):** the capture confirms `--moe-cache-slots`, `--moe-cache-profile`, the `llama-moe-trace` executable, `--spec-type draft-mtp`, `--no-sched-async-cpu` (async is **on by default**) and the `turbo2`, `turbo3`, `turbo4` KV types. **Open, in no captured file:** `MOE_TRACE_OUT`, `GGML_CUDA_REGISTER_HOST`, `GGML_SCHED_PREFETCH_EXPERTS`. Trace merge by concatenation has the `perf` README as its only source. A README is not the binary: fixtures from the actual build stay authoritative (REQ-RT-005). |
 | OQ-03 | Oracle accuracy targets (§6) | Proposed values stand until G5 |
 | OQ-04 | Soak and sustained-use durations (§6) | Proposed values stand |
 | OQ-05 | Tailscale Serve (HTTPS + identity headers) instead of a direct tailnet bind | Direct bind; Serve deferred |
@@ -1811,3 +1811,4 @@ Server-level flags (`--host`, `--port`, `--api-key`, `--models-max`, `--no-model
 | r2.9 | 2026-12-11 | CR-14 (operator-approved): REQ-CFG-009/AC2 — profile IDs keep their case (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) and must be unique ignoring ASCII case; REQ-CFG-014/AC2 — helper IDs use the same pattern and case-insensitive uniqueness against profiles and helpers. Keeps REQ-MIG-007/AC1, REQ-CFG-010/AC2 and T4.12 as written. No IDs added, retired or reused. |
 | r2.10 | 2026-12-11 | CR-15 (operator-approved): project renamed Saltnitor → LazyLlama (repo `lazyllama.cpp`, binary `lazyllama`); DEC-15 and every product-owned path, env var, unit, file prefix and the spec ID (`lazyllama-vnext`) renamed in place; history (Appendix I, BD-*, baseline references, source file names, the `sk-saltnitor-2026` literal) kept. New REQ-MIG-008 (old-name fallback until v1.0); `tasks.md`: new T4.20. |
 | r2.11 | 2026-12-14 | CR-16 (operator-approved, option A): REQ-RT-008/AC1 kept; protected fixture `tests/fixtures/runtimes/fake-a/help.txt` gains the `--ubatch-size` line from the upstream 8cef8201a capture. CR-17 (operator-approved, option A): REQ-PROF-010/AC1 clarified — the model-file check applies to managed runtimes only; external mode does not judge model files. |
+| r2.12 | 2026-12-27 | CR-18 (operator-approved): OQ-02 rewritten from the capture of Codacus build 27c54b4bb: confirmed names, open names (`MOE_TRACE_OUT`, two env names) and the README-only source of the trace merge. No AC, REQ or ID changed. |

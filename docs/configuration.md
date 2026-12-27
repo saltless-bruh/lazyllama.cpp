@@ -176,8 +176,8 @@ cannot turn off a feature that the runtime has on by default. The tuner cannot t
 | `profiles.<id>.threads_batch` | integer | unset | `-1` (auto) or more | model reload | `--threads-batch` |
 | `profiles.<id>.parallel` | integer | unset | `-1` (auto) or more | model reload | `--parallel`: request slots |
 | `profiles.<id>.flash_attention` | string | unset | a value of the help, such as `on`, `off`, `auto` | model reload | `--flash-attn`. A boolean is refused |
-| `profiles.<id>.cache_type_k` | string | unset | a value of the help | model reload | `--cache-type-k`: KV type of the keys |
-| `profiles.<id>.cache_type_v` | string | unset | a value of the help | model reload | `--cache-type-v`: KV type of the values |
+| `profiles.<id>.cache_type_k` | string | unset | a value of the help | model reload | `--cache-type-k`: KV type of the keys. A `turbo*` type needs `turboquant_kv` |
+| `profiles.<id>.cache_type_v` | string | unset | a value of the help | model reload | `--cache-type-v`: KV type of the values. A `turbo*` type needs `turboquant_kv` |
 | `profiles.<id>.mlock` | boolean | unset | `true`, `false` | model reload | `--mlock` when `true` |
 | `profiles.<id>.no_mmap` | boolean | unset | `true`, `false` | model reload | `--no-mmap` when `true` |
 | `profiles.<id>.jinja` | boolean | unset | `true`, `false` | model reload | `--jinja` when `true`. Needs `jinja` |
@@ -189,14 +189,14 @@ cannot turn off a feature that the runtime has on by default. The tuner cannot t
 | `profiles.<id>.draft_max` | integer | unset | `0` or more | model reload | `--draft-max`. Needs `draft_model` |
 | `profiles.<id>.draft_min` | integer | unset | `0` or more | model reload | `--draft-min`. Needs `draft_model` |
 | `profiles.<id>.spec_type` | string | unset | a value of the help | model reload | `--spec-type`: speculative decoding. Needs `mtp` |
-| `profiles.<id>.moe_cache_capacity` | integer | unset | `0` or more | model reload | Expert cache size, capability `moe_cache`. No flag spelling is chosen for it yet (T4.13): a profile that sets it is refused |
+| `profiles.<id>.moe_cache_capacity` | integer | unset | `0` or more | model reload | `--moe-cache-slots` (experts per layer) or `--moe-cache` (MiB), by the variant of `moe_cache`, which it needs. With the capability from an override the variant is not known, and the profile is refused |
 | `profiles.<id>.moe_cache_profile` | path | unset | a file | model reload | `--moe-cache-profile`. Needs `moe_cache_profile` |
 | `profiles.<id>.async_cpu` | boolean | unset | `true`, `false` | model reload | `false` writes `--no-sched-async-cpu`; `true` writes nothing. Needs `async_cpu_split` |
 | `profiles.<id>.host_register` | boolean | unset | `true`, `false` | runtime restart | `GGML_CUDA_REGISTER_HOST` is set to 1 when `true`. Needs `host_register_env` |
 | `profiles.<id>.expert_prefetch` | boolean | unset | `true`, `false` | runtime restart | `GGML_SCHED_PREFETCH_EXPERTS` is set to 1 when `true`. Needs `expert_prefetch_env` |
 
-No probe reports `moe_cache`, `moe_cache_profile`, `mtp`, `async_cpu_split` or `turboquant_kv`
-yet (T4.13). Only `capability_overrides` can set them.
+The probe reads `moe_cache`, `moe_cache_profile`, `mtp`, `async_cpu_split` and
+`turboquant_kv` from `--help`, see [runtimes](runtimes.md#capabilities).
 
 ## `[helpers.<id>]`
 

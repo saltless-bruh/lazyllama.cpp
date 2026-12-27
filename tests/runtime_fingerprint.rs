@@ -421,7 +421,7 @@ async fn labels_no_captured_binary_prints_are_not_parsed() {
     let version = "version: 1 (abc)\nbuild date: 2026-01-01\nCUDA version: 12.4\nbuilt with GNU 13.3.0 for Linux x86_64\n";
     let caps = from_help(&fixture("upstream/8cef8201a/help.txt"), version);
     let fp = compute("upstream", &def(Some(&t.root), &t.server), caps).await;
-    let why = "not reported by `--version` (no fixture-verified line; T4.13)";
+    let why = "not reported by `--version` (no fixture-verified line)";
     assert!(fp.build_date.value.is_none(), "{:?}", fp.build_date);
     assert_eq!(fp.build_date.source, why);
     assert!(fp.cuda_version.value.is_none(), "{:?}", fp.cuda_version);

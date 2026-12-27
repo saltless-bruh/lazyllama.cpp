@@ -15,5 +15,5 @@ flash_attention = "on"                     # TP §10 and §13; a string: "on", "
 
 # TP §10 writes `moe_cache = false` and `mtp = false`. They are not profile params: a feature is
 # off when its key is absent.
-# The fork can have async CPU overlap on by default. `async_cpu = false` turns it off, but only
-# when the runtime has the async_cpu_split capability, which no probe reports yet (T4.13).
+# The fork has async CPU overlap on by default. `async_cpu = false` turns it off. The runtime
+# needs the async_cpu_split capability; `profile derive-baseline` writes the switch for you.

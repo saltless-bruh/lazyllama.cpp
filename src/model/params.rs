@@ -6,7 +6,7 @@
 use crate::config::Profile;
 use crate::runtime::capability::CapabilitySet;
 
-pub use super::param_table::{PARAMS, PRESET_ONLY_FLAGS, SAMPLER_FLAGS};
+pub use super::param_table::{PARAMS, PRESET_ONLY_FLAGS, SAMPLER_FLAGS, VARIANT_FLAGS};
 
 /// How a param reaches the runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +128,17 @@ pub fn is_preset_only_flag(flag: &str) -> bool {
 /// Is `flag` (as written, without a `=value`) a sampler option?
 pub fn is_sampler_flag(flag: &str) -> bool {
     SAMPLER_FLAGS.contains(&flag)
+}
+
+/// The flag of a `FlagSpec::Variant` param on this runtime: the spelling of the variant that
+/// the probe recorded for `capability`. `None` when the variant is not known.
+pub fn variant_flag(capability: &str, caps: &CapabilitySet) -> Option<&'static str> {
+    let variant = caps.variant(capability)?;
+    let (_, spellings) = VARIANT_FLAGS.iter().find(|(c, _)| *c == capability)?;
+    spellings
+        .iter()
+        .find(|(_, v)| *v == variant)
+        .map(|(flag, _)| *flag)
 }
 
 pub fn lookup(name: &str) -> Option<&'static ParamSpec> {

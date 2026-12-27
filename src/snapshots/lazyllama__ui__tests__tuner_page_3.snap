@@ -15,7 +15,7 @@ Buffer {
         "│  draft_min          default                                          [model reload]              │",
         "│      disabled: needs the draft_model capability, which this runtime does not have (the help li...│",
         "│  spec_type          default                                          [model reload]              │",
-        "│      disabled: needs the mtp capability, which this runtime does not have (no fixture-verified...│",
+        "│      disabled: needs the mtp capability, which this runtime does not have (the help lists no -...│",
         "│                                                                                                  │",
         "│                                                                                                  │",
         "│                                                                                                  │",

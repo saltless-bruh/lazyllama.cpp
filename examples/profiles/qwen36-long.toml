@@ -16,9 +16,9 @@ ctx_size = 65536                           # TP §10
 # 32K and baseline setups. TP §10 writes `kv_quantization = true`, which is not a profile param:
 # the KV types (cache_type_k, cache_type_v) are what you set.
 
-# These wait for the capture of the Codacus runtime (T4.13). No probe reports the capabilities
-# yet, and the daemon refuses a profile whose capability the runtime does not have.
-# moe_cache_capacity = 64                  # TP §10 (moe_cache_slots). Do not set it: this
-#                                          # version has no flag for it and refuses the start.
+# These are not enabled: they have not been measured on the reference host. The daemon refuses
+# a profile whose capability the runtime does not have.
+# moe_cache_capacity = 64                  # TP §10 (moe_cache_slots); needs moe_cache
 # spec_type = "draft-mtp"                  # TP §10 (mtp) and §19; needs mtp
-# A KV compression of the fork (turboquant_kv) has no profile param in this version.
+# A KV compression of the fork (turboquant_kv) is a `turbo*` value of cache_type_k and
+# cache_type_v.

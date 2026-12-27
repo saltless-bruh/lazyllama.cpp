@@ -140,6 +140,10 @@ fn fingerprint_json(f: &Fingerprint, caps: &CapabilitySet) -> Value {
         "binary_sha256": f.server_sha256.value,
         "binary_sha256_source": f.server_sha256.source,
         "build": caps.build(),
+        "build_source": caps.build().map_or(
+            "the --version text has no version line of a known form",
+            |_| "the version line of --version",
+        ),
         "cuda_version": f.cuda_version.value,
         "cuda_source": f.cuda_version.source,
     })

@@ -360,7 +360,7 @@ fn every_registry_flag_without_a_capability_is_listed_by_the_captured_upstream_h
 /// Verifies: REQ-RT-008/AC1
 #[test]
 fn a_variant_param_with_its_capability_overridden_is_not_a_missing_capability() {
-    // `moe_cache_capacity` picks its flag from the capability's variant (T4.13 resolves it).
+    // `moe_cache_capacity` picks its flag from the capability's variant (an override names none).
     // An override says the capability is there; the param is then not a capability error.
     let p = profile(&[("moe_cache_capacity", int(8))], &[]);
     let e = validate::profile(&p, &upstream_caps(), ServeMode::Single).unwrap_err();

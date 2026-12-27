@@ -102,3 +102,19 @@ Proposal (agent recommends A):
 - **B.** Keep the ACs; amend the protected G1 test fixture to create `a.gguf` with GGUF magic.
 Impact: A — one AC clarified; external-mode users see unchanged `/v1/models`. B — one protected test edited; external-mode profiles disappear when LazyLlama cannot see the file the external router loads.
 Status: APPROVED (operator, 2026-12-14 — in session; option A; applied as r2.11)
+
+CR-18 · 2026-12-26 · affects: OQ-02, DEC-17 · found in: T4.13
+Problem: OQ-02 lists Codacus names from the `perf` README. The operator's capture of build 27c54b4bb (`tests/fixtures/runtimes/codacus/27c54b4bb/`) now decides them (REQ-RT-005, REQ-MOE-011). Line numbers are of `llama-server.help.txt`.
+Confirmed:
+- `--moe-cache-slots N`, "number of routed experts per layer to keep resident in GPU memory", default 0 = disabled (lines 140-142). Unit: slots per layer. Env `LLAMA_ARG_MOE_CACHE_SLOTS`.
+- `--moe-cache-profile FNAME`, "routing profile CSV (from llama-moe-trace)" (lines 137-139).
+- `--sched-async-cpu, --no-sched-async-cpu`, "(default: true)" (lines 178-180).
+- `--spec-type` lists `draft-mtp` (line 392).
+- `--cache-type-k` and `--cache-type-v` list `turbo2, turbo3, turbo4` (lines 75-84; the draft types at 243-253).
+- `llama-moe-trace` is an executable of the build (`llama-moe-trace.help.txt`). `llama-bench` takes `--sched-async-cpu <0|1>` (`llama-bench.help.txt` line 60) and has no `--version`.
+Not in the captured help (that does not say they are not in the binary):
+- `MOE_TRACE_OUT`: in none of the captured files. P8 (T8.4, REQ-MOE-003/AC1) needs the trace invocation confirmed by another capture.
+- `GGML_CUDA_REGISTER_HOST`, `GGML_SCHED_PREFETCH_EXPERTS`: no captured file lists them. `host_register_env` and `expert_prefetch_env` are still decided by the scan of the runtime's files (`probe:binary`).
+- `--moe-cache` (the MiB spelling of DEC-17): not in this build. The matcher stays as the second variant.
+Proposal: rewrite OQ-02 to say which names the capture confirms and which are open (`MOE_TRACE_OUT`, the two env names). No AC changes.
+Status: APPROVED (operator, 2026-12-27 — in session; applied as r2.12)

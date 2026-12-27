@@ -49,9 +49,19 @@ result is the capability set. `lazyllama runtime list` shows each capability wit
 from and the evidence. LazyLlama does not take a capability from the name of a runtime.
 
 A profile that needs a capability that its runtime does not have stops the start with
-`RUNTIME_CAPABILITY_MISSING`, and nothing is spawned. No probe reports `moe_cache`,
-`moe_cache_profile`, `mtp`, `async_cpu_split` or `turboquant_kv` yet (T4.13).
-`capability_overrides` sets one by hand, see [configuration](configuration.md#runtimesid). Details
+`RUNTIME_CAPABILITY_MISSING`, and nothing is spawned. These capabilities come from the text of
+`--help`:
+
+| Capability | The help must list | Variant |
+|---|---|---|
+| `moe_cache` | `--moe-cache-slots` or `--moe-cache` | `slots` (experts per layer) or `mib` |
+| `moe_cache_profile` | `--moe-cache-profile` | none |
+| `async_cpu_split` | `--no-sched-async-cpu` | `default-on` or `default-off`, from the help's default |
+| `mtp` | the value `draft-mtp` of `--spec-type` | `draft-mtp` |
+| `turboquant_kv` | a `turbo*` value of `--cache-type-k` or `--cache-type-v` | the `turbo*` names |
+
+The capture of the Codacus `perf` build 27c54b4bb lists all five (with `slots`). The capture of
+upstream 8cef8201a lists none. `capability_overrides` sets one by hand, see [configuration](configuration.md#runtimesid). Details
 of the probe are in [operations](operations.md).
 
 ## Switching

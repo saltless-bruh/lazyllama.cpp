@@ -113,7 +113,7 @@ fn upstream_fixture_parses_to_exact_set() {
         ("no_autoload", true),
         ("override_tensor", true),
         ("rerank", true),
-        ("turboquant_kv", false), // never detected from help (no verified spelling)
+        ("turboquant_kv", false), // the type lists name no `turbo*` value
     ]);
     let got = present_map(&set);
     let got_ref: BTreeMap<&str, bool> = got.iter().map(|(k, v)| (k.as_str(), *v)).collect();
@@ -168,25 +168,19 @@ fn fake_a_and_fake_b_fixtures_differ_only_in_cpu_moe_and_override_tensor() {
 
 /// Verifies: REQ-RT-003/AC1, REQ-RT-005/AC2
 ///
-/// Spellings that no captured help shows (they come from the README-derived OQ-02) never mark a
-/// capability present from help: a synthetic help that lists them decides nothing. Only
-/// `capability_overrides` can set them until T4.13 adds matchers from the captured build.
+/// A help that does not list a mapped name decides the capability as absent, with the name it
+/// looked for; only `capability_overrides` can set it then.
 #[test]
-fn spellings_without_a_fixture_are_never_detected_from_help() {
-    let help = "\
---no-sched-async-cpu                    switch off async CPU/GPU expert overlap
---moe-cache-slots N                     expert cache slots per layer
---moe-cache SIZE                        expert cache in MiB
---moe-cache-profile FILE                routing profile
---spec-type [none|draft-mtp]            speculative decoding type
-";
-    let set = from_help(help, "");
+fn an_unlisted_name_is_absent_until_an_override_sets_it() {
+    let mut set = from_help("--jinja   use jinja\n", "");
     for name in ["async_cpu_split", "moe_cache", "moe_cache_profile", "mtp"] {
         let c = set.get(name).unwrap();
-        assert!(!c.present, "{name} was detected without a fixture");
-        assert!(c.evidence.as_deref().unwrap().contains("T4.13"), "{name}");
+        assert!(!c.present, "{name} was detected");
+        assert!(
+            c.evidence.as_deref().unwrap().contains("lists no"),
+            "{name}"
+        );
     }
-    let mut set = set;
     set.apply_overrides(&BTreeMap::from([("mtp".to_string(), true)]))
         .unwrap();
     assert!(set.has("mtp"));
@@ -597,15 +591,14 @@ fn a_removed_flag_without_a_live_spelling_is_refused() {
 
 /// Verifies: REQ-RT-003/AC1, REQ-RT-004/AC1
 ///
-/// No spelling of the TurboQuant KV types is verified against a capture yet, so no help text
-/// can set `turboquant_kv`, whatever its type list says; only an override can.
+/// The TurboQuant KV types come from the type lists only: a description that names one decides
+/// nothing, and an override can set the capability.
 #[test]
-fn turboquant_kv_is_never_guessed_from_help() {
-    let help = "-ctk,  --cache-type-k TYPE   KV type\n   allowed values: f16, turbo3, tq3_0\n";
+fn turbo_kv_types_come_from_the_type_lists_only() {
+    let help =
+        "-ctk,  --cache-type-k TYPE   KV type, unlike turbo3\n   allowed values: f16, q8_0\n";
     let mut set = from_help(help, "");
-    let c = set.get("turboquant_kv").unwrap();
-    assert!(!c.present);
-    assert!(c.evidence.as_deref().unwrap().contains("T4.13"));
+    assert!(!set.get("turboquant_kv").unwrap().present);
     set.apply_overrides(&BTreeMap::from([("turboquant_kv".to_string(), true)]))
         .unwrap();
     assert!(set.has("turboquant_kv"));

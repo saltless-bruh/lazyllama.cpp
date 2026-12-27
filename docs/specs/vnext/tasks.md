@@ -610,7 +610,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Depends:** T4.5, T4.9, T4.6
   - **Done when:** every P0–P3 characterization, protocol, and acceptance test passes through Backend 1 with no test edits.
 
-- [ ] **T4.13 — Codacus backend and fixtures** `[HW]`
+- [x] **T4.13 — Codacus backend and fixtures** `[HW]`
   - **Reqs:** REQ-RT-015, REQ-RT-004, REQ-MOE-011, REQ-PROF-006
   - **Depends:** T4.7
   - **Files:** `src/runtime/codacus.rs`, `tests/fixtures/runtimes/codacus/<commit>/*`

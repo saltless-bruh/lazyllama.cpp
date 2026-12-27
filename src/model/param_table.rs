@@ -12,6 +12,7 @@ use super::params::Kind::{Bool, Enum, Float, Int, List, Path};
 use super::params::OffValue::{Flag as OffFlag, Unset, Value};
 use super::params::Scope::{Model, Process};
 use super::params::{Kind, ParamSpec};
+use crate::runtime::fork_caps::{DEFAULT_ON, MOE_CACHE};
 
 /// An integer with no upper limit and a minimum of 0.
 const COUNT: Kind = Int {
@@ -24,8 +25,9 @@ const AUTO: Kind = Int {
     max: i64::MAX,
 };
 
-/// The default state of async CPU overlap in builds that record it as on (Appendix C).
-const DEFAULT_ON: &str = "default-on";
+/// The spellings of each param whose flag depends on the build: `(capability, [(flag,
+/// variant)])`. The capability's probed variant picks the flag (REQ-RT-004/AC2).
+pub static VARIANT_FLAGS: &[(&str, &[(&str, &str)])] = &[("moe_cache", MOE_CACHE)];
 
 pub static PARAMS: &[ParamSpec] = &[
     ParamSpec::new("ctx_size", Flag("--ctx-size"), COUNT, Model, true).also(&["-c"]),

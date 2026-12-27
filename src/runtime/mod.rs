@@ -13,6 +13,10 @@ pub mod external;
 pub mod facts;
 pub mod fingerprint;
 mod fingerprint_git;
+/// The fork's capability mappings. The module has this name so that the fork's own name is
+/// written only here and in that file (INV-11).
+#[path = "codacus.rs"]
+pub(crate) mod fork_caps;
 pub mod guard;
 pub mod health;
 pub mod helper_board;

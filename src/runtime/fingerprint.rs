@@ -170,7 +170,7 @@ fn version_line(
 
 /// No captured binary prints a build date or a CUDA version: null until a fixture shows the line.
 fn not_reported() -> Sourced<String> {
-    Sourced::unknown("not reported by `--version` (no fixture-verified line; T4.13)")
+    Sourced::unknown("not reported by `--version` (no fixture-verified line)")
 }
 
 /// `built with GNU 13.3.0 for Linux x86_64` gives `GNU 13.3.0`.

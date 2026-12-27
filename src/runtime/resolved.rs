@@ -167,14 +167,16 @@ fn resolve(p: &Profile, caps: Option<&CapabilitySet>) -> Result<ResolvedArgs, Re
     let mut out = ResolvedArgs::default();
     for (name, value) in &p.params {
         let spec = params::lookup(name).ok_or_else(|| ResolveError::UnknownParam(name.clone()))?;
-        if let FlagSpec::Variant(cap) = spec.flag {
-            return Err(ResolveError::UnresolvedVariant {
-                param: name.clone(),
-                capability: cap.into(),
-            });
-        }
-        let FlagSpec::Flag(primary) = spec.flag else {
-            continue; // an env param goes to the env
+        let primary = match spec.flag {
+            FlagSpec::Flag(f) => f,
+            FlagSpec::Variant(cap) => {
+                caps.and_then(|c| params::variant_flag(cap, c))
+                    .ok_or_else(|| ResolveError::UnresolvedVariant {
+                        param: name.clone(),
+                        capability: cap.into(),
+                    })?
+            }
+            FlagSpec::Env(_) => continue, // an env param goes to the env
         };
         let flags = render(spec, value, spelling(spec, primary, caps)?)?;
         for (flag, val) in &flags {

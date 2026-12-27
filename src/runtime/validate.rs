@@ -6,6 +6,7 @@
 //! as `stop-timeout`, which the help cannot list, is allowed in router mode. Only flag and
 //! param names go into a message, never a value.
 use super::capability::CapabilitySet;
+use super::fork_caps;
 use super::resolved::{self, ResolveError, ResolvedArgs, resolve_args_with};
 use crate::config::{Check, Profile, Unavailable};
 use crate::model::params::{self, FlagSpec, OffValue, ParamSpec};
@@ -145,6 +146,11 @@ fn check_param(name: &str, value: &toml::Value, caps: &CapabilitySet, out: &mut 
         out.resolve(&ResolveError::UnknownParam(name.into()));
         return;
     };
+    let of_value = fork_caps::value_capability(name, value);
+    if let Some(cap) = of_value.filter(|c| !caps.has(c)) {
+        out.capability(true, name, missing(cap, caps));
+        return;
+    }
     if let Some(cap) = spec.capability {
         if !caps.has(cap) {
             out.capability(true, name, missing(cap, caps));
