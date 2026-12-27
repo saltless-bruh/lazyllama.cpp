@@ -271,8 +271,7 @@ pub async fn reload_config(ctx: &ReloadCtx) -> Result<Reloaded, String> {
             for n in notes {
                 ctx.shared.log(format!(">>> CONFIG: {n}"));
             }
-            ctx.keys.replace(keys);
-            ctx.keys.set_require_auth(cfg.security.require_auth);
+            ctx.keys.replace(keys, cfg.security.require_auth);
             if let Some(catalog) = ctx.catalog.get() {
                 let managed = ctx.shared.mode == super::server::RuntimeModeName::Managed;
                 catalog.replace(crate::startup::profile_metas(&cfg, managed));

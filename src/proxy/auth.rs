@@ -1,5 +1,6 @@
 //! One authentication layer for the whole router, driven by the Appendix A policy table
 //! (REQ-SEC-001/002/004/005/011/015, REQ-PRX-016). Handlers contain no auth logic.
+use super::failure_log::FailureLog;
 use super::helper_routes::ServedBy;
 use super::keys::KeyStore;
 use crate::config::KeyScope;
@@ -9,10 +10,9 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{Method, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use subtle::ConstantTimeEq;
 
 pub use super::redact::Redactor;
@@ -231,7 +231,7 @@ pub struct AuthState {
     admin_token: Option<String>,
     allow_query_token: bool,
     log: Box<dyn Fn(String) + Send + Sync>,
-    last_failure: Mutex<HashMap<IpAddr, Instant>>,
+    failures: Mutex<FailureLog>,
 }
 
 impl AuthState {
@@ -273,23 +273,17 @@ impl AuthState {
             admin_token,
             allow_query_token,
             log: Box::new(log),
-            last_failure: Mutex::new(HashMap::new()),
+            failures: Mutex::default(),
         })
     }
 
     /// At most one line per peer per second (REQ-SEC-011/AC1); never the credential.
     fn log_failure(&self, peer: Option<SocketAddr>, method: &Method, path: &str, reason: &str) {
-        let ip = peer.map(|p| p.ip());
-        if let Some(ip) = ip
-            && let Ok(mut m) = self.last_failure.lock()
+        if let Some(ip) = peer.map(|p| p.ip())
+            && let Ok(mut failures) = self.failures.lock()
+            && !failures.admit(ip, Instant::now())
         {
-            let now = Instant::now();
-            if m.get(&ip)
-                .is_some_and(|t| now.duration_since(*t) < Duration::from_secs(1))
-            {
-                return;
-            }
-            m.insert(ip, now);
+            return;
         }
         let peer = peer.map_or_else(|| "unknown".to_string(), |p| p.to_string());
         (self.log)(format!(
@@ -323,7 +317,9 @@ pub async fn middleware(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(bearer_from_header);
-    let key = bearer.and_then(|t| auth.keys.find(t));
+    // one look: the keys and `require_auth` of the same configuration
+    let table = auth.keys.snapshot();
+    let key = bearer.and_then(|t| table.find(t));
     let control_valid = bearer.is_some_and(|t| token_matches(auth.token.as_deref(), t));
     let bearer_valid = control_valid || key.is_some();
     let admin_valid = bearer.is_some_and(|t| token_matches(auth.admin_token.as_deref(), t));
@@ -346,7 +342,7 @@ pub async fn middleware(
     let query_valid =
         query_token(req.uri()).is_some_and(|t| token_matches(auth.token.as_deref(), &t));
     let presented = Presented {
-        token_configured: auth.token.is_some() || !auth.keys.is_empty() || auth.keys.require_auth(),
+        token_configured: auth.token.is_some() || !table.is_empty() || table.require_auth(),
         bearer_valid,
         query_valid,
         allow_query: auth.allow_query_token,

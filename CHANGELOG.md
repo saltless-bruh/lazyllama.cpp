@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- A config reload could let one request pass without a credential: the key table and
+  `require_auth` are now one value. The record of authentication failures forgets a peer after
+  one second instead of keeping every address.
 - The runtime's own output could replace the process group that the daemon kills when its guard
   is killed; a printed `1` would have signaled every process of the user. The guard now reports
   the group on a stream that the runtime does not hold.

@@ -22,6 +22,7 @@ mod body_guard;
 mod catalog;
 mod ensure;
 mod envelope;
+mod failure_log;
 mod health;
 mod helper_routes;
 pub mod inflight;
