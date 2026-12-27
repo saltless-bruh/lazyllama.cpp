@@ -15,6 +15,9 @@ All notable changes to this project are documented here. The format follows
 - Helper instances (T4.18, REQ-RT-023, REQ-CFG-014): in managed mode the daemon runs each
   `[helpers.<id>]` as its own guarded `llama-server` on the CPU, with its own key, restarts it
   with back-off, and reports it in `/v1/status.helpers` and `lazyllama status`.
+- A warning in `/v1/status.fallback_warning` and `lazyllama status` while
+  `daemon.fallback_profile` is not marked stable (T4.1, REQ-PROF-008). Only a validation
+  workload record marks a profile stable, and no version makes one yet.
 - Helper routes (T4.19, REQ-PRX-021): `POST /v1/embeddings` and `POST /v1/rerank` forward a
   request byte for byte to the helper that `model` names, also while a model loads or the main
   runtime is down.

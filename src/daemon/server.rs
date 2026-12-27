@@ -319,6 +319,8 @@ impl StatusSource for Shared {
         m.insert("unavailable_features".into(), json!(features));
         m.extend(external.map(|e| ("helpers".into(), json!(e.helpers))));
         m.extend(self.helpers.status_field());
+        let fallback = self.config.fallback_warning();
+        m.extend(fallback.map(|w| ("fallback_warning".into(), w)));
         m
     }
 }

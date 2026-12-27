@@ -27,6 +27,19 @@ struct StatusInner {
     /// The runtimes of the running config; `None` before the first reload.
     runtimes: Option<BTreeMap<String, RuntimeDef>>,
     last_error: Option<String>,
+    /// `daemon.fallback_profile` of the running config.
+    fallback: Option<String>,
+}
+
+/// The `fallback_warning` of `/v1/status` (REQ-PROF-008/AC2). A profile is marked stable only
+/// by the record of a completed validation workload (REQ-ORC-014), never by a load (INV-05).
+fn fallback_warning(profile: Option<&str>, marked_stable: bool) -> Option<serde_json::Value> {
+    let profile = profile.filter(|_| !marked_stable)?;
+    Some(serde_json::json!({
+        "profile": profile,
+        "stable": false,
+        "reason": "no validation workload record",
+    }))
 }
 
 /// The reload's list, corrected by what the daemon knows (REQ-CFG-011/AC3).
@@ -92,10 +105,22 @@ impl ConfigStatus {
     ) -> (u64, Vec<String>) {
         let mut s = self.lock();
         s.revision += 1;
+        s.fallback = cfg.daemon.fallback_profile.clone();
         s.pending_restart = raw;
         s.runtimes = Some(cfg.runtimes.clone());
         s.last_error = None;
         (s.revision, pending(&s, identity, helpers))
+    }
+
+    /// The fallback profile of the startup config; a reload brings its own.
+    fn set_fallback(&self, profile: Option<String>) {
+        self.lock().fallback = profile;
+    }
+
+    pub(super) fn fallback_warning(&self) -> Option<serde_json::Value> {
+        // Nothing writes a stable mark yet: the validation workload record arrives in P5
+        // (REQ-ORC-014), and P5 passes it in here.
+        fallback_warning(self.lock().fallback.as_deref(), false)
     }
 
     fn rejected(&self, error: String) {
@@ -147,6 +172,9 @@ impl ReloadCtx {
         shared: Arc<Shared>,
     ) -> Arc<Self> {
         keys.set_require_auth(current.security.require_auth);
+        shared
+            .config
+            .set_fallback(current.daemon.fallback_profile.clone());
         Arc::new(Self {
             flag,
             startup: current.clone(),
@@ -304,4 +332,17 @@ pub fn watch_sighup(ctx: Arc<ReloadCtx>) -> std::io::Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fallback_warning;
+
+    /// Verifies: REQ-PROF-008/AC2
+    #[test]
+    fn only_a_marked_stable_fallback_profile_is_not_warned_about() {
+        assert!(fallback_warning(Some("B"), false).is_some());
+        assert!(fallback_warning(Some("B"), true).is_none());
+        assert!(fallback_warning(None, false).is_none());
+    }
 }

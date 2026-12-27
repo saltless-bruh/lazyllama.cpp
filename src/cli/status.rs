@@ -52,6 +52,13 @@ fn human(v: &Value) -> String {
         out.push_str(&format!("helper:    {id} {}{why}\n", text(&h["state"])));
     }
     out.push_str(&unavailable_features(v));
+    let fallback = &v["fallback_warning"];
+    if let Some(id) = fallback["profile"].as_str() {
+        out.push_str(&format!(
+            "warning:   fallback profile {id} is not marked stable ({})\n",
+            text(&fallback["reason"])
+        ));
+    }
     out
 }
 
