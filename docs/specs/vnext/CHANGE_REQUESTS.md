@@ -128,3 +128,19 @@ CR-19 · 2026-12-27 · affects: Appendix B (`RUNTIME_UNHEALTHY`), REQ-PRX-021 ·
   502 (one line and one test).
 - **Impact:** the status code of one answer. No requirement was edited.
 Status: OPEN
+
+CR-20 · 2026-12-27 · affects: §6 parameters, REQ-PRX-010, REQ-PRX-017, REQ-SEC (new limits) · found in: Phase 4 security review
+- **Problem:** three resource limits are missing, and no requirement orders them.
+  1. The loopback listener has no limit on connections and no time limit for the request head
+     (`src/daemon/mod.rs`, `axum::serve`). A local user without a key can use all file descriptors.
+  2. The number of request bodies in memory is not limited (`src/proxy/openai.rs`, `h_chat`). A
+     client with a key can use all RAM while requests wait for a model load.
+  3. A client that stops reading its answer keeps its request active without a limit
+     (`src/proxy/body_guard.rs`, `relay`). The next change without `--force` then blocks all model
+     requests.
+- **Proposal:** add four §6 defaults as constants, not config keys: 256 connections, 10 s for the
+  request head, 256 MiB of buffered bodies in total (503 above it), 300 s without progress for a
+  client that does not read. Or accept the risk for a loopback service and record it.
+- **Impact:** a client that is above a limit is refused or closed. A paused client loses its answer
+  after 300 s.
+Status: OPEN
