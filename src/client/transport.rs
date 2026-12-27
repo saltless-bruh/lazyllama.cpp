@@ -16,14 +16,41 @@ const ACTION_MS: u64 = 120_000;
 /// In every message about a daemon that took the connection: it is there.
 pub const DAEMON_AT: &str = "the daemon at ";
 
-/// The command that shows what a change at `path` did.
-fn check_command(path: &str) -> &'static str {
-    match path {
+/// Where to see what a change at `path` did: the end of the "result unknown" message.
+/// `lazyllama status` does not show every change.
+fn how_to_check(path: &str) -> String {
+    let command = match path {
         "/admin/profile/derive-baseline" => "lazyllama profile list",
         "/admin/runtime/promote" => "lazyllama runtime list",
+        "/admin/runtime/validate" => {
+            return "a finished validation writes a new file in `validation/` under \
+                    `storage.data_dir` (default: the state directory), and `lazyllama status` \
+                    shows whether the main runtime is back"
+                .into();
+        }
+        "/admin/hotswap" => {
+            return "the daemon log shows whether the model was loaded: \
+                    `journalctl --user -u lazyllama`"
+                .into();
+        }
+        "/admin/crash-dump" => {
+            return "look for `lazyllama_crash_<time>.txt` in the home directory of the daemon"
+                .into();
+        }
         p if p.starts_with("/admin/processes/") => "lazyllama process list",
-        _ => "lazyllama status",
-    }
+        p => match p.strip_prefix("/admin/profile/") {
+            Some(rest) => match rest.strip_suffix("/params") {
+                // an ID with an escape in the path is not one to type
+                Some(id) if !id.contains('%') => {
+                    return format!("`lazyllama profile show {id}` shows the state");
+                }
+                Some(_) => "lazyllama profile show <id>",
+                None => "lazyllama status",
+            },
+            None => "lazyllama status",
+        },
+    };
+    format!("`{command}` shows the state")
 }
 
 /// Every endpoint tried, in order, when none answered (REQ-TUI-001/AC2).
@@ -46,11 +73,11 @@ pub enum ClientError {
         endpoint: String,
         why: String,
     },
-    /// A change was sent and its answer was lost, so it may or may not be made. `check` is the
-    /// command that shows the state.
+    /// A change was sent and its answer was lost, so it may or may not be made. `check` says
+    /// where to see which.
     Unknown {
         cause: Box<ClientError>,
-        check: &'static str,
+        check: String,
     },
     Unauthorized(String),
     /// The daemon refused or could not do it: any answer with the daemon's own error code, and
@@ -76,10 +103,9 @@ impl std::fmt::Display for ClientError {
                 f,
                 "the answer of {DAEMON_AT}{endpoint} could not be read: {why}"
             ),
-            ClientError::Unknown { cause, check } => write!(
-                f,
-                "{cause}; the result is unknown: `{check}` shows the state"
-            ),
+            ClientError::Unknown { cause, check } => {
+                write!(f, "{cause}; the result is unknown: {check}")
+            }
             ClientError::Unauthorized(m) => write!(f, "unauthorized: {m}"),
             ClientError::Rejected { message, .. } => write!(f, "rejected: {message}"),
             ClientError::Http(c, m) => write!(f, "HTTP {c}: {m}"),
@@ -185,7 +211,7 @@ impl Client {
             {
                 ClientError::Unknown {
                     cause: Box::new(e),
-                    check: check_command(path),
+                    check: how_to_check(path),
                 }
             }
             e => e,

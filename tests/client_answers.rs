@@ -3,6 +3,8 @@
 //! change whose answer was lost is reported as unknown. The daemon here is a socket that breaks
 //! its answers on purpose.
 use assert_cmd::Command;
+use lazyllama::client::connect;
+use lazyllama::daemon::paths::RuntimePaths;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -143,5 +145,46 @@ fn a_change_whose_answer_was_lost_is_unknown_and_names_how_to_look() {
             assert!(err.contains("the result is unknown"), "{answer:?}: {err}");
             assert!(err.contains(look), "{answer:?}: {err}");
         }
+    }
+}
+
+/// Verifies: REQ-CLI-003/AC1
+///
+/// `lazyllama status` does not show every change: each lost answer says where its own change
+/// can be seen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_change_names_where_that_change_is_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("lazyllama")).unwrap();
+    let paths = RuntimePaths {
+        dir: dir.path().join("lazyllama"),
+        socket: dir.path().join("lazyllama/lazyllama.sock"),
+        token: dir.path().join("lazyllama/admin.token"),
+        lock: dir.path().join("lazyllama/daemon.lock"),
+    };
+    let listener = UnixListener::bind(&paths.socket).unwrap();
+    std::thread::spawn(move || {
+        for c in listener.incoming().flatten() {
+            std::thread::spawn(move || serve(c, Answer::Closed));
+        }
+    });
+    let (client, _) = connect(Some(&paths), 1).await.unwrap();
+    for (path, look) in [
+        (
+            "/admin/profile/fast/params",
+            "`lazyllama profile show fast` shows the state",
+        ),
+        (
+            "/admin/profile/a%20b/params",
+            "`lazyllama profile show <id>` shows the state",
+        ),
+        ("/admin/runtime/validate", "a new file in `validation/`"),
+        ("/admin/hotswap", "`journalctl --user -u lazyllama`"),
+        ("/admin/crash-dump", "`lazyllama_crash_<time>.txt`"),
+        ("/admin/runtime/use", "`lazyllama status` shows the state"),
+    ] {
+        let e = client.post(path, &json!({})).await.unwrap_err().to_string();
+        assert!(e.contains("the result is unknown"), "{path}: {e}");
+        assert!(e.contains(look), "{path}: {e}");
     }
 }
