@@ -1041,7 +1041,7 @@ fn help_options(help: &str) -> Vec<(Vec<String>, String, String)> {
         let flags: Vec<String> = line
             .split_whitespace()
             .map(|t| t.trim_end_matches(','))
-            .take_while(|t| t.starts_with('-') && t.trim_start_matches('-') != "")
+            .take_while(|t| t.starts_with('-') && !t.trim_start_matches('-').is_empty())
             .map(str::to_string)
             .collect();
         if line.starts_with("-----") {
