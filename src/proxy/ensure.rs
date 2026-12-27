@@ -15,6 +15,9 @@ impl ControlApi {
     /// in every entry (the captured router format; the legacy `"status": "loaded"` string is
     /// read too). Appendix E maps the other values in `runtime::router` (BD-32).
     async fn router_loaded(&self) -> Vec<String> {
+        if !self.upstream_up() {
+            return vec![];
+        }
         let url = format!("{}/v1/models", self.router_base);
         let mut req = self.http.get(&url).timeout(Duration::from_millis(1500));
         if let Some(tok) = &self.infer_bearer {
@@ -48,15 +51,17 @@ impl ControlApi {
         (outcome, guard)
     }
 
-    /// Wait for the upstream and for the ensure lock (one ensure at a time), counted as queued.
+    /// Wait for the ensure lock (one ensure at a time) and then for the upstream, counted as
+    /// queued. In this order, so that the state is read after a change that held the lock: a
+    /// stopped runtime is `Down`, and a request behind a switch or a validation still waits.
     /// A stream is counted as active from here on, while the lock still keeps a switch out.
     async fn take_turn(
         &self,
         hold: Option<&mut Option<super::InFlightGuard>>,
     ) -> Result<OwnedMutexGuard<()>, String> {
         let _queued = self.in_flight.queue();
-        self.wait_upstream().await?;
         let lock = self.ensure_lock.clone().lock_owned().await;
+        self.wait_upstream().await?;
         if let Some(slot) = hold {
             *slot = Some(self.in_flight.enter());
         }

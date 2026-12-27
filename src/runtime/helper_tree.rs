@@ -15,17 +15,38 @@ fn alive(pid: u32) -> bool {
     })
 }
 
-/// `Ok` only when every process that listens where the health probe connects is a live process
-/// of this helper's tree. Another local process on the port must not get the helper's key.
-pub(super) async fn owns_port(running: &Running) -> Result<(), String> {
+/// Who answers on the port of a runtime.
+pub(super) enum PortOwner {
+    /// Every listener where the health probe connects is a live process of this tree.
+    Ours,
+    /// Another process listens there: it must not get the key (INV-06).
+    Foreign(String),
+    /// It cannot be told now; the answer is not taken as the runtime's own.
+    Unknown(String),
+}
+
+/// `whose` names the tree in the message.
+pub(super) async fn port_owner(running: &Running, whose: &str) -> PortOwner {
     let port = running.port();
-    let holders = health::loopback_holders(port).await?;
+    let holders = match health::loopback_holders(port).await {
+        Ok(h) => h,
+        Err(e @ health::HoldersError::Hidden(_)) => return PortOwner::Foreign(e.to_string()),
+        Err(e) => return PortOwner::Unknown(e.to_string()),
+    };
     let tree = tree_of(running.pid());
     match holders.iter().find(|p| !tree.contains(p) || !alive(**p)) {
-        Some(pid) => Err(format!(
-            "port {port} is served by pid {pid}, which is not this helper's"
+        Some(pid) => PortOwner::Foreign(format!(
+            "port {port} is served by pid {pid}, which is not this {whose}'s"
         )),
-        None => Ok(()),
+        None => PortOwner::Ours,
+    }
+}
+
+/// `Ok` only when the port is the helper's own.
+pub(super) async fn owns_port(running: &Running) -> Result<(), String> {
+    match port_owner(running, "helper").await {
+        PortOwner::Ours => Ok(()),
+        PortOwner::Foreign(why) | PortOwner::Unknown(why) => Err(why),
     }
 }
 

@@ -9,11 +9,8 @@ use crate::daemon::state::Input;
 impl Instances {
     /// The ids of the READY models in the router.
     async fn router_ready(&self) -> Result<Vec<String>, LoadError> {
-        let port = self
-            .main_pid()
-            .await
-            .map(|_| self.main_cfg.port)
-            .ok_or(LoadError::NotRunning)?;
+        self.main_pid().await.ok_or(LoadError::NotRunning)?;
+        let port = self.keyed_port().map_err(LoadError::Request)?;
         let r = self
             .http
             .get(format!("http://127.0.0.1:{port}/models"))

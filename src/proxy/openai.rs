@@ -103,6 +103,13 @@ pub(super) async fn h_chat(
         EnsureOutcome::Loaded { .. } | EnsureOutcome::AlreadyResident { .. } => {}
     }
 
+    // the load may have taken a while: the key goes only to a runtime that still is there
+    if !api.upstream_up() {
+        return ApiError::new(ErrorCode::RuntimeUnhealthy, "the runtime is not running")
+            .request_id(&rid)
+            .into_response();
+    }
+
     let url = format!("{}/v1/chat/completions", api.router_base);
     let tx = api.tx.clone();
     streaming::forward(

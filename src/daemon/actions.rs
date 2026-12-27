@@ -4,6 +4,7 @@
 use super::admin::AdminCtx;
 use crate::events::Event;
 use crate::process::{self, ProcessInfo};
+use crate::proxy::UpstreamState;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, routing::get, routing::post};
@@ -145,6 +146,14 @@ async fn hot_swap(State(ctx): State<Arc<AdminCtx>>, Json(h): Json<HotSwap>) -> R
     } else {
         crate::model::hotswap::direct_router_bearer(&u.host, h.use_key, u.infer_bearer.as_deref())
     };
+    let ready = ctx.runtime.as_ref().and_then(|r| r.ready_rx());
+    if ready.is_some_and(|rx| *rx.borrow() != UpstreamState::Up) {
+        log(
+            &ctx,
+            ">>> HOT-SWAP: the runtime is not running; nothing was sent".into(),
+        );
+        return accepted();
+    }
     let (host, port, tx) = (u.host.clone(), u.port, ctx.events_tx.clone());
     // The model is the daemon's own from the start of the load (REQ-RT-022/AC3).
     let loaded = ctx.runtime.as_ref().and_then(|r| r.loaded_models());

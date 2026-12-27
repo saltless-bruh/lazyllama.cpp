@@ -118,6 +118,12 @@ does **not** reach the runtime: list it in `[runtimes.<id>.env]`. `LLAMA_ARG_*`,
 A managed start fails with `RUNTIME_START_FAILED … held by pid N` when the runtime port is
 busy — usually because the external unit still runs. Stop it first.
 
+The runtime is healthy, and is sent the upstream key, only while the process that listens on its
+port belongs to its own process tree. The daemon asks `ss` (package `iproute2`) on each health
+probe. If another process took the port, the start fails with `RUNTIME_START_FAILED … is served by
+pid N` (or `… names no process` for another user's process) and the runtime is ended. If `ss` is
+missing or fails, the runtime does not become healthy and the log and status say why.
+
 ## Install as a user unit (recommended)
 
 ```bash
@@ -182,6 +188,10 @@ hot-swap do not wait: they interrupt. The TUI asks before each of these and befo
 A forced switch frees each stream's slot and upstream connection at once, also when the client
 stopped reading. A switch without `--force` waits for such a client. `service stop` or Ctrl+K
 cancels the waiting switch.
+
+Ctrl-C during that wait cancels the change. Once a change has begun (a restart, a switch, a
+promotion, a `derive-baseline`, an emergency stop) it runs to its end, also when the client goes
+away. A model load for a request runs to its end too, under the load lock; `service stop` ends it.
 
 ## Changing a profile from the tuner
 

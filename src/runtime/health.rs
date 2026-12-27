@@ -51,13 +51,23 @@ async fn listeners(port: u16) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The PIDs that hold a listener which a connection to `127.0.0.1:<port>` can reach. An error
-/// says why they are not all known.
-pub async fn loopback_holders(port: u16) -> Result<Vec<u32>, String> {
-    loopback_holder_pids(&listeners(port).await?, port)
+/// Why the holders of a port are not all known.
+#[derive(Debug, thiserror::Error)]
+pub enum HoldersError {
+    /// A listener is there, and it is not one that this user can see into.
+    #[error("`ss` names no process for the listener on port {0}")]
+    Hidden(u16),
+    /// Nothing is known either way: no listener is listed, or `ss` gave no list.
+    #[error("{0}")]
+    Unknown(String),
 }
 
-fn loopback_holder_pids(ss: &str, port: u16) -> Result<Vec<u32>, String> {
+/// The PIDs that hold a listener which a connection to `127.0.0.1:<port>` can reach.
+pub async fn loopback_holders(port: u16) -> Result<Vec<u32>, HoldersError> {
+    loopback_holder_pids(&listeners(port).await.map_err(HoldersError::Unknown)?, port)
+}
+
+fn loopback_holder_pids(ss: &str, port: u16) -> Result<Vec<u32>, HoldersError> {
     let here = ["127.0.0.1", "0.0.0.0", "*"].map(|a| format!("{a}:{port}"));
     let reached = ss
         .lines()
@@ -65,10 +75,10 @@ fn loopback_holder_pids(ss: &str, port: u16) -> Result<Vec<u32>, String> {
     let pids: Option<Vec<u32>> = reached.map(holder_pid).collect();
     match pids {
         Some(pids) if !pids.is_empty() => Ok(pids),
-        Some(_) => Err(format!("`ss` lists no listener on port {port}")),
-        None => Err(format!(
-            "`ss` names no process for the listener on port {port}"
-        )),
+        Some(_) => Err(HoldersError::Unknown(format!(
+            "`ss` lists no listener on port {port}"
+        ))),
+        None => Err(HoldersError::Hidden(port)),
     }
 }
 
@@ -103,10 +113,10 @@ mod tests {
         let v6 = line("[::1]:90", r#"users:(("b",pid=8,fd=3))"#);
         let any = line("0.0.0.0:90", r#"users:(("c",pid=9,fd=3))"#);
         let pids = |ss: &str| loopback_holder_pids(ss, 90);
-        assert_eq!(pids(&format!("{ours}{v6}")), Ok(vec![7]));
-        assert_eq!(pids(&format!("{ours}{any}")), Ok(vec![7, 9]));
+        assert_eq!(pids(&format!("{ours}{v6}")).ok(), Some(vec![7]));
+        assert_eq!(pids(&format!("{ours}{any}")).ok(), Some(vec![7, 9]));
         let unknown = pids(&format!("{ours}{}", line("*:90", "")));
-        assert!(unknown.is_err_and(|e| e.contains("names no process")));
-        assert!(pids(&v6).is_err_and(|e| e.contains("lists no listener")));
+        assert!(matches!(unknown, Err(HoldersError::Hidden(90))));
+        assert!(pids(&v6).is_err_and(|e| e.to_string().contains("lists no listener")));
     }
 }

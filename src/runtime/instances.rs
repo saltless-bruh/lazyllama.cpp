@@ -175,6 +175,15 @@ impl Instances {
         self.ready.subscribe()
     }
 
+    /// The runtime's port, for a request that carries the upstream key: only while the
+    /// listener there is shown to be the runtime's own (REQ-SEC-009).
+    pub(super) fn keyed_port(&self) -> Result<u16, String> {
+        if *self.ready.borrow() == UpstreamState::Up {
+            return Ok(self.main_cfg.port);
+        }
+        Err("the runtime is not running and healthy: the key is not sent".into())
+    }
+
     /// The models the daemon loaded; the proxy and the hot-swap record theirs here.
     pub fn loaded_models(&self) -> LoadedModels {
         self.loaded_by_us.clone()
@@ -269,6 +278,8 @@ impl Instances {
             return Ok(());
         };
         m.stopping.store(true, Ordering::SeqCst);
+        // before the port is freed: nothing may send the key there from now on
+        self.ready.send_replace(UpstreamState::Down);
         self.loaded_by_us.clear();
         let result = match self.backend(&m.unit.runtime) {
             Some(b) => b.stop(&m.running).await,

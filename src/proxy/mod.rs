@@ -253,6 +253,14 @@ impl ControlApi {
         self
     }
 
+    /// Whether a request may carry the key to the runtime now: in managed mode only while the
+    /// listener on its port is shown to be its own (REQ-SEC-009).
+    fn upstream_up(&self) -> bool {
+        self.upstream_ready
+            .as_ref()
+            .is_none_or(|rx| *rx.borrow() == UpstreamState::Up)
+    }
+
     /// `Err` when the runtime did not become healthy within `model_load_ms`.
     async fn wait_upstream(&self) -> Result<(), String> {
         let Some(rx) = &self.upstream_ready else {

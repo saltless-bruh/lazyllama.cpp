@@ -1,7 +1,8 @@
 //! Background model discovery: polls the router's `/v1/models` every 5 s.
 use crate::events::Event;
+use crate::proxy::UpstreamState;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 /// Task D: ping the router's model manifest endpoint and publish the model ids.
 pub fn spawn_models_poller(
@@ -9,6 +10,7 @@ pub fn spawn_models_poller(
     host: String,
     port: u16,
     bearer: Option<String>,
+    ready: Option<watch::Receiver<UpstreamState>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // The router is local: never through a proxy from the environment.
@@ -17,6 +19,15 @@ pub fn spawn_models_poller(
             .build()
             .unwrap_or_default();
         loop {
+            // Managed mode: the key goes only to a listener that is shown to be the runtime's
+            // own (REQ-SEC-009).
+            if ready
+                .as_ref()
+                .is_some_and(|rx| *rx.borrow() != UpstreamState::Up)
+            {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            }
             // Ping the router's model manifest endpoint dynamically
             let url = format!("http://{}:{}/v1/models", host, port);
             let mut req = client.get(&url);

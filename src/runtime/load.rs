@@ -48,11 +48,8 @@ impl Instances {
     }
 
     pub(super) async fn post(&self, path: &str, body: serde_json::Value) -> Result<(), LoadError> {
-        let port = self
-            .main_pid()
-            .await
-            .map(|_| self.main_cfg.port)
-            .ok_or(LoadError::NotRunning)?;
+        self.main_pid().await.ok_or(LoadError::NotRunning)?;
+        let port = self.keyed_port().map_err(LoadError::Request)?;
         let r = self
             .http
             .post(format!("http://127.0.0.1:{port}{path}"))

@@ -38,6 +38,10 @@ All notable changes to this project are documented here. The format follows
   during a promotion or a `derive-baseline`, or leave the status on the previous model after a
   switch. These changes now run to their end. The wait for streams to end before a switch is
   still cancelled by a disconnect.
+- A process that took the runtime's port could be taken for the runtime and be sent the upstream
+  key: between the start's port check and the runtime's bind, or after a stop. The daemon now
+  shows that the listener is in the runtime's own process tree before the runtime counts as
+  healthy, and sends the key only then. Managed mode therefore needs `ss`.
 - A request over the size limit could get a broken pipe or a reset connection instead of its 413.
   The daemon now reads the rest of a refused body, up to 128 MiB and 10 s, stores none of it and
   then answers.

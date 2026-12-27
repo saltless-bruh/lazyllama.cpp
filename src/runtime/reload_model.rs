@@ -21,7 +21,7 @@ fn budget() -> Duration {
 
 impl Instances {
     pub(super) async fn listing(&self, query: &str, timeout: Duration) -> Result<Value, String> {
-        let url = format!("http://127.0.0.1:{}/models{query}", self.main_cfg.port);
+        let url = format!("http://127.0.0.1:{}/models{query}", self.keyed_port()?);
         let answer = self
             .http
             .get(&url)
@@ -89,7 +89,7 @@ impl Instances {
 
     /// Load `id` into a router that holds nothing, and wait until it is READY.
     pub(super) async fn load_again(&self, id: &str) -> Result<(), String> {
-        let base = format!("http://127.0.0.1:{}", self.main_cfg.port);
+        let base = format!("http://127.0.0.1:{}", self.keyed_port()?);
         let was_ours = self.loaded_by_us.begin(id);
         let key = Some(self.main_cfg.api_key.as_str());
         if let Err(e) = load_via_router(&self.http, &base, key, id, budget()).await {
@@ -106,7 +106,10 @@ impl Instances {
             return Ok(());
         };
         self.unload_all().await?;
-        let base = format!("http://127.0.0.1:{}", self.main_cfg.port);
+        let port = self
+            .keyed_port()
+            .map_err(|e| failed("the model was not loaded", e))?;
+        let base = format!("http://127.0.0.1:{port}");
         let was_ours = self.loaded_by_us.begin(id);
         let key = Some(self.main_cfg.api_key.as_str());
         if let Err(e) = load_via_router(&self.http, &base, key, id, budget()).await {

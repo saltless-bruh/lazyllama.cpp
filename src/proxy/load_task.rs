@@ -68,8 +68,14 @@ impl Loader {
         // runs meanwhile does not unload it (REQ-RT-022/AC3).
         let was_ours = self.loaded.as_ref().is_some_and(|l| l.begin(&profile));
         // Nothing but the load's own budget would end a poll of a router that is gone.
+        let up = self
+            .ready
+            .as_ref()
+            .is_none_or(|rx| *rx.borrow() == UpstreamState::Up);
         let done = tokio::select! {
             biased;
+            // nothing is sent to a port that is not shown to be the runtime's (REQ-SEC-009)
+            () = std::future::ready(()), if !up => Err("the runtime is not running".to_string()),
             done = self.warm_load(&profile) => done,
             why = runtime_gone(self.ready.clone(), self.stops.clone()) => Err(why.to_string()),
         };

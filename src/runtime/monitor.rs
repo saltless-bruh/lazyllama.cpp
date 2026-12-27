@@ -1,5 +1,6 @@
 //! Watching the main instance: its output, its exit and its health.
 use super::backend::{Backend, Health, Running};
+use super::helper_tree::{self, PortOwner};
 use super::instances::Instances;
 use super::launch::LineSink;
 use crate::daemon::state::{DaemonState, Input};
@@ -31,8 +32,8 @@ impl Instances {
         let (r, s) = (running.clone(), stopping.clone());
         tokio::spawn(async move { me.watch_exit(r, s).await });
         let me = self.clone();
-        let (b, r) = (backend.clone(), running.clone());
-        tokio::spawn(async move { me.watch_health(b, r).await });
+        let (b, r, s) = (backend.clone(), running.clone(), stopping.clone());
+        tokio::spawn(async move { me.watch_health(b, r, s).await });
     }
 
     async fn watch_exit(self: Arc<Self>, running: Running, stopping: Arc<AtomicBool>) {
@@ -64,25 +65,50 @@ impl Instances {
         self.shared.apply(Input::Crash);
     }
 
-    /// Probe `/health` every `HEALTH_PROBE_MS` while the runtime runs (REQ-RT-016/AC1).
-    async fn watch_health(self: Arc<Self>, backend: Arc<dyn Backend>, running: Running) {
+    /// Probe `/health` every `HEALTH_PROBE_MS` while the runtime runs (REQ-RT-016/AC1). The
+    /// runtime is `Up`, and may be sent the key, only once the listener that answered is shown
+    /// to be its own (REQ-SEC-009).
+    async fn watch_health(
+        self: Arc<Self>,
+        backend: Arc<dyn Backend>,
+        running: Running,
+        stopping: Arc<AtomicBool>,
+    ) {
         let period = Duration::from_millis(crate::config::HEALTH_PROBE_MS);
         let started = tokio::time::Instant::now();
         let load_budget = Duration::from_millis(crate::config::MODEL_LOAD_MS);
         let mut ever_healthy = false;
-        while running.exited().is_none() {
-            let verdict = backend.health(&running).await;
+        while running.exited().is_none() && !stopping.load(Ordering::SeqCst) {
+            let mut verdict = backend.health(&running).await;
             if running.exited().is_some() {
                 break;
+            }
+            if verdict == Health::Healthy {
+                match helper_tree::port_owner(&running, "runtime").await {
+                    PortOwner::Ours => {}
+                    PortOwner::Unknown(why) => verdict = Health::Unhealthy(why),
+                    PortOwner::Foreign(why) => {
+                        if running.exited().is_none() {
+                            self.refuse_port(&running, &why).await;
+                        }
+                        break;
+                    }
+                }
             }
             let ok = verdict == Health::Healthy;
             ever_healthy |= ok;
             // Once healthy, a failed probe does not hold requests back: they get the runtime's
             // own error, and status shows the failed probe.
-            self.ready.send_replace(if ever_healthy {
+            let now = if ever_healthy {
                 UpstreamState::Up
             } else {
                 UpstreamState::Starting
+            };
+            // a stop says `Down` after it has set `stopping`: this never undoes it
+            self.ready.send_modify(|s| {
+                if !stopping.load(Ordering::SeqCst) {
+                    *s = now;
+                }
             });
             // While it starts (up to `model_load_ms`), a failed probe is not a fault yet.
             let starting = !ever_healthy && started.elapsed() < load_budget;
@@ -112,5 +138,24 @@ impl Instances {
             }
             let _ = tokio::time::timeout(period, running.wait_exit()).await;
         }
+    }
+
+    /// Another process has the runtime's port: nothing is sent to it, the start has failed and
+    /// the runtime that could not have the port is ended.
+    async fn refuse_port(&self, running: &Running, why: &str) {
+        self.ready.send_replace(UpstreamState::Down); // first: a waiter for `Up` gives up
+        let _tree = self.tree.lock().await;
+        let mut slot = self.main.lock().await;
+        let current = slot.as_ref().is_some_and(|m| {
+            m.running.pid() == running.pid() && !m.stopping.load(Ordering::SeqCst)
+        });
+        if !current {
+            return;
+        }
+        // a stop that fails is logged by `end_locked`, and the handle stays
+        let _ignored = self.end_locked(&mut slot).await;
+        self.start_failed(&format!(
+            "RUNTIME_START_FAILED: {why}; no request is sent to it"
+        ));
     }
 }

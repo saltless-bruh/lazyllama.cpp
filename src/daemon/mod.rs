@@ -366,9 +366,10 @@ fn spawn_producers(
         crate::telemetry::hw_poller::spawn_hw_poller(t.clone(), nv)
     });
     let (t, host, port) = (tx.clone(), s.host.clone(), s.port);
-    let key = s.toml_conf.legacy.infer_bearer.clone();
+    let (key, ready) = (s.toml_conf.legacy.infer_bearer.clone(), rt.ready_rx());
     supervise(reg.clone(), "models_poller", true, tx.clone(), move || {
-        crate::model::discovery::spawn_models_poller(t.clone(), host.clone(), port, key.clone())
+        let (t, host, key) = (t.clone(), host.clone(), key.clone());
+        crate::model::discovery::spawn_models_poller(t, host, port, key, ready.clone())
     });
     let t = tx.clone();
     supervise(reg.clone(), "port_audit", true, tx.clone(), move || {
