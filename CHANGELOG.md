@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- A daemon that stopped while it probed a helper's runtime could leave that probe's processes
+  running. The stop now waits for the probe to be given up, and ending a probe kills its whole
+  process group.
 - A secret file is opened once, and the file that is read is the one whose owner and mode were
   checked.
 - A wrongly typed value of a secret-named key in any case (`HF_TOKEN`, `DB_PASSWORD`) is no

@@ -137,27 +137,46 @@ impl Helper {
     /// One try: look, start, watch until the process ends. The return says why it ended.
     async fn attempt(self: Arc<Self>) -> String {
         let mut stop = self.inst.shared.helpers.stop_signal();
+        // A look probes the runtime with a process of its own. It is counted like a tree, so
+        // that `stop_all` does not return before a stop has dropped, and so ended, that probe.
+        let looking = self.inst.shared.helpers.live_tree(&self.id);
         if *stop.borrow() {
+            drop(looking);
             return park().await;
         }
         let prepared = tokio::select! {
-            p = self.prepare() => p,
-            _ = stopped(&mut stop) => return park().await,
+            p = self.prepare() => Some(p),
+            _ = stopped(&mut stop) => None,
         };
         match prepared {
-            Ok((backend, spec, def)) => self.run(backend, spec, def, stop).await,
-            Err(refused) => {
+            None => {
+                drop(looking);
+                park().await
+            }
+            Some(Ok((backend, spec, def))) => {
+                drop(looking);
+                self.run(backend, spec, def, stop).await
+            }
+            Some(Err(refused)) => {
                 self.set(|s| {
                     s.without_process(HelperState::Unavailable, Some(refused.reason.clone()))
                 });
                 match refused.retry {
                     Retry::Backoff => {}
-                    Retry::Changed(seen) => tokio::select! {
-                        _ = self.changed(&seen) => {}
-                        _ = stopped(&mut stop) => return park().await,
-                    },
+                    Retry::Changed(seen) => {
+                        // `changed` probes too
+                        let ended = tokio::select! {
+                            _ = self.changed(&seen) => false,
+                            _ = stopped(&mut stop) => true,
+                        };
+                        if ended {
+                            drop(looking);
+                            return park().await;
+                        }
+                    }
                     Retry::DaemonRestart => {
                         self.log(&refused.reason);
+                        drop(looking);
                         return park().await;
                     }
                 }

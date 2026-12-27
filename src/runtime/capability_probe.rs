@@ -45,6 +45,22 @@ pub enum ProbeError {
     },
 }
 
+/// The process group of a probe, killed when the probe is dropped before its end was seen: by the
+/// time limit, or by a caller that gives up (a daemon that stops). `kill_on_drop` alone would end
+/// the started process and leave what it started. Held after the `Child`, so it drops before it,
+/// while the group id is still that of the unreaped child.
+struct ProbeGroup(Option<Pid>);
+
+impl Drop for ProbeGroup {
+    fn drop(&mut self) {
+        // by the exact group id that this probe created: never a kill by name (INV-09)
+        if let Some(pgid) = self.0 {
+            // ignored: the group has ended already
+            let _ = kill_process_group(pgid, Signal::KILL);
+        }
+    }
+}
+
 /// Run `<server> <arg>` with exactly the env given. The process gets `STARTUP_MS`; at the end
 /// of that time the exact process that was started is killed and reaped (INV-09). The text is
 /// stdout then stderr: some builds print their help or version on one stream, some on the other.
@@ -66,6 +82,7 @@ async fn run(server: &Path, env: &EffectiveEnv, arg: &'static str) -> Result<Str
         .process_group(0)
         .spawn()
         .map_err(fail)?;
+    let mut group = ProbeGroup(child.id().and_then(|p| Pid::from_raw(p as i32)));
     let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
     let answer = async {
         let (mut o, mut e) = (Vec::new(), Vec::new());
@@ -85,6 +102,8 @@ async fn run(server: &Path, env: &EffectiveEnv, arg: &'static str) -> Result<Str
         a?;
         b?;
         let status = child.wait().await?;
+        // reaped: the id is free to be used again
+        group.0 = None;
         Ok::<_, std::io::Error>((status, o, e))
     };
     match tokio::time::timeout(Duration::from_millis(STARTUP_MS), answer).await {
@@ -101,11 +120,8 @@ async fn run(server: &Path, env: &EffectiveEnv, arg: &'static str) -> Result<Str
         }),
         Ok(Err(source)) => Err(fail(source)),
         Err(_) => {
-            // The group that this probe created (its pgid is the child's pid), then the child
-            // itself by its handle: never a kill by name (INV-09).
-            if let Some(pgid) = child.id().and_then(|p| Pid::from_raw(p as i32)) {
-                let _ = kill_process_group(pgid, Signal::KILL);
-            }
+            // the group first, then the child itself by its handle, which reaps it
+            drop(group);
             let _ = child.kill().await;
             Err(ProbeError::Timeout {
                 path: server.to_path_buf(),
