@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- CI refuses an `unsafe` block without a `SAFETY:` comment.
 - Router presets and the promotion note are written off the daemon's async workers, so a slow
   disk does not stall proxied streams. A change that is stopped still waits for its write before
   it releases its locks.
