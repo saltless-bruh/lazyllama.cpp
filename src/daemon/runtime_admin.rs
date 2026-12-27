@@ -17,7 +17,7 @@ use crate::runtime::facts::RuntimeFacts;
 use crate::runtime::fingerprint::Fingerprint;
 use crate::runtime::instances::Instances;
 use crate::runtime::pinned::Pinned;
-use crate::runtime::switch::{SwitchError, SwitchReport, execute};
+use crate::runtime::switch::{SwitchError, SwitchReport, execute_then};
 use crate::runtime::switch_target::{Prepared, prepare_profile, prepare_runtime};
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
@@ -314,19 +314,23 @@ async fn run(
             .as_deref()
             .map_or(String::new(), |id| format!(", profile {id}"))
     ));
-    match execute(i, p, force).await {
+    let (tx, shared) = (ctx.events_tx.clone(), ctx.shared.clone());
+    let loads = p.target.load.as_ref().map(|(id, _)| id.clone());
+    // runs with the change, also when the client has gone by then
+    let after = move |error: Option<String>| async move {
+        if let Some(e) = error {
+            shared.log(format!(">>> SWITCH ERROR: {e}"));
+        } else if let Some(id) = loads {
+            // ignored: the hub owns the receiver for the daemon's lifetime
+            let _ = tx.send(Event::ActiveModelSet(id)).await;
+        }
+    };
+    match execute_then(i, p, force, after).await {
         Ok(r) => {
-            if let Some((id, _)) = &p.target.load {
-                // ignored: the hub owns the receiver for the daemon's lifetime
-                let _ = ctx.events_tx.send(Event::ActiveModelSet(id.clone())).await;
-            }
             let own = json!({ "dry_run": false, "forced": force });
             Json(report_json(&r, merge(own, &extra))).into_response()
         }
-        Err(e) => {
-            ctx.shared.log(format!(">>> SWITCH ERROR: {e}"));
-            api_error(e).into_response()
-        }
+        Err(e) => api_error(e).into_response(),
     }
 }
 

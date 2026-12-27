@@ -154,7 +154,13 @@ fn ignore_sigterm() {
     use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate())
         .unwrap_or_else(|e| fail(1, &format!("cannot catch SIGTERM: {e}")));
-    tokio::spawn(async move { while term.recv().await.is_some() {} });
+    tokio::spawn(async move {
+        while term.recv().await.is_some() {
+            // a test waits for this line: the stop is then under way
+            println!("FAKE_SIGTERM_IGNORED");
+            let _ = std::io::stdout().flush();
+        }
+    });
 }
 
 /// Value of `--name V` or `--name=V`.

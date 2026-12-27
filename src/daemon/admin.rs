@@ -197,6 +197,11 @@ async fn runtime_verb(
         )
         .into_response();
     };
+    super::detached::to_the_end(run_verb(rt.clone(), verb)).await
+}
+
+async fn run_verb(rt: Arc<crate::runtime::Runtime>, verb: String) -> axum::response::Response {
+    use axum::response::IntoResponse;
     let result = match verb.as_str() {
         "emergency-stop" => return Json(rt.emergency_stop().await).into_response(),
         "start" => rt.start().await,

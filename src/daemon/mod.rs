@@ -2,7 +2,8 @@
 //! Clients (TUI, CLI) only talk to it.
 pub mod actions;
 pub mod admin;
-pub mod events;
+pub mod detached;
+mod events;
 pub mod lock;
 pub mod logging;
 pub mod paths;

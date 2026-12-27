@@ -33,6 +33,11 @@ All notable changes to this project are documented here. The format follows
   keeps the lock until it ends, or until the runtime is stopped or goes down.
 - A request whose client left while it waited for the load lock, on `GET /v1/ensure/stream`,
   still loaded its model later. It now leaves the queue.
+- An admin client that disconnected (Ctrl-C, a TUI quit, a client time limit) could leave a
+  runtime stopped in the middle of a restart, skip an emergency stop, release the config lock
+  during a promotion or a `derive-baseline`, or leave the status on the previous model after a
+  switch. These changes now run to their end. The wait for streams to end before a switch is
+  still cancelled by a disconnect.
 - A request over the size limit could get a broken pipe or a reset connection instead of its 413.
   The daemon now reads the rest of a refused body, up to 128 MiB and 10 s, stores none of it and
   then answers.

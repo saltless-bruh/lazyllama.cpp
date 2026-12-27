@@ -39,6 +39,10 @@ pub(super) async fn source_facts(ctx: &AdminCtx, runtime: &str) -> Result<Runtim
 /// `POST /admin/profile/derive-baseline` (REQ-PROF-006/AC1): add the baseline profile to the
 /// config file, then reload so the daemon sees it.
 async fn derive(State(ctx): State<Arc<AdminCtx>>, Json(b): Json<DeriveBody>) -> Response {
+    super::detached::to_the_end(write_baseline(ctx, b)).await
+}
+
+async fn write_baseline(ctx: Arc<AdminCtx>, b: DeriveBody) -> Response {
     let Some(reload) = ctx.reload.clone() else {
         return ApiError::new(
             ErrorCode::EndpointNotSupported,

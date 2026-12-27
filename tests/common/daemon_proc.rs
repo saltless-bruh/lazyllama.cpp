@@ -286,3 +286,43 @@ fn remove_when_unused(dir: ShortDir) {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// An admin request on a connection of its own, so that a test can leave before the answer.
+pub struct AdminCall(tokio::net::TcpStream);
+
+impl DaemonProc {
+    pub async fn admin_post(&self, path: &str, body: &str) -> AdminCall {
+        use tokio::io::AsyncWriteExt;
+        let token =
+            std::fs::read_to_string(self.runtime_dir().join("lazyllama/admin.token")).unwrap();
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", self.control_port))
+            .await
+            .unwrap();
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            token.trim(),
+            body.len()
+        );
+        s.write_all(request.as_bytes()).await.unwrap();
+        AdminCall(s)
+    }
+}
+
+impl AdminCall {
+    /// Disconnect. Returns once the daemon has closed its side too: its handler is dropped then.
+    pub async fn leave(mut self) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        self.0.shutdown().await.unwrap();
+        let mut answer = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), self.0.read_to_end(&mut answer))
+            .await
+            .expect("the daemon kept the connection open")
+            .unwrap();
+        assert!(
+            answer.is_empty(),
+            "answered before the client left: {}",
+            String::from_utf8_lossy(&answer)
+        );
+    }
+}

@@ -1086,3 +1086,44 @@ async fn a_taken_scratch_port_is_tried_again() {
         .unwrap_err();
     assert!(matches!(e, Interrupted::NoPort(_)), "{e}");
 }
+
+/// Verifies: REQ-RT-013/AC1
+///
+/// The client leaves while the records are read: the promotion that they allow is still written,
+/// reloaded and logged, under the edit lock to its end.
+#[tokio::test]
+async fn a_promotion_finishes_when_the_client_leaves() {
+    let w = World::up(Opts::default()).await;
+    w.apply_p1();
+    w.validate_ok();
+    w.restored().await;
+    let before = w.config_text();
+    // a "record" that is a pipe: reading it waits until the test writes
+    let pipe = w.records_dir().join("zz.json");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let call =
+        w.d.admin_post(
+            "/admin/runtime/promote",
+            r#"{"candidate":"cand","target":"main"}"#,
+        )
+        .await;
+    // the open for writing returns when the daemon has opened the pipe for reading
+    let path = pipe.clone();
+    let writer =
+        tokio::task::spawn_blocking(move || std::fs::OpenOptions::new().write(true).open(path));
+    let mut writer = tokio::time::timeout(Duration::from_secs(20), writer)
+        .await
+        .expect("the records were never read")
+        .unwrap()
+        .unwrap();
+    call.leave().await;
+    std::io::Write::write_all(&mut writer, b"{}").unwrap();
+    drop(writer);
+    let end = Instant::now() + Duration::from_secs(20);
+    while !w.d.log().contains(">>> PROMOTE: cand into main") {
+        assert!(Instant::now() < end, "never promoted:\n{}", w.d.log());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_ne!(w.config_text(), before);
+}

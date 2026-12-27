@@ -180,10 +180,13 @@ fn build_json(def: &crate::config::RuntimeDef) -> Value {
 
 /// `POST /admin/runtime/promote` (REQ-RT-013): a config edit, in both modes. Nothing restarts.
 async fn promote(State(ctx): State<Arc<AdminCtx>>, Json(b): Json<PromoteBody>) -> Response {
-    match do_promote(&ctx, b).await {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => e.into_response(),
-    }
+    crate::daemon::detached::to_the_end(async move {
+        match do_promote(&ctx, b).await {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => e.into_response(),
+        }
+    })
+    .await
 }
 
 async fn do_promote(ctx: &AdminCtx, b: PromoteBody) -> Result<Value, ApiError> {

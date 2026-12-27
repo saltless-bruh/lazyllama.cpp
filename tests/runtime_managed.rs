@@ -614,3 +614,42 @@ async fn hanging_help_probe_fails_the_start_and_leaves_no_process() {
         );
     }
 }
+
+/// Verifies: REQ-PROC-008/AC1
+///
+/// The client leaves while the VRAM is read, before the stop step: the runtime stops anyway.
+#[tokio::test]
+async fn an_emergency_stop_happens_when_the_client_leaves() {
+    let dir = common::ShortDir::new("es");
+    let d = dir.0.display();
+    let smi = dir.0.join("nvidia-smi");
+    std::fs::write(
+        &smi,
+        format!(
+            "#!/bin/sh\n\
+             case \"$1\" in\n\
+             --query-gpu=memory.used) touch {d}/asked; while [ ! -e {d}/go ]; do sleep 0.05; done; echo 100;;\n\
+             --query-gpu=name,memory.total) echo 'Fake GPU, 12288';;\n\
+             --query-gpu=memory.total) echo 12288;;\n\
+             --query-gpu=memory.used,*) echo '1000, 40, 50.0, 170.0, 5, 3, 30, 1800, 7000';;\n\
+             esac\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&smi, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{d}:{}", std::env::var("PATH").unwrap());
+    let m = start_managed("", &[("PATH", &path)]);
+    ready(&m).await;
+    let procs = wait_tree(&m).await;
+    let groups = runtime_groups(&m, &procs);
+    let call = m.d.admin_post("/admin/runtime/emergency-stop", "").await;
+    let end = Instant::now() + Duration::from_secs(10);
+    while !dir.0.join("asked").exists() {
+        assert!(Instant::now() < end, "VRAM never read:\n{}", m.d.log());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    call.leave().await;
+    std::fs::write(dir.0.join("go"), "").unwrap();
+    let left = gone_within(&m.marker, &groups, Duration::from_secs(10)).await;
+    assert!(left.is_empty(), "survivors: {left:?}\n{}", m.d.log());
+}

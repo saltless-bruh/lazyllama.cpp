@@ -303,15 +303,13 @@ async fn params_route(
     Path(id): Path<String>,
     Json(body): Json<ParamsBody>,
 ) -> Response {
-    let task = tokio::spawn(change_params(ctx, id, body));
-    let done = task
-        .await
-        .map_err(|e| ApiError::new(ErrorCode::Internal, format!("the change ended early: {e}")))
-        .and_then(|r| r);
-    match done {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => e.into_response(),
-    }
+    crate::daemon::detached::to_the_end(async move {
+        match change_params(ctx, id, body).await {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => e.into_response(),
+        }
+    })
+    .await
 }
 
 #[cfg(test)]

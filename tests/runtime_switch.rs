@@ -2216,3 +2216,105 @@ async fn preset_globals_that_the_applied_model_overrides_need_another_model_as_p
         assert_eq!(pending(&w).await, left, "{ignore:?}");
     }
 }
+
+impl World {
+    async fn until(&self, what: &str, mut done: impl AsyncFnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !done().await {
+            assert!(Instant::now() < end, "never: {what}\n{}", self.d.log());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Send `path`, leave while the old runtime is being stopped (it ignores SIGTERM, so the
+    /// stop lasts the whole grace period).
+    async fn leave_during_the_stop(&self, path: &str, body: &str) {
+        let call = self.d.admin_post(path, body).await;
+        self.until("the stop is under way", async || {
+            self.d.log().contains("FAKE_SIGTERM_IGNORED")
+        })
+        .await;
+        call.leave().await;
+    }
+}
+
+/// Verifies: REQ-SVC-005/AC1
+#[tokio::test]
+async fn a_restart_finishes_when_the_client_leaves() {
+    let w = world_full("ignore_sigterm = true\n", "", "").await;
+    w.leave_during_the_stop("/admin/runtime/restart", "").await;
+    w.until("the runtime is started again", async || w.starts1() == 2)
+        .await;
+    w.healthy().await;
+}
+
+/// Verifies: REQ-RT-010/AC1
+#[tokio::test]
+async fn a_switch_publishes_its_model_when_the_client_leaves() {
+    let w = world_full("ignore_sigterm = true\n", "", "").await;
+    w.leave_during_the_stop("/admin/profile/apply", r#"{"profile":"E1"}"#)
+        .await;
+    w.until("E1 is the resident profile", async || {
+        w.status().await["resident"]["profile"] == "E1"
+    })
+    .await;
+}
+
+/// Verifies: REQ-RT-010/AC1
+#[tokio::test]
+async fn a_switch_logs_its_failure_when_the_client_leaves() {
+    let w = world_full("ignore_sigterm = true\nfail_loads = [\"E1\"]\n", "", "").await;
+    w.leave_during_the_stop("/admin/profile/apply", r#"{"profile":"E1"}"#)
+        .await;
+    w.until("the failure is logged", async || {
+        w.d.log().contains(">>> SWITCH ERROR")
+    })
+    .await;
+}
+
+/// Verifies: REQ-PROF-006/AC1
+///
+/// The client leaves while the runtime is probed for the derive: the profile is written anyway,
+/// and nothing releases the edit lock before that.
+#[tokio::test]
+async fn a_derive_finishes_when_the_client_leaves() {
+    let w = world(Q_PROFILE).await;
+    // the server file changes, so the next facts are probed; this probe waits for the test
+    let dir = w.server1.parent().unwrap().to_path_buf();
+    let d = dir.display();
+    let fixtures = fixture("fake-a");
+    let f = fixtures.display();
+    std::fs::remove_file(&w.server1).unwrap();
+    std::fs::write(
+        &w.server1,
+        format!(
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+             *--help*) touch {d}/probing; while [ ! -e {d}/go ]; do sleep 0.05; done; exec cat {f}/help.txt;;\n\
+             *--version*) exec cat {f}/version.txt;;\n\
+             esac\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &w.server1,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let call =
+        w.d.admin_post(
+            "/admin/profile/derive-baseline",
+            r#"{"profile":"Q","as":"Q_BASE"}"#,
+        )
+        .await;
+    w.until("the probe runs", async || dir.join("probing").exists())
+        .await;
+    call.leave().await;
+    std::fs::write(dir.join("go"), "").unwrap();
+    w.until("the baseline is written and logged", async || {
+        w.d.log().contains(">>> PROFILE: baseline Q_BASE")
+    })
+    .await;
+    let config = std::fs::read_to_string(w.d.config_path()).unwrap();
+    assert!(config.contains("[profiles.Q_BASE]"), "{config}");
+}

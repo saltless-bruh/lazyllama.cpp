@@ -118,6 +118,14 @@ pub(super) async fn unless_stopped<T>(
     }
 }
 
+/// A switch whose turn has come: the ensure lock is held and the streams have ended.
+struct Turn {
+    lock: tokio::sync::OwnedMutexGuard<()>,
+    now: Prepared,
+    report: SwitchReport,
+    stop: watch::Receiver<u64>,
+}
+
 /// Carry out a prepared switch. Takes the ensure lock and prepares the target again from the
 /// current config (another change may have gone first), waits for `InFlight == 0` with no
 /// timeout (the caller may drop this future: nothing has changed until the wait is over),
@@ -130,6 +138,57 @@ pub async fn execute(
     prepared: &Prepared,
     force: bool,
 ) -> Result<SwitchReport, SwitchError> {
+    execute_then(i, prepared, force, |_| std::future::ready(())).await
+}
+
+/// `execute`, then `after` with why the switch failed, if it did. Once the change has begun,
+/// `after` runs in the task of the change, so a caller that goes away does not skip it.
+pub(crate) async fn execute_then<A, F>(
+    i: &Arc<Instances>,
+    prepared: &Prepared,
+    force: bool,
+    after: A,
+) -> Result<SwitchReport, SwitchError>
+where
+    A: FnOnce(Option<String>) -> F + Send + 'static,
+    F: Future<Output = ()> + Send,
+{
+    let turn = match wait_turn(i, prepared, force).await {
+        Ok(t) => t,
+        Err(e) => {
+            after(Some(e.to_string())).await;
+            return Err(e);
+        }
+    };
+    let Turn {
+        lock,
+        now,
+        mut report,
+        stop,
+    } = turn;
+    if now.change == Change::None {
+        after(None).await;
+        return Ok(report);
+    }
+    let i2 = i.clone();
+    let done = tokio::spawn(async move {
+        let _held = lock; // the lock lives as long as the change
+        let done = apply(&i2, now.change, &now.target, stop).await;
+        after(done.as_ref().err().map(ToString::to_string)).await;
+        done
+    });
+    report.pid_after = done
+        .await
+        .map_err(|e| failed("the switch task ended early", e))??;
+    Ok(report)
+}
+
+/// The part of a switch that changes nothing: the caller may drop it.
+async fn wait_turn(
+    i: &Arc<Instances>,
+    prepared: &Prepared,
+    force: bool,
+) -> Result<Turn, SwitchError> {
     let mut stop = prepared.stop.clone();
     let flight = i.in_flight();
     let active_at_start = flight.active();
@@ -148,7 +207,7 @@ pub async fn execute(
         now = prepared.again(i).await?;
     }
     let pid_before = i.main_pid().await;
-    let mut report = SwitchReport {
+    let report = SwitchReport {
         change: now.change,
         runtime: now.target.unit.runtime.clone(),
         profile: now.target.unit.profile.clone(),
@@ -157,18 +216,12 @@ pub async fn execute(
         active_at_start,
         cancelled,
     };
-    if now.change == Change::None {
-        return Ok(report);
-    }
-    let i2 = i.clone();
-    let done = tokio::spawn(async move {
-        let _held = lock; // the lock lives as long as the change
-        apply(&i2, now.change, &now.target, stop).await
-    });
-    report.pid_after = done
-        .await
-        .map_err(|e| failed("the switch task ended early", e))??;
-    Ok(report)
+    Ok(Turn {
+        lock,
+        now,
+        report,
+        stop,
+    })
 }
 
 async fn apply(
