@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- A crash dump that could not be written is reported as an error, not as saved.
 - The TUI no longer panics on the first edit of the console's placeholder text.
 - A request whose `model` is not a string no longer builds that value in memory before it is
   refused.

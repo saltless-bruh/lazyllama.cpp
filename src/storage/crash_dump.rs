@@ -26,20 +26,17 @@ pub async fn write_crash_dump(path: String, content: String, tx_d: mpsc::Sender<
     use tokio::io::AsyncWriteExt;
     match tokio::fs::File::create(&path).await {
         Ok(mut file) => {
-            if file.write_all(content.as_bytes()).await.is_ok() {
-                // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
-                let _ = tx_d
-                    .send(Event::LogLine(format!(">>> CRASH DUMP: saved to {}", path)))
-                    .await;
-            } else {
-                // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
-                let _ = tx_d
-                    .send(Event::LogLine(format!(
-                        ">>> CRASH DUMP ERROR: write failed -> {}",
-                        path
-                    )))
-                    .await;
-            }
+            // `tokio::fs::File` buffers: only `flush` says whether the last write reached it
+            let written = async {
+                file.write_all(content.as_bytes()).await?;
+                file.flush().await
+            };
+            let line = match written.await {
+                Ok(()) => format!(">>> CRASH DUMP: saved to {}", path),
+                Err(e) => format!(">>> CRASH DUMP ERROR: write failed -> {} ({})", path, e),
+            };
+            // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
+            let _ = tx_d.send(Event::LogLine(line)).await;
         }
         Err(e) => {
             // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
@@ -50,5 +47,37 @@ pub async fn write_crash_dump(path: String, content: String, tx_d: mpsc::Sender<
                 )))
                 .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // tests may unwrap: a panic is the failure signal
+    use super::*;
+
+    async fn said(path: &str) -> String {
+        let (tx, mut rx) = mpsc::channel(1);
+        write_crash_dump(path.to_string(), "dump".to_string(), tx).await;
+        match rx.recv().await.unwrap() {
+            Event::LogLine(line) => line,
+            _ => String::new(),
+        }
+    }
+
+    /// `/dev/full` opens, and every write to it fails with "no space left".
+    #[tokio::test]
+    async fn a_dump_that_did_not_reach_the_disk_is_not_reported_as_saved() {
+        let line = said("/dev/full").await;
+        assert!(line.contains("CRASH DUMP ERROR: write failed"), "{line}");
+        assert!(line.contains("No space left"), "{line}");
+    }
+
+    #[tokio::test]
+    async fn a_saved_dump_holds_its_content_when_it_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dump").display().to_string();
+        let line = said(&path).await;
+        assert!(line.contains("saved to"), "{line}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "dump");
     }
 }
