@@ -29,8 +29,11 @@ fn how_to_check(path: &str) -> String {
                 .into();
         }
         "/admin/hotswap" => {
-            return "the daemon log shows whether the model was loaded: \
-                    `journalctl --user -u lazyllama`"
+            // only a finished load sets `resident`: not a load under way, not a failed one
+            return "`lazyllama status` shows the model under `resident` once it is loaded; \
+                    until then the load may still be in progress, so do not send it again \
+                    at once (a failed load leaves `resident` as it was, and is an error line \
+                    in the TUI log)"
                 .into();
         }
         "/admin/crash-dump" => {

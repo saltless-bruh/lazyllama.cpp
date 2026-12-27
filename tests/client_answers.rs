@@ -179,7 +179,14 @@ async fn a_lost_change_names_where_that_change_is_seen() {
             "`lazyllama profile show <id>` shows the state",
         ),
         ("/admin/runtime/validate", "a new file in `validation/`"),
-        ("/admin/hotswap", "`journalctl --user -u lazyllama`"),
+        (
+            "/admin/hotswap",
+            "`lazyllama status` shows the model under `resident` once it is loaded",
+        ),
+        (
+            "/admin/hotswap",
+            "may still be in progress, so do not send it again at once",
+        ),
         ("/admin/crash-dump", "`lazyllama_crash_<time>.txt`"),
         ("/admin/runtime/use", "`lazyllama status` shows the state"),
     ] {
