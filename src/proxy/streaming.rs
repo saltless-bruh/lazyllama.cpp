@@ -134,28 +134,6 @@ pub fn validate_chat_body(body: &[u8]) -> Result<Validated, ApiError> {
     }
 }
 
-/// Read at most `max` bytes (REQ-PRX-017/AC1). A declared `Content-Length` above the limit is
-/// refused before reading anything.
-pub async fn read_body_limited(
-    body: Body,
-    content_length: Option<u64>,
-    max: u64,
-) -> Result<Bytes, ApiError> {
-    let too_large = || {
-        ApiError::new(
-            ErrorCode::PayloadTooLarge,
-            format!("request body exceeds max_body_bytes ({max})"),
-        )
-    };
-    if content_length.is_some_and(|n| n > max) {
-        return Err(too_large());
-    }
-    let limit = usize::try_from(max).unwrap_or(usize::MAX);
-    axum::body::to_bytes(body, limit)
-        .await
-        .map_err(|_| too_large())
-}
-
 pub fn content_length(h: &HeaderMap) -> Option<u64> {
     h.get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())

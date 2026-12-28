@@ -163,6 +163,7 @@ curl -H 'Authorization: Bearer <key>' -H 'Content-Type: application/json' \
 |---|---|
 | 404 `ENDPOINT_NOT_SUPPORTED` | no helper of the route's role runs (always so in external mode) |
 | 404 `MODEL_NOT_FOUND` | `model` names no helper of that role |
+| 503 `MODEL_BUSY` with `Retry-After` | the daemon already holds as many request-body bytes as it takes ([limits](operations.md#limits)) |
 | 503 `RUNTIME_UNHEALTHY` | the helper is not ready and healthy; the message gives its state and reason |
 | 502 `RUNTIME_UNHEALTHY`, 504 `UPSTREAM_TIMEOUT` | the connection to the helper failed or it answered too late, as for chat |
 

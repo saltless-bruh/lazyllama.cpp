@@ -27,6 +27,9 @@ All notable changes to this project are documented here. The format follows
   does not arrive within 10 s, a kept-alive idle one too. Before, a local process without a key
   could use every file descriptor. The listener now speaks HTTP/1 only (HTTP/2 without TLS is no
   longer answered). The Unix socket is not limited.
+- The daemon holds at most 256 MiB of request bodies at once, all requests together; above that a
+  chat, embeddings or rerank request gets 503 `MODEL_BUSY` with `Retry-After`. Before, a client
+  with a key could use all memory with requests that waited for a model load.
 - CI refuses an `unsafe` block without a `SAFETY:` comment.
 - Router presets and the promotion note are written off the daemon's async workers, so a slow
   disk does not stall proxied streams. A change that is stopped still waits for its write before

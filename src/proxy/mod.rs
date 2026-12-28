@@ -18,6 +18,7 @@ use crate::events::Event;
 
 pub mod auth;
 mod availability;
+mod body_budget;
 mod body_guard;
 mod catalog;
 mod ensure;
@@ -95,6 +96,8 @@ pub struct ControlApi {
     tx: mpsc::Sender<Event>,
     http: reqwest::Client,
     limits: ProxyLimits,
+    /// Request bodies in memory, all requests together (REQ-PRX-017).
+    bodies: std::sync::Arc<body_budget::BodyBudget>,
     ensure_lock: std::sync::Arc<Mutex<()>>, // serialize ensures (don't fire two loads at once)
     /// Main-runtime requests streaming now; a runtime switch waits for it to reach 0.
     in_flight: std::sync::Arc<InFlight>,
@@ -163,6 +166,7 @@ impl ControlApi {
             tx,
             http: streaming::upstream_client(&ProxyLimits::default())?,
             limits: ProxyLimits::default(),
+            bodies: body_budget::BodyBudget::new(crate::config::MAX_BUFFERED_BYTES),
             ensure_lock: std::sync::Arc::new(Mutex::new(())),
             in_flight: InFlight::new(),
             status_source: None,

@@ -13,7 +13,7 @@ use axum::{
 use super::ControlApi;
 use super::ensure::{EnsureOutcome, EnsureRequest, ProgressSink};
 use super::envelope::oracle_rejected;
-use super::streaming::{self, RequestId, content_length, read_body_limited, validate_chat_body};
+use super::streaming::{self, RequestId, content_length, validate_chat_body};
 use crate::error::{ApiError, ErrorCode};
 use crate::events::Event;
 
@@ -50,11 +50,11 @@ pub(super) async fn h_chat(
     body: Body,
 ) -> Response {
     let rid = rid.0;
-    let body =
-        match read_body_limited(body, content_length(&headers), api.limits.max_body_bytes).await {
-            Ok(b) => b,
-            Err(e) => return e.request_id(&rid).into_response(),
-        };
+    let limit = api.limits.max_body_bytes;
+    let body = match api.bodies.read(body, content_length(&headers), limit).await {
+        Ok(b) => b,
+        Err(e) => return e.answer(&rid),
+    };
     // Only the model id is read from the body; the original bytes are what gets forwarded.
     let model = match validate_chat_body(&body) {
         Ok(v) => v.model,

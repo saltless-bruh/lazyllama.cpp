@@ -224,12 +224,13 @@ and when the config names your own `router_ini`.
 ## Limits
 
 These are fixed values, not config keys. The TCP listener (`127.0.0.1:<port>`) has the first two.
-The Unix socket has neither, so an operator can reach `/admin` when the TCP listener is full.
+The Unix socket has neither of those two, so an operator can reach `/admin` when the TCP listener is full.
 
 | Limit | Value | What the client sees |
 |---|---|---|
 | Open TCP connections | 256 | A further connection is not accepted: it waits in the kernel backlog until one closes. |
 | Time to receive a request head | 10 s | The connection is closed, without an answer. |
+| Request bodies in memory, all requests together | 256 MiB | 503 `MODEL_BUSY` with `Retry-After`, for chat, embeddings and rerank. |
 
 The head time also closes a kept-alive connection on which no next request starts within 10 s of
 the last answer. A client with a connection pool then opens a new connection. It does not limit
@@ -237,6 +238,11 @@ an answer: a stream or a long load is not cut.
 
 The TCP listener speaks HTTP/1 only. Earlier builds also answered HTTP/2 without TLS
 ("prior knowledge"), which the head time would not limit.
+
+A body counts as it arrives, not by its declared `Content-Length`, and until the daemon has let
+it go: after the runtime or helper answered, or when the request ends in any other way. A refused
+body is read to its end and thrown away, so that the client sees the answer. If `max_body_bytes`
+is set above 256 MiB, a single request larger than 256 MiB gets this 503, not a 413.
 
 ## Reloading the config
 

@@ -8,6 +8,7 @@ use fake_llama_server::{Fault, Scenario};
 use serde_json::json;
 use tokio::sync::mpsc;
 
+use super::body_budget::BodyBudget;
 use super::*;
 use crate::events::Event;
 
@@ -105,25 +106,36 @@ async fn rig_budget(
     token: Option<&str>,
     budget: Option<Duration>,
 ) -> Rig {
+    rig_adjusted(scenario, profiles, token, |api| {
+        api.load_budget(budget.unwrap_or(Duration::from_millis(crate::config::MODEL_LOAD_MS)))
+    })
+    .await
+}
+
+/// `rig` over an API that `adjust` changes before it is served.
+async fn rig_adjusted(
+    scenario: Scenario,
+    profiles: &[(&str, ProfileMeta)],
+    token: Option<&str>,
+    adjust: impl FnOnce(ControlApi) -> ControlApi,
+) -> Rig {
     let fake = fake_llama_server::spawn(scenario).await;
     let (tx, events) = mpsc::channel(256);
     let profiles = profiles
         .iter()
         .map(|(k, p)| (k.to_string(), p.clone()))
         .collect();
-    let api = Arc::new(
-        ControlApi::new(
-            profiles,
-            fake.base_url(),
-            None,
-            token.map(str::to_string),
-            0.0,
-            0.0,
-            tx,
-        )
-        .unwrap()
-        .load_budget(budget.unwrap_or(Duration::from_millis(crate::config::MODEL_LOAD_MS))),
-    );
+    let api = ControlApi::new(
+        profiles,
+        fake.base_url(),
+        None,
+        token.map(str::to_string),
+        0.0,
+        0.0,
+        tx,
+    )
+    .unwrap();
+    let api = Arc::new(adjust(api));
     let http = reqwest::Client::new();
     for _ in 0..20 {
         let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -791,4 +803,139 @@ async fn unknown_v1_path_is_404_endpoint_not_supported() {
     assert_eq!(resp.headers()["content-type"], "application/json");
     let v: Value = resp.json().await.unwrap();
     assert_eq!(v["error"]["code"], "ENDPOINT_NOT_SUPPORTED");
+}
+
+// ── the budget of request bodies (CR-20) ────────────────────────────────────────────────
+
+/// A chat body of exactly `len` bytes.
+fn chat_body(len: usize) -> String {
+    let frame = r#"{"model":"A","pad":""}"#.len();
+    format!(r#"{{"model":"A","pad":"{}"}}"#, "x".repeat(len - frame))
+}
+
+/// A rig whose daemon holds at most `room` bytes of request bodies.
+async fn capped(scenario: Scenario, room: u64) -> (Rig, Arc<BodyBudget>) {
+    let budget = BodyBudget::new(room);
+    let used = budget.clone();
+    let rig = rig_adjusted(scenario, &[("A", fits())], None, |mut api| {
+        api.bodies = budget;
+        api
+    })
+    .await;
+    (rig, used)
+}
+
+async fn chat(http: reqwest::Client, url: String, body: String) -> reqwest::Response {
+    http.post(url).body(body).send().await.unwrap()
+}
+
+/// Until `done`; the guard only ends a test that would hang.
+async fn until(mut done: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("never happened");
+}
+
+fn hangs_before_headers() -> Scenario {
+    let mut s = scenario("bd02-slow-stream.toml");
+    s.routes
+        .insert("POST /v1/chat/completions".into(), Fault::HangBeforeHeaders);
+    s
+}
+
+#[test]
+fn the_daemons_budget_is_the_fixed_limit() {
+    let (tx, _rx) = mpsc::channel(1);
+    let api = ControlApi::new(Default::default(), String::new(), None, None, 0.0, 0.0, tx);
+    assert_eq!(
+        api.unwrap().bodies.limit(),
+        crate::config::MAX_BUFFERED_BYTES
+    );
+}
+
+#[tokio::test]
+async fn a_body_above_the_room_left_is_503_until_the_held_one_is_gone() {
+    let (rig, used) = capped(hangs_before_headers(), 150).await;
+    let url = rig.url("/v1/chat/completions");
+    let held = tokio::spawn(chat(rig.http.clone(), url.clone(), chat_body(100)));
+    until(|| !rig.upstream_chats().is_empty()).await;
+    assert_eq!(used.used(), 100);
+
+    let refused = chat(rig.http.clone(), url, chat_body(100)).await;
+    assert_eq!(refused.status(), 503);
+    assert_eq!(refused.headers()["retry-after"], "1");
+    let answer: Value = refused.json().await.unwrap();
+    assert_eq!(answer["error"]["code"], "MODEL_BUSY", "{answer}");
+    for route in ["/v1/embeddings", "/v1/rerank"] {
+        let helper = chat(rig.http.clone(), rig.url(route), chat_body(100)).await;
+        assert_eq!(helper.status(), 503, "{route}");
+        let answer: Value = helper.json().await.unwrap();
+        assert_eq!(answer["error"]["code"], "MODEL_BUSY", "{route}: {answer}");
+    }
+    assert_eq!(used.used(), 100);
+    assert_eq!(rig.upstream_chats().len(), 1);
+
+    // the client leaves: the handler is dropped, and its body with it
+    held.abort();
+    until(|| used.used() == 0).await;
+}
+
+#[tokio::test]
+async fn a_body_is_given_back_once_it_has_gone_upstream() {
+    let (rig, used) = capped(scenario("bd02-slow-stream.toml"), 150).await;
+    let url = rig.url("/v1/chat/completions");
+    let mut stream = chat(rig.http.clone(), url.clone(), chat_body(100)).await;
+    assert!(stream.chunk().await.unwrap().is_some());
+    // the answer still streams, and the body no longer counts
+    until(|| used.used() == 0).await;
+    let second = chat(rig.http.clone(), url, chat_body(100)).await;
+    assert_eq!(second.status(), 200);
+}
+
+/// The refused client is still sending: the answer must reach it all the same. It sends in
+/// pieces with pauses, so a server that answers and closes early breaks its pipe.
+#[tokio::test]
+async fn a_client_refused_for_want_of_room_gets_the_answer() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const PIECE: usize = 100 * 1024;
+    let (rig, used) = capped(scenario("bd02-slow-stream.toml"), 1024).await;
+    let mut client = tokio::net::TcpStream::connect(rig.base.trim_start_matches("http://"))
+        .await
+        .unwrap();
+    let head = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+         Content-Length: {}\r\n\r\n",
+        30 * PIECE
+    );
+    client.write_all(head.as_bytes()).await.unwrap();
+    for n in 0..30 {
+        let sent = client.write_all(&[b' '; PIECE]).await;
+        assert!(sent.is_ok(), "piece {n}: {sent:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut got = String::new();
+    client.read_to_string(&mut got).await.unwrap();
+    assert!(got.starts_with("HTTP/1.1 503 "), "{got}");
+    assert!(got.contains("MODEL_BUSY"), "{got}");
+    assert_eq!(used.used(), 0);
+}
+
+/// A declared length takes no room; what has arrived does, until the client is gone.
+#[tokio::test]
+async fn an_upload_that_is_broken_off_gives_its_bytes_back() {
+    use tokio::io::AsyncWriteExt;
+    let (rig, used) = capped(scenario("bd02-slow-stream.toml"), 1 << 20).await;
+    let mut client = tokio::net::TcpStream::connect(rig.base.trim_start_matches("http://"))
+        .await
+        .unwrap();
+    let head = "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: 1000000\r\n\r\n";
+    client.write_all(head.as_bytes()).await.unwrap();
+    client.write_all(&[b' '; 10]).await.unwrap();
+    until(|| used.used() == 10).await;
+    drop(client);
+    until(|| used.used() == 0).await;
 }

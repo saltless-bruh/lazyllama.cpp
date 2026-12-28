@@ -1,8 +1,9 @@
-//! A request that is refused for its size is still read to its end before the 413 goes out
-//! (REQ-PRX-017/AC1). A server that answers and closes with unread data in the socket breaks
+//! A request that is refused for its size (413), or for want of room for its body (503), is
+//! still read to its end before the answer goes out (REQ-PRX-017/AC1). A server that answers and closes with unread data in the socket breaks
 //! the client's pipe, or resets the connection, and the answer is lost. hyper drains only what
 //! has already arrived when a handler drops a body. Nothing is stored, and both the bytes and
 //! the time are bounded.
+use super::body_budget::Unread;
 use crate::config::{REFUSED_BODY_DRAIN_BYTES, REFUSED_BODY_DRAIN_MS};
 use axum::body::{Body, BodyDataStream, Bytes};
 use axum::extract::Request;
@@ -73,7 +74,8 @@ pub(super) async fn middleware(req: Request, next: Next) -> Response {
         })
     });
     let answer = next.run(req).await;
-    if answer.status() == StatusCode::PAYLOAD_TOO_LARGE
+    let unread = answer.extensions().get::<Unread>().is_some();
+    if (unread || answer.status() == StatusCode::PAYLOAD_TOO_LARGE)
         && let Ok(body) = returned.try_recv()
     {
         discard(body).await;

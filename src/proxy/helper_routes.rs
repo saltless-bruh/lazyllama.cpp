@@ -11,7 +11,7 @@ use axum::{
 };
 
 use super::ControlApi;
-use super::streaming::{self, RequestId, content_length, read_body_limited, validate_chat_body};
+use super::streaming::{self, RequestId, content_length, validate_chat_body};
 use crate::config::HelperRole;
 use crate::error::{ApiError, ErrorCode};
 use crate::events::Event;
@@ -57,9 +57,9 @@ async fn to_helper(
     body: Body,
 ) -> Response {
     let limit = api.limits.max_body_bytes;
-    let body = match read_body_limited(body, content_length(headers), limit).await {
+    let body = match api.bodies.read(body, content_length(headers), limit).await {
         Ok(b) => b,
-        Err(e) => return e.request_id(rid).into_response(),
+        Err(e) => return e.answer(rid),
     };
     // Only the model is read, by the same rule as for chat; the original bytes are forwarded.
     let model = match validate_chat_body(&body) {
