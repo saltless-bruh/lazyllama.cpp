@@ -53,7 +53,6 @@ fn a_stop_during_a_helper_probe_leaves_none_of_its_processes() {
         gg = format!("{:?}", model.display().to_string()),
     );
     let state = dir.join("state").display().to_string();
-    let t0 = Instant::now();
     let mut d = DaemonProc::start_config(control, &config, &[("XDG_STATE_HOME", &state)]);
     let end = Instant::now() + WAIT;
     let text = loop {
@@ -68,16 +67,12 @@ fn a_stop_during_a_helper_probe_leaves_none_of_its_processes() {
         .map(|p| p.parse().unwrap())
         .collect();
 
-    eprintln!("probe seen after {:?}", t0.elapsed());
-    let t1 = Instant::now();
     signal(d.child.id(), Signal::TERM);
     assert!(wait_exit(&mut d.child, WAIT).is_some(), "{}", d.log());
-
-    eprintln!(
-        "daemon exited {:?} after SIGTERM\n{}",
-        t1.elapsed(),
-        d.log()
-    );
+    // a stop that waited for the probe's own time limit leaves this line, and proves nothing
+    // about the processes below: the time limit ended them
+    let log = d.log();
+    assert!(!log.contains("did not answer within"), "{log}");
     // SIGKILL is delivered, not awaited: give the kernel a moment to end them
     let end = Instant::now() + Duration::from_secs(5);
     while probe.iter().any(|p| running(*p)) && Instant::now() < end {

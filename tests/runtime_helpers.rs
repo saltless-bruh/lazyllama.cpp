@@ -840,6 +840,8 @@ struct Setup {
     extra: &'static str,
     /// A directory where the key file belongs, so that it cannot be written.
     key_blocked: bool,
+    /// A shell script in place of the server.
+    script: Option<&'static str>,
 }
 
 fn direct_with(setup: Setup, scenario: &str, timing: Timing) -> Direct {
@@ -852,6 +854,11 @@ fn direct_with(setup: Setup, scenario: &str, timing: Timing) -> Direct {
         std::fs::create_dir(root.0.join("helper-embed.key")).unwrap();
     }
     let rt = FakeRt::new(&root.0, "h", &help, scenario);
+    if let Some(body) = setup.script {
+        let server = rt.dir.join("llama-server");
+        std::fs::write(&server, body).unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let model = root.0.join("helper.gguf");
     gguf(&model);
     let text = format!(
@@ -1282,4 +1289,48 @@ async fn the_end_of_a_helper_behind_another_listener_names_that_listener() {
         2,
         "once while it waits, once at its end: {log:?}"
     );
+}
+
+/// A stop returns only when the probe of a helper that was still looking is gone: the daemon
+/// exits right after, and runs no destructor. The test's runtime has one thread, and the test
+/// does not yield to it after `stop_all`, so the helper's task gets no later turn to end it.
+///
+/// Verifies: REQ-RT-023/AC5
+#[tokio::test]
+async fn stop_all_ends_the_probe_of_a_helper_before_it_returns() {
+    let d = direct_with(
+        Setup {
+            script: Some(
+                "#!/bin/sh\nsleep 600 &\nd=$(dirname \"$0\")\n\
+                 echo \"$$ $!\" > \"$d/pids.tmp\" && mv \"$d/pids.tmp\" \"$d/pids\"\nwait\n",
+            ),
+            ..Setup::default()
+        },
+        "",
+        Timing::default(),
+    );
+    let pids = d.rt.dir.join("pids");
+    let probe: Vec<u32> = until("a probe", String::new, async || {
+        let text = std::fs::read_to_string(&pids).ok()?;
+        Some(
+            text.split_whitespace()
+                .map(|p| p.parse().unwrap())
+                .collect(),
+        )
+    })
+    .await;
+
+    assert!(d.shared.helpers.stop_all().await.is_empty());
+
+    // no `.await` from here on. SIGKILL is delivered, not awaited: give the kernel a moment
+    let running = |pid: &u32| proc_stat(*pid).is_some_and(|p| !p.zombie);
+    let end = Instant::now() + Duration::from_secs(5);
+    while probe.iter().any(running) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let left: Vec<u32> = probe.iter().copied().filter(running).collect();
+    for pid in &left {
+        kill(*pid);
+    }
+    assert!(left.is_empty(), "left running: {left:?} of {probe:?}");
 }
