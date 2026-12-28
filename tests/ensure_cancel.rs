@@ -465,6 +465,8 @@ async fn each_start_is_waited_for_and_all_of_them_together_are_bounded() {
     run_until("it waits for the third start", waiting).await;
     // what is left of the total: twice the load time, less what was waited
     tokio::time::advance(LOAD / 3 + Duration::from_secs(2)).await;
+    // before the await: an idle paused clock would go on to the third start's own deadline
+    run_until("the total is used up", || request.is_finished()).await;
     let why = request.await.unwrap();
     assert!(why.contains("did not become healthy"), "{why}");
 }

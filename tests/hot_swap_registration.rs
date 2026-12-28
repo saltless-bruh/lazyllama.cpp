@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
 //! The TUI hot-swap against a router that runs with `--no-models-autoload`: when it falls back
 //! to the load endpoint, and what it records as the daemon's own model (REQ-RT-022/AC1, AC3).
+mod common;
+
+use common::ShortDir;
 use fake_llama_server::{Fault, Scenario};
 use lazyllama::hotswap::warm_load_registered;
 use lazyllama::proxy::{KeyGate, UpstreamState};
@@ -144,7 +147,8 @@ async fn ended(swap: tokio::task::JoinHandle<Result<(), String>>) -> Result<(), 
 /// the wait goes on when it is `Up` again.
 #[tokio::test]
 async fn a_hot_swap_sends_nothing_while_the_runtime_is_not_up_and_then_goes_on() {
-    let loads_end = std::env::temp_dir().join(format!("hsr-{}", std::process::id()));
+    let dir = ShortDir::new("hs"); // removed on drop, also when the test fails
+    let loads_end = dir.0.join("loads-end");
     let (state, ready) = watch::channel(UpstreamState::Up);
     let (_ends, ended_rx) = watch::channel(0u64);
     let (fake, swap) = polling_swap(ready, ended_rx, &loads_end).await;
@@ -157,9 +161,7 @@ async fn a_hot_swap_sends_nothing_while_the_runtime_is_not_up_and_then_goes_on()
     assert!(!swap.is_finished(), "the load was abandoned");
     std::fs::write(&loads_end, "").unwrap();
     state.send_replace(UpstreamState::Up);
-    let done = ended(swap).await;
-    std::fs::remove_file(&loads_end).unwrap();
-    assert_eq!(done, Ok(()));
+    assert_eq!(ended(swap).await, Ok(()));
 }
 
 /// A crash, and a new instance that is already starting: both end the wait at once.

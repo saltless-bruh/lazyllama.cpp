@@ -127,10 +127,10 @@ process took the port, the runtime is ended and the log and status say
 If `ss` cannot tell (it is missing or fails, or it lists no listener), a starting runtime does not
 become healthy. For a healthy runtime one such lookup already shows it unhealthy in status and
 the daemon DEGRADED, but requests still go to it. A second one in a row stops them: nothing is
-sent to the runtime. A new request waits, up to `model_load_ms`, until a lookup shows the
-runtime's own listener again. A model load under way keeps its lock and goes on then; it ends
-when the runtime crashes, is stopped or is replaced, or at its own time limit. The log says why,
-once for each change.
+sent to the runtime. A new request waits until a lookup shows the runtime's own listener again: up
+to `model_load_ms` for each start of the runtime, and twice that for all the starts it waits for. A
+model load under way keeps its lock and goes on then; it ends when the runtime crashes, is stopped
+or is replaced, or at its own time limit. The log says why, once for each change.
 
 ## Install as a user unit (recommended)
 

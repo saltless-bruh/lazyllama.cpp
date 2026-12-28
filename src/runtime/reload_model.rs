@@ -228,3 +228,79 @@ impl Instances {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
+mod tests {
+    use super::{Instances, ResidentUnit, Target};
+    use crate::proxy::UpstreamState;
+    use crate::runtime::monitor::tests::bare;
+    use fake_llama_server::{Handle, ModelsShape, Scenario};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        let end = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(tokio::time::Instant::now() < end, "never: {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn requests(fake: &Handle) -> usize {
+        fake.recorder.of_kind("request").len()
+    }
+
+    /// The load of `A` by `load_target` (`again`: by `load_again`), with the runtime not shown
+    /// to be `Up` for a while in the middle of it.
+    async fn a_load_with_a_gap(again: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let loads_end = dir.path().join("loads-end");
+        let scenario = Scenario {
+            models_shape: ModelsShape::Legacy,
+            hold_loads_until: Some(loads_end.clone()),
+            ..Scenario::default()
+        }
+        .with_model("A", false);
+        let fake = fake_llama_server::spawn(scenario).await;
+        let (inst, _shared) = bare(fake.addr.port());
+        inst.ready.send_replace(UpstreamState::Up);
+        let loader: Arc<Instances> = inst.clone();
+        let load = tokio::spawn(async move {
+            if again {
+                return loader.load_again("A").await;
+            }
+            let target = Target {
+                unit: ResidentUnit {
+                    runtime: "r".into(),
+                    profile: None,
+                    env_hash: Default::default(),
+                },
+                load: Some(("A".into(), "hash".into())),
+            };
+            loader.load_target(&target).await.map_err(|e| e.to_string())
+        });
+        until("the load is polled", || requests(&fake) >= 4).await;
+        inst.ready.send_replace(UpstreamState::Starting);
+        // a poll that was on its way may still arrive
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let quiet = requests(&fake);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(requests(&fake), quiet, "a request was sent in the gap");
+        assert!(!load.is_finished(), "the load was abandoned");
+        std::fs::write(&loads_end, "").unwrap();
+        inst.ready.send_replace(UpstreamState::Up);
+        let done = tokio::time::timeout(Duration::from_secs(10), load).await;
+        assert_eq!(done.expect("the load ends").unwrap(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_switch_load_waits_out_a_runtime_that_is_not_shown_to_be_up() {
+        a_load_with_a_gap(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_restored_load_waits_out_a_runtime_that_is_not_shown_to_be_up() {
+        a_load_with_a_gap(true).await;
+    }
+}

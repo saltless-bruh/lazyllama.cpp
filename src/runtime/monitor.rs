@@ -212,7 +212,7 @@ impl Instances {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
-mod tests {
+pub(super) mod tests {
     use super::{Instances, MainInstance, Running, Untold, UpstreamState};
     use crate::daemon::server::{HostFacts, RuntimeModeName, Shared};
     use crate::daemon::state::{DaemonState, Input};
@@ -227,8 +227,8 @@ mod tests {
         Running::new(pid, 1, rx)
     }
 
-    /// Instances whose slot holds a new instance, pid 2, that is up and serves.
-    async fn replaced() -> (Arc<Instances>, Arc<Shared>) {
+    /// Instances that start nothing, for a runtime that a test plays on `port`.
+    pub(in crate::runtime) fn bare(port: u16) -> (Arc<Instances>, Arc<Shared>) {
         let host = HostFacts {
             cpu_name: "cpu".into(),
             cpu_cores: 1,
@@ -241,14 +241,19 @@ mod tests {
         let file = std::path::Path::new("config.toml");
         let cfg = crate::config::parse_v2("schema_version = 2\n", file, &|_| None).unwrap();
         let main = MainCfg {
-            port: 1,
+            port,
             router_ini: None,
             state_dir: "/nonexistent".into(),
             key_file: "/nonexistent".into(),
             api_key: String::new(),
         };
-        let inst = Instances::new(cfg, Default::default(), vec![], main, shared.clone())
-            .unwrap();
+        let inst = Instances::new(cfg, Default::default(), vec![], main, shared.clone()).unwrap();
+        (inst, shared)
+    }
+
+    /// Instances whose slot holds a new instance, pid 2, that is up and serves.
+    async fn replaced() -> (Arc<Instances>, Arc<Shared>) {
+        let (inst, shared) = bare(1);
         *inst.main.lock().await = Some(MainInstance {
             unit: ResidentUnit {
                 runtime: "r".into(),
