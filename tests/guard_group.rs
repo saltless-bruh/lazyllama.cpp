@@ -127,3 +127,89 @@ async fn a_group_line_printed_by_the_runtime_does_not_name_the_group_to_kill() {
         "the runtime's group survived: {orphans:?}"
     );
 }
+
+// ---------------------------------------------------------------- when the daemon signals
+
+use lazyllama::runtime::backend::Backend;
+use lazyllama::runtime::env::EffectiveEnv;
+use lazyllama::runtime::launch::LaunchSpec;
+use lazyllama::runtime::llama_cpp::LlamaCpp;
+use lazyllama::runtime::process::Spawner;
+
+/// A process of this test in a group of its own, by its exact PID.
+struct Member(i32);
+
+impl Member {
+    fn alive(&self) -> bool {
+        std::fs::read_to_string(format!("/proc/{}/stat", self.0))
+            .is_ok_and(|s| !s.rsplit_once(") ").is_some_and(|(_, t)| t.starts_with('Z')))
+    }
+}
+
+impl Drop for Member {
+    fn drop(&mut self) {
+        if let Some(p) = rustix::process::Pid::from_raw(self.0).filter(|_| self.alive()) {
+            // ignored: it has ended meanwhile
+            let _ = rustix::process::kill_process(p, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+/// Run a stand-in guard that names the group of a process it left running and then does `end`.
+/// Returns that process once the daemon's side has seen the guard end.
+async fn guard_that_ends(end: &str) -> Member {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("member");
+    let guard = dir.path().join("guard");
+    std::fs::write(
+        &guard,
+        format!(
+            "#!/bin/sh\nsetsid sleep 60 >/dev/null 2>&1 &\necho $! > {p}\n\
+             echo \"runtime-guard: group $!\"\nsleep 0.5\n{end}\n",
+            p = pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let backend = LlamaCpp::new("r", "unused".into(), guard, Spawner::start().unwrap(), 200);
+    let spec = LaunchSpec {
+        argv: vec![],
+        env: EffectiveEnv::default(),
+        port: 1,
+        log_tag: "r".into(),
+        on_line: std::sync::Arc::new(|_, _| {}),
+    };
+    // the backend outlives the guard: its spawner thread ending would signal the guard
+    let backend = backend.unwrap();
+    let running = backend.start(&spec).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), running.wait_exit())
+        .await
+        .expect("the guard ends");
+    Member(
+        std::fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap(),
+    )
+}
+
+/// A guard that ends by its own exit has ended its tree itself: the group number may be another
+/// group's by now, so nothing is sent to it (INV-09).
+#[tokio::test]
+async fn a_guard_that_ends_normally_gets_no_signal_after_it() {
+    for code in [0, 2] {
+        let member = guard_that_ends(&format!("exit {code}")).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(member.alive(), "signalled after exit {code}");
+    }
+}
+
+/// Verifies: REQ-SVC-002/AC1
+#[tokio::test]
+async fn the_group_of_a_guard_that_did_not_end_normally_is_killed() {
+    for end in ["kill -KILL $$", "exit 101"] {
+        let member = guard_that_ends(end).await;
+        until("the group is killed", || !member.alive()).await;
+    }
+}

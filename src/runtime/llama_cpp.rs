@@ -90,8 +90,15 @@ where
     });
 }
 
-/// Wait for the guard, then end its process group if the guard itself was killed: nothing else
-/// would (REQ-SVC-002).
+/// Did the guard end by its own exit, with its tree ended? 0: it was asked to stop; 2: the
+/// runtime exited. A signal, a panic or a failed wait is none of these.
+fn ended_its_tree(status: Option<std::process::ExitStatus>) -> bool {
+    matches!(status.and_then(|s| s.code()), Some(0 | 2))
+}
+
+/// Wait for the guard, then end its process group if the guard did not do so itself: nothing
+/// else would (REQ-SVC-002). After a normal end the group number is not the runtime's any
+/// more, so nothing is sent to it (INV-09).
 fn watch_exit(
     mut child: std::process::Child,
     group: Arc<Mutex<Option<Pid>>>,
@@ -99,7 +106,9 @@ fn watch_exit(
 ) {
     tokio::spawn(async move {
         let status = tokio::task::spawn_blocking(move || child.wait()).await;
-        if let Some(pg) = group.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        let normal = ended_its_tree(status.as_ref().ok().and_then(|r| r.as_ref().ok()).copied());
+        let named = group.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(pg) = named.filter(|_| !normal) {
             let _ = rustix::process::kill_process_group(pg, rustix::process::Signal::KILL);
         }
         let how = match status {
