@@ -7,13 +7,23 @@ use common::{ShortDir, limits};
 use fake_llama_server::{Fault, ModelSpec, ModelsShape, Scenario};
 use lazyllama::events::{Event, LoadOutcome};
 use lazyllama::proxy::{
-    ControlApi, EnsureOutcome, EnsureRequest, InFlight, ProgressSink, UpstreamState, app,
+    ControlApi, EnsureOutcome, EnsureRequest, InFlight, ProfileMeta, ProgressSink, UpstreamState,
+    app,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, mpsc, watch};
+
+/// Zero estimates and zero reserves: the oracle passes on any host, with a GPU or without one.
+fn fits() -> ProfileMeta {
+    ProfileMeta {
+        est_vram_gb: Some(0.0),
+        est_ram_gb: Some(0.0),
+        ..common::profile()
+    }
+}
 
 /// The proxy over a fake router with one model, with the ensure lock in the test's hand.
 struct Gated {
@@ -54,7 +64,7 @@ async fn over(s: Scenario, ids: &[&str], ready: Option<watch::Receiver<UpstreamS
     let lock = Arc::new(Mutex::new(()));
     let api = ControlApi::new(
         ids.iter()
-            .map(|id| (id.to_string(), common::profile()))
+            .map(|id| (id.to_string(), fits()))
             .collect::<HashMap<_, _>>(),
         fake.base_url(),
         None,
@@ -417,7 +427,7 @@ async fn each_start_is_waited_for_and_all_of_them_together_are_bounded() {
     let (tx, _events) = mpsc::channel(256);
     let lock = Arc::new(Mutex::new(()));
     let api = ControlApi::new(
-        HashMap::from([("A".to_string(), common::profile())]),
+        HashMap::from([("A".to_string(), fits())]),
         "http://127.0.0.1:1".into(), // never asked: the runtime is never `Up` without the lock
         None,
         None,
