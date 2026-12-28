@@ -27,6 +27,8 @@ pub const MAX_CONNECTIONS: usize = 256;
 pub const REQUEST_HEAD_MS: u64 = 10_000;
 /// §6 `proxy.max_buffered_bytes`: request bodies in memory, all requests together.
 pub const MAX_BUFFERED_BYTES: u64 = 268_435_456;
+/// §6 `proxy.client_stall_ms`: a client that takes no response data for this long is given up.
+pub const CLIENT_STALL_MS: u64 = 300_000;
 /// §6 `timeouts.health_probe_ms`: one runtime `/health` probe (REQ-RT-016).
 pub const HEALTH_PROBE_MS: u64 = 2_000;
 /// Characters of the server's SHA-256 that `/v1/status` shows (REQ-PRX-015/AC1).

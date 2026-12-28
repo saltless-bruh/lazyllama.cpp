@@ -103,3 +103,4 @@ One line per completed task (Appendix A format): `date · task · sha · DONE|BL
 2026-12-28 · P2 · T2.4 · (this commit) · DONE · rest of security fix B: the port audit reads the expected processes before `ss` runs, and reads `/proc` on a blocking thread
 2026-12-28 · P1 · T1.12 · (this commit) · DONE · security fix C (CR-20): the TCP listener has its own accept loop with a cap of 256 open connections and a 10 s request-head time (HTTP/1 only); the Unix socket is not limited
 2026-12-28 · P1 · T1.12 · (this commit) · DONE · security fix C (CR-20): one 256 MiB budget for the request bodies that the daemon holds (chat and helper routes); above it 503 `MODEL_BUSY` with `Retry-After`
+2026-12-28 · P1 · T1.12 · (this commit) · DONE · security fix C (CR-20): a client that takes no response data for 300 s gives up its slot and upstream connection (`UPSTREAM_STREAM_ABORTED ... client stopped reading`) and is disconnected

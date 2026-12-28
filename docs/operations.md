@@ -194,8 +194,8 @@ hot-swap do not wait: they interrupt. The TUI asks before each of these and befo
 `n/a` and `y` proceeds.
 
 A forced switch frees each stream's slot and upstream connection at once, also when the client
-stopped reading. A switch without `--force` waits for such a client. `service stop` or Ctrl+K
-cancels the waiting switch.
+stopped reading. A switch without `--force` waits for such a client until it is given up after
+300 s (see [Limits](#limits)). `service stop` or Ctrl+K cancels the waiting switch.
 
 Ctrl-C during that wait cancels the change, except for an apply from the tuner, which runs to its
 end from the start. Once a change has begun (a restart, a switch, a promotion, a
@@ -231,6 +231,7 @@ The Unix socket has neither of those two, so an operator can reach `/admin` when
 | Open TCP connections | 256 | A further connection is not accepted: it waits in the kernel backlog until one closes. |
 | Time to receive a request head | 10 s | The connection is closed, without an answer. |
 | Request bodies in memory, all requests together | 256 MiB | 503 `MODEL_BUSY` with `Retry-After`, for chat, embeddings and rerank. |
+| A client that takes no data of a streaming answer | 300 s | The answer ends unfinished and the connection is closed. |
 
 The head time also closes a kept-alive connection on which no next request starts within 10 s of
 the last answer. A client with a connection pool then opens a new connection. It does not limit
@@ -243,6 +244,13 @@ A body counts as it arrives, not by its declared `Content-Length`, and until the
 it go: after the runtime or helper answered, or when the request ends in any other way. A refused
 body is read to its end and thrown away, so that the client sees the answer. If `max_body_bytes`
 is set above 256 MiB, a single request larger than 256 MiB gets this 503, not a 413.
+
+The 300 s start again with each piece of the answer that the daemon can hand on, so a slow client
+that still reads is not cut. It applies to what chat, embeddings and rerank relay while the runtime
+or helper still sends. The daemon then frees the request's slot, closes its upstream connection and
+logs `UPSTREAM_STREAM_ABORTED request_id=... client stopped reading`; nothing is added to the
+answer. On the Unix socket the slot is freed the same way, and the connection ends when the client
+reads again.
 
 ## Reloading the config
 

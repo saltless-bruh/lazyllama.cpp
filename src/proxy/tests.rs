@@ -939,3 +939,95 @@ async fn an_upload_that_is_broken_off_gives_its_bytes_back() {
     drop(client);
     until(|| used.used() == 0).await;
 }
+
+// ── a client that does not read (CR-20) ─────────────────────────────────────────────────
+
+/// An answer far larger than the socket buffers between the daemon and a client.
+fn huge_answer() -> Scenario {
+    let mut s = scenario("bd02-slow-stream.toml");
+    s.routes.insert(
+        "POST /v1/chat/completions".into(),
+        Fault::RawChunks {
+            items: vec!["x".repeat(64 * 1024); 512],
+            delay_ms: 0,
+            code: 200,
+            content_type: "text/event-stream".into(),
+            headers: Vec::new(),
+        },
+    );
+    s
+}
+
+#[test]
+fn the_daemons_stall_time_is_the_fixed_limit() {
+    let (tx, _rx) = mpsc::channel(1);
+    let api = ControlApi::new(Default::default(), String::new(), None, None, 0.0, 0.0, tx);
+    let fixed = Duration::from_millis(crate::config::CLIENT_STALL_MS);
+    assert_eq!(api.unwrap().client_stall, fixed);
+}
+
+/// The daemon's server and app. A change that does not force waits for the slot, goes on once
+/// the silent client is given up, and the client's connection is closed with the answer unfinished.
+#[tokio::test]
+async fn a_client_that_stops_reading_loses_its_slot_and_its_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let fake = fake_llama_server::spawn(huge_answer()).await;
+    let (tx, mut events) = mpsc::channel(256);
+    let profiles = [("A".to_string(), fits())].into_iter().collect();
+    let flight = InFlight::new();
+    let mut api = ControlApi::new(profiles, fake.base_url(), None, None, 0.0, 0.0, tx)
+        .unwrap()
+        .gate(Arc::default(), flight.clone());
+    api.client_stall = Duration::from_millis(500);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = app(Arc::new(api)).unwrap();
+    let (_stop, stopping) = tokio::sync::watch::channel(false);
+    let long = Duration::from_secs(60);
+    tokio::spawn(crate::daemon::tcp_server::serve(
+        listener, app, 1, long, stopping,
+    ));
+
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let body = r#"{"model":"A"}"#;
+    let request = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    client.write_all(request.as_bytes()).await.unwrap();
+    until(|| flight.active() == 1).await;
+    tokio::time::timeout(Duration::from_secs(30), flight.wait_idle())
+        .await
+        .expect("the slot is still held");
+    let aborted = async {
+        while let Some(event) = events.recv().await {
+            if let Event::LogLine(line) = event
+                && line.starts_with("UPSTREAM_STREAM_ABORTED request_id=")
+                && line.ends_with(" client stopped reading")
+            {
+                return true;
+            }
+        }
+        false
+    };
+    let logged = tokio::time::timeout(Duration::from_secs(10), aborted).await;
+    assert_eq!(logged, Ok(true));
+    // the cap of this server is 1: a second client is served only once the first one's
+    // connection is closed, and the first one has not read a byte yet
+    let second = reqwest::get(format!("http://{addr}/healthz"));
+    let second = tokio::time::timeout(Duration::from_secs(10), second).await;
+    assert_eq!(
+        second
+            .expect("the connection is still held")
+            .unwrap()
+            .status(),
+        200
+    );
+    let mut got = Vec::new();
+    // a reset is a close as well
+    let _ = tokio::time::timeout(Duration::from_secs(30), client.read_to_end(&mut got))
+        .await
+        .expect("the connection stays open");
+    assert!(got.starts_with(b"HTTP/1.1 200"));
+    assert!(!got.ends_with(b"0\r\n\r\n"), "the answer looks complete");
+}

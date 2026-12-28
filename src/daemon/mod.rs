@@ -16,7 +16,7 @@ pub mod server;
 pub mod shutdown;
 pub mod state;
 pub mod tasks;
-mod tcp_server;
+pub(crate) mod tcp_server;
 pub mod token;
 pub mod wire;
 

@@ -82,6 +82,7 @@ async fn to_helper(
         body,
         rid,
         &api.limits,
+        api.client_stall,
         None,
         move |l| {
             // ignored: a full or closed log channel drops the line; logging must never block or fail the caller

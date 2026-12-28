@@ -153,6 +153,7 @@ pub async fn forward(
     body: Bytes,
     request_id: &str,
     limits: &ProxyLimits,
+    client_stall: Duration,
     in_flight: Option<InFlightGuard>,
     log: impl Fn(String) + Send + Sync + 'static,
 ) -> Response {
@@ -227,8 +228,10 @@ pub async fn forward(
         request_id,
         Box::new(log),
         limits.idle,
+        client_stall,
         in_flight,
     );
+    b = b.extension(stream.cut());
     b.body(Body::from_stream(stream)).unwrap_or_else(|e| {
         ApiError::new(
             ErrorCode::RuntimeUnhealthy,

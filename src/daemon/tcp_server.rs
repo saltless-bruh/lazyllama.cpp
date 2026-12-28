@@ -1,5 +1,7 @@
 //! The server of the loopback TCP listener: a cap on open connections and a time limit for each
-//! request head (§6 `listener.*`, CR-20). HTTP/1 only: the limits are hyper's HTTP/1 ones.
+//! request head (§6 `listener.*`, CR-20). HTTP/1 only: the limits are hyper's HTTP/1 ones. It
+//! also closes the connection of an answer whose client stopped reading (`ClientCut`).
+use crate::proxy::ClientCut;
 use axum::Router;
 use axum::extract::ConnectInfo;
 use axum::serve::Listener;
@@ -12,11 +14,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 
 /// Serve `app` on `listener` until `stop` is set, then until the last connection has closed.
 /// Above `max_connections` nothing is accepted: clients wait in the backlog of the kernel.
-pub(super) async fn serve(
+pub(crate) async fn serve(
     mut listener: TcpListener,
     app: Router,
     max_connections: usize,
@@ -67,10 +69,22 @@ impl Connection {
         let asked = Arc::new(AtomicBool::new(false));
         let asks = asked.clone();
         let app = TowerToHyperService::new(app);
+        // an answer whose client stopped reading asks for the close (see `ClientCut`)
+        let cut = Arc::new(Notify::new());
+        let wire = cut.clone();
         let service = service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
             asks.store(true, Ordering::SeqCst);
             req.extensions_mut().insert(ConnectInfo(peer));
-            app.call(req)
+            let answer = app.call(req);
+            let wire = wire.clone();
+            async move {
+                let answer = answer.await;
+                if let Ok(Some(client)) = answer.as_ref().map(|a| a.extensions().get::<ClientCut>())
+                {
+                    client.wire(wire);
+                }
+                answer
+            }
         });
         let mut conn = std::pin::pin!(
             http1::Builder::new()
@@ -82,12 +96,16 @@ impl Connection {
         // one to go to; hyper has already closed it
         tokio::select! {
             _ = conn.as_mut() => {}
+            () = cut.notified() => {}
             () = super::shutdown::stopped(self.stop) => {
                 // hyper counts a connection without a first head as busy and would wait the
                 // head time for it: nothing is in flight there, so it is dropped
                 if asked.load(Ordering::SeqCst) {
                     conn.as_mut().graceful_shutdown();
-                    let _ = conn.await;
+                    tokio::select! {
+                        _ = conn => {}
+                        () = cut.notified() => {}
+                    }
                 }
             }
         }
