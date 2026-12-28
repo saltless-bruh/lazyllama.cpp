@@ -201,6 +201,20 @@ fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
+/// What the port audit takes for the runtime, from the config and the process of this moment.
+pub(super) async fn expected_listener(
+    rt: Arc<crate::runtime::Runtime>,
+    reload: Arc<super::reload::ReloadCtx>,
+) -> crate::telemetry::port_audit::Expected {
+    let supervised = match rt.instances() {
+        Some(i) => i.main_pid().await,
+        None => None,
+    };
+    let cfg = reload.config().await;
+    let servers = cfg.runtimes.values().map(|r| r.server.as_path());
+    crate::telemetry::port_audit::Expected::new(servers, supervised)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal

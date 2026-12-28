@@ -35,8 +35,9 @@ All notable changes to this project are documented here. The format follows
 - A wrongly typed value of a secret-named key in any case (`HF_TOKEN`, `DB_PASSWORD`) is no
   longer printed in the config diagnostic.
 - The port audit shows `SECURE` only when every socket that listens on the runtime's port
-  belongs to a process named `llama-server`. Before, that text anywhere in the `ss` output was
-  enough. A failed `ss` shows `AUDIT ERROR`.
+  belongs to the daemon's own runtime, or to a process named `llama-server` or like the file of a
+  configured `runtimes.<id>.server` (the first 15 bytes of the name). Before, the text
+  `llama-server` anywhere in the `ss` output was enough. A failed `ss` shows `AUDIT ERROR`.
 - `est_vram_gb` and `est_ram_gb` that are NaN, infinite or negative are a config error with the
   file, line and column. Before, they could turn the load gate off.
 - A crash dump that could not be written is reported as an error, not as saved.

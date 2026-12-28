@@ -117,7 +117,7 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
             return Exit::Error;
         }
     };
-    spawn_producers(&settings, &scan, &shared, &tx, &rt);
+    spawn_producers(&settings, &scan, &shared, &tx, &rt, &reload);
     shared.apply(Input::Started);
     shared.log(format!(
         "lazyllama: daemon ready on 127.0.0.1:{} and {}",
@@ -359,6 +359,7 @@ fn spawn_producers(
     shared: &Arc<Shared>,
     tx: &mpsc::Sender<Event>,
     rt: &Arc<runtime::Runtime>,
+    reload: &Arc<reload::ReloadCtx>,
 ) {
     let reg = shared.tasks.clone();
     let (t, nv) = (tx.clone(), scan.has_nvidia);
@@ -371,9 +372,11 @@ fn spawn_producers(
         let (t, host, key) = (t.clone(), host.clone(), key.clone());
         crate::model::discovery::spawn_models_poller(t, host, port, key, ready.clone())
     });
-    let t = tx.clone();
+    let (t, rt2, reload2) = (tx.clone(), rt.clone(), reload.clone());
     supervise(reg.clone(), "port_audit", true, tx.clone(), move || {
-        crate::telemetry::port_audit::spawn_port_audit(t.clone(), port)
+        let (rt, reload) = (rt2.clone(), reload2.clone());
+        let expected = move || tasks::expected_listener(rt.clone(), reload.clone());
+        crate::telemetry::port_audit::spawn_port_audit(t.clone(), port, expected)
     });
     // External mode only: managed mode captures the runtime's own output (REQ-DMN-011).
     let runtime::Mode::External { unit } = &rt.mode else {
