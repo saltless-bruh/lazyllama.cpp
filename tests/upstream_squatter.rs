@@ -146,7 +146,7 @@ async fn a_squatter_on_the_port_of_a_stopped_runtime_gets_no_key() {
 }
 
 /// An `ss` that a test can make fail (`fail`) or name another process (`foreign`); it counts the
-/// lookups that failed. Else it is the host's own.
+/// lookups that failed, by their first argument. Else it is the host's own.
 fn switchable_ss() -> (ShortDir, String) {
     let dir = fake_nvidia_smi(&[1000]);
     let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
@@ -156,7 +156,7 @@ fn switchable_ss() -> (ShortDir, String) {
     let d = dir.0.display();
     let script = format!(
         "#!/bin/sh\n\
-         if [ -e {d}/fail ]; then echo x >> {d}/failed; exit 1; fi\n\
+         if [ -e {d}/fail ]; then echo \"$1\" >> {d}/failed; exit 1; fi\n\
          if [ -e {d}/foreign ]; then\n\
          echo \"LISTEN 0 9 127.0.0.1:${{2##*:}} 0.0.0.0:* users:((\\\"x\\\",pid=1,fd=3))\"; exit 0\nfi\n\
          exec {} \"$@\"\n",
@@ -194,7 +194,9 @@ async fn a_runtime_whose_ownership_can_no_longer_be_told_gets_no_request() {
     std::fs::write(dir.0.join("fail"), "").unwrap();
     // the third lookup has begun: two have been judged
     until(&m, "three lookups have failed", async || {
-        std::fs::read_to_string(dir.0.join("failed")).is_ok_and(|t| t.lines().count() >= 3)
+        // only the health probe's lookups (`-ltnpH`): the port audit runs `ss` on the port too
+        std::fs::read_to_string(dir.0.join("failed"))
+            .is_ok_and(|t| t.lines().filter(|l| *l == "-ltnpH").count() >= 3)
     })
     .await;
     let before = recorded_chats(&m);
