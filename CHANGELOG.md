@@ -51,9 +51,9 @@ All notable changes to this project are documented here. The format follows
   the runtime. It is refused now.
 - The API probe no longer logs `metrics no` for a router that answers `GET /metrics` with 400;
   it logs `metrics unknown` with the reason.
-- A sampler key in `preset_globals` no longer reaches the router: the start is refused and
-  names the key. `config migrate` also reports each `[*]` key that the runtime's help does not
-  list.
+- A `preset_globals` key that the runtime's help does not list, or a sampler key, no longer
+  reaches the router: the start is refused and names the key. `config migrate` reports such
+  keys of `[*]`.
 - `status.resident` no longer names a model that nothing holds: it is null after the runtime
   stops, crashes, restarts or is switched, and after a failed load that unloaded the old model.
   A runtime with no router shows its profile from the first healthy probe. The `active_model`

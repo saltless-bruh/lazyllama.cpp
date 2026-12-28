@@ -43,7 +43,7 @@ pub async fn run(flag: Option<&Path>, router_ini: Option<&Path>, json_out: bool)
     }
 }
 
-/// The `[*]` keys of the migrated file that `check_extra`'s rule would not take, judged by the
+/// The `[*]` keys of the migrated file that the daemon would refuse at start, judged by the
 /// runtime's own `--help`. They stay in the file: the operator decides.
 async fn refused_globals(path: &Path, env: config::Env<'_>) -> Vec<String> {
     let cfg = match config::load(Some(path), env) {
@@ -60,7 +60,7 @@ async fn refused_globals(path: &Path, env: config::Env<'_>) -> Vec<String> {
             Ok(caps) if !caps.has("native_router") => {}
             Ok(caps) => notes.extend(def.preset_globals.keys().filter_map(|key| {
                 validate::refused_key(key, &caps).map(|why| {
-                    format!("[*] {key}: {why}; the router may ignore or refuse it, check it")
+                    format!("[*] {key}: {why}; the daemon refuses to start with it, remove it")
                 })
             })),
             Err(e) => notes.push(format!(

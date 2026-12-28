@@ -17,9 +17,8 @@ pub fn sampler_key(key: &str, caps: &CapabilitySet) -> Option<String> {
         .then(|| SAMPLER_IGNORED.to_string())
 }
 
-/// What `config migrate` reports of the `[*]` key `key`, judged as `check_extra` judges a flag
-/// (REQ-RT-008): a key is any spelling or env name that the help's options take. A start
-/// refuses only the sampler keys of these (see `check_values`).
+/// Why the `[*]` key `key` may not go into a router preset, judged as `check_extra` judges a
+/// flag (REQ-RT-008): a key is any spelling or env name that the help's options take.
 pub fn refused_key(key: &str, caps: &CapabilitySet) -> Option<String> {
     let flag = format!("--{key}");
     if let Some(why) = sampler_key(key, caps) {
@@ -60,7 +59,7 @@ pub(super) fn check_values(
     }
     let globals = def.filter(|_| mode == ServeMode::Router);
     for (key, value) in globals.iter().flat_map(|d| &d.preset_globals) {
-        if let Some(why) = sampler_key(key, caps).or_else(|| refused_value(caps, key, value)) {
+        if let Some(why) = refused_key(key, caps).or_else(|| refused_value(caps, key, value)) {
             out.capability(false, &format!("preset_globals.{key}"), why);
         }
     }
