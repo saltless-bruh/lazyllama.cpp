@@ -138,6 +138,9 @@ pub(crate) async fn while_up<T>(
     }
 }
 
+const NOT_RUNNING: &str =
+    "RUNTIME_UNHEALTHY: the runtime is not running (stopped, crashed or failed to start)";
+
 /// Daemon state as `/v1/status` fields (`daemon_state`, `runtime`, `resident`, …).
 pub trait StatusSource: Send + Sync {
     fn status_fields(&self) -> serde_json::Map<String, serde_json::Value>;
@@ -281,16 +284,22 @@ impl ControlApi {
             .is_none_or(|rx| *rx.borrow() == UpstreamState::Up)
     }
 
-    /// `Err` when the runtime did not become healthy within `model_load_ms`.
-    async fn wait_upstream(&self) -> Result<(), String> {
+    /// `None`: an external runtime, whose state is not followed.
+    fn upstream_state(&self) -> Option<UpstreamState> {
+        self.upstream_ready.as_ref().map(|rx| *rx.borrow())
+    }
+
+    /// Wait while the runtime is `Starting`; what it is then is for the caller to look at.
+    /// `Err` when it still starts at `deadline`.
+    async fn wait_while_starting(&self, deadline: tokio::time::Instant) -> Result<(), String> {
         let Some(rx) = &self.upstream_ready else {
             return Ok(());
         };
         let mut rx = rx.clone();
-        let budget = std::time::Duration::from_millis(crate::config::MODEL_LOAD_MS);
-        match tokio::time::timeout(budget, rx.wait_for(|s| *s != UpstreamState::Starting)).await {
-            Ok(Ok(s)) if *s == UpstreamState::Up => Ok(()),
-            Ok(_) => Err("RUNTIME_UNHEALTHY: the runtime is not running (stopped, crashed or failed to start)".into()),
+        let started = rx.wait_for(|s| *s != UpstreamState::Starting);
+        match tokio::time::timeout_at(deadline, started).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(_)) => Err(NOT_RUNNING.into()),
             Err(_) => Err(format!(
                 "RUNTIME_UNHEALTHY: the runtime did not become healthy within {} ms",
                 crate::config::MODEL_LOAD_MS

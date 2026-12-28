@@ -3,11 +3,12 @@
 //! (DEC-03), and a request that still waits for the lock leaves the queue without a load.
 mod common;
 
-use common::limits;
+use common::{ShortDir, limits};
 use fake_llama_server::{Fault, ModelSpec, ModelsShape, Scenario};
 use lazyllama::events::{Event, LoadOutcome};
-use lazyllama::proxy::{ControlApi, InFlight, UpstreamState, serve};
+use lazyllama::proxy::{ControlApi, InFlight, UpstreamState, app};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, mpsc, watch};
@@ -21,11 +22,12 @@ struct Gated {
     base: String,
 }
 
-/// A router whose warm-up of `A` answers after `load_ms`; `ready` is the managed runtime's
-/// state, when the test drives it.
-async fn gated(load_ms: u64, ready: Option<watch::Receiver<UpstreamState>>) -> Gated {
+/// A router whose warm-up of `A` answers once `answer` exists (`None`: at once); `ready` is the
+/// managed runtime's state, when the test drives it.
+async fn gated(answer: Option<PathBuf>, ready: Option<watch::Receiver<UpstreamState>>) -> Gated {
     let mut s = Scenario {
         models_shape: ModelsShape::Legacy,
+        hold_reply_until: answer,
         ..Scenario::default()
     };
     s.models.push(ModelSpec {
@@ -37,7 +39,7 @@ async fn gated(load_ms: u64, ready: Option<watch::Receiver<UpstreamState>>) -> G
         "POST /v1/chat/completions".into(),
         Fault::Chunks {
             items: vec!["x".into()],
-            delay_ms: load_ms,
+            delay_ms: 0,
         },
     );
     let fake = fake_llama_server::spawn(s).await;
@@ -61,17 +63,11 @@ async fn gated(load_ms: u64, ready: Option<watch::Receiver<UpstreamState>>) -> G
         None => api,
     };
     let api = Arc::new(api);
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    tokio::spawn(serve(api.clone(), ([127, 0, 0, 1], port).into()));
-    let base = format!("http://127.0.0.1:{port}");
-    until("the proxy listens", async || {
-        reqwest::get(format!("{base}/healthz")).await.is_ok()
-    })
-    .await;
+    // the listener is bound here, so no other process can take the port before the proxy does
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let routes = app(api.clone()).unwrap();
+    tokio::spawn(async move { axum::serve(listener, routes).await });
     Gated {
         api,
         lock,
@@ -111,10 +107,12 @@ fn chats(g: &Gated) -> usize {
         .count()
 }
 
-/// Verifies: REQ-RT-010/AC1 (DEC-03), REQ-DMN-007/AC1, REQ-PRX-006/AC1
+/// Verifies: REQ-RT-010/AC1 (DEC-03), REQ-DMN-007/AC1
 #[tokio::test]
 async fn a_disconnect_during_a_load_keeps_the_lock_until_the_load_ends() {
-    let mut g = gated(3000, None).await;
+    let dir = ShortDir::new("ec");
+    let answer = dir.0.join("answer");
+    let mut g = gated(Some(answer.clone()), None).await;
     let client = tokio::spawn(
         reqwest::Client::new()
             .post(format!("{}/v1/chat/completions", g.base))
@@ -135,6 +133,7 @@ async fn a_disconnect_during_a_load_keeps_the_lock_until_the_load_ends() {
         g.lock.try_lock().is_err(),
         "the lock is free while the router still loads"
     );
+    std::fs::write(&answer, "").unwrap();
     let outcome = next(&mut g.events, |e| match e {
         Event::LoadFinished { outcome, .. } => Some(outcome),
         _ => None,
@@ -159,7 +158,9 @@ async fn a_disconnect_during_a_load_keeps_the_lock_until_the_load_ends() {
 #[tokio::test]
 async fn a_load_ends_and_frees_the_lock_when_the_runtime_goes_down() {
     let (state, ready) = watch::channel(UpstreamState::Up);
-    let mut g = gated(60_000, Some(ready)).await;
+    let dir = ShortDir::new("ec");
+    // never written: only the runtime going down ends this load
+    let mut g = gated(Some(dir.0.join("answer")), Some(ready)).await;
     let client = tokio::spawn(
         reqwest::Client::new()
             .post(format!("{}/v1/ensure", g.base))
@@ -185,7 +186,7 @@ async fn a_load_ends_and_frees_the_lock_when_the_runtime_goes_down() {
 
 /// The client of `request` leaves while it waits for the ensure lock, which the test holds.
 async fn leaves_the_queue_without_a_load(path: &str) {
-    let mut g = gated(0, None).await;
+    let mut g = gated(None, None).await;
     let held = g.lock.clone().lock_owned().await;
     let http = reqwest::Client::new();
     let request = match path {
@@ -228,4 +229,73 @@ async fn a_stream_client_that_leaves_the_queue_causes_no_load() {
 #[tokio::test]
 async fn an_ensure_client_that_leaves_the_queue_causes_no_load() {
     leaves_the_queue_without_a_load("/v1/ensure").await;
+}
+
+/// Verifies: REQ-RT-010/AC1 (DEC-03)
+///
+/// A request that waits for a runtime which does not come up does not hold the load lock: a
+/// switch goes through, and the request then goes on behind it.
+#[tokio::test]
+async fn a_switch_goes_through_while_a_request_waits_for_the_runtime() {
+    let (state, ready) = watch::channel(UpstreamState::Starting);
+    let mut g = gated(None, Some(ready)).await;
+    let client = tokio::spawn(
+        reqwest::Client::new()
+            .post(format!("{}/v1/ensure", g.base))
+            .header("content-type", "application/json")
+            .body(r#"{"profile":"A"}"#)
+            .send(),
+    );
+    // the API holds one receiver; a second one is the request waiting for the runtime
+    until("the request waits for the runtime", async || {
+        state.receiver_count() >= 2
+    })
+    .await;
+    let switch = tokio::time::timeout(Duration::from_secs(5), g.lock.clone().lock_owned())
+        .await
+        .expect("a waiting request holds the load lock");
+    // the switch: the hung runtime ends, the new one starts and becomes healthy
+    state.send_replace(UpstreamState::Down);
+    state.send_replace(UpstreamState::Starting);
+    state.send_replace(UpstreamState::Up);
+    assert_eq!(chats(&g), 0, "a load ran beside the switch");
+    drop(switch);
+    let answer = client.await.unwrap().unwrap();
+    assert_eq!(answer.status(), 200, "{answer:?}");
+    next(&mut g.events, |e| {
+        matches!(e, Event::LoadStarted { .. }).then_some(())
+    })
+    .await;
+}
+
+/// Verifies: REQ-RT-010/AC1 (DEC-03)
+///
+/// A request that sees the runtime go down while another holds the lock looks again behind it:
+/// the change may bring the runtime back.
+#[tokio::test]
+async fn a_request_that_sees_a_switch_stop_the_runtime_waits_for_the_switch() {
+    let (state, ready) = watch::channel(UpstreamState::Starting);
+    let g = gated(None, Some(ready)).await;
+    let client = tokio::spawn(
+        reqwest::Client::new()
+            .post(format!("{}/v1/ensure", g.base))
+            .header("content-type", "application/json")
+            .body(r#"{"profile":"A"}"#)
+            .send(),
+    );
+    until("the request waits for the runtime", async || {
+        state.receiver_count() >= 2
+    })
+    .await;
+    let switch = tokio::time::timeout(Duration::from_secs(5), g.lock.clone().lock_owned())
+        .await
+        .expect("a waiting request holds the load lock");
+    state.send_replace(UpstreamState::Down);
+    // the request has seen it once its wait is over, and it must then be at the lock
+    until("the request saw it", async || state.receiver_count() == 1).await;
+    assert!(!client.is_finished(), "answered beside the switch");
+    state.send_replace(UpstreamState::Up);
+    drop(switch);
+    let answer = client.await.unwrap().unwrap();
+    assert_eq!(answer.status(), 200, "{answer:?}");
 }

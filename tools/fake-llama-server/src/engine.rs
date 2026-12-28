@@ -272,6 +272,9 @@ async fn apply_fault(
         Fault::Chunks { items, delay_ms } if is_chat => {
             st.load(&model);
             tokio::time::sleep(Duration::from_millis(delay_ms * items.len() as u64)).await;
+            while st.scenario.hold_reply_until.as_ref().is_some_and(|g| !g.exists()) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             json_resp(200, completion(&model, &items.concat()))
         }
         Fault::Chunks { items, delay_ms } => stream_body(

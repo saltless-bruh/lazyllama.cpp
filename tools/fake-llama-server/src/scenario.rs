@@ -69,6 +69,10 @@ pub struct Scenario {
     /// goes away ends the wait. Off by default.
     #[serde(default)]
     pub hold_stream_until: Option<PathBuf>,
+    /// A `chunks` chat that does not stream is answered only once this file exists (after its
+    /// delay), so a test decides when a warm-up load ends. Off by default.
+    #[serde(default)]
+    pub hold_reply_until: Option<PathBuf>,
     /// Binary only: lines printed to stderr at each chat request. Off by default.
     #[serde(default)]
     pub log_on_chat: Vec<String>,
