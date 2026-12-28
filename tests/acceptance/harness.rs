@@ -103,6 +103,26 @@ impl Drop for TempDir {
     }
 }
 
+/// Write a fake `nvidia-smi` (12 GB in total, 1 000 MB used) to `<home>/tools` and give the `PATH`
+/// that finds it first. A test never asks the host's GPU, and gives one result with and without one.
+pub fn path_with_fake_gpu(home: &TempDir) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+    let script = "#!/bin/sh\ncase \"$1\" in\n\
+        --query-gpu=memory.used) echo 1000;;\n\
+        --query-gpu=memory.total) echo 12288;;\n\
+        --query-gpu=name,memory.total) echo 'Fake GPU, 12288';;\n\
+        --query-gpu=memory.used,*) echo '1000, 40, 50.0, 170.0, 5, 3, 30, 1800, 7000';;\n\
+        esac\n";
+    // once per home: a running daemon can be executing the file
+    if !home.path().join("tools/nvidia-smi").exists() {
+        let tool = home.write("tools/nvidia-smi", script);
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let host = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(home.path().join("tools")).chain(std::env::split_paths(&host));
+    std::env::join_paths(dirs).expect("PATH")
+}
+
 /// A private runtime directory (`$XDG_RUNTIME_DIR`), mode 0700, with a short path: a Unix
 /// socket path must stay under 108 bytes, so it lives in `/tmp/sn-<pid>-<n>`, not in the
 /// target directory. Removed on drop. A test never inherits the real `$XDG_RUNTIME_DIR`.
@@ -197,6 +217,7 @@ impl Daemon {
         let mut cmd = CommandBuilder::new(binary());
         cmd.arg("daemon");
         cmd.env("HOME", home.path());
+        cmd.env("PATH", path_with_fake_gpu(&home));
         cmd.env("XDG_RUNTIME_DIR", runtime.path());
         cmd.env_remove("XDG_CONFIG_HOME");
         cmd.env_remove("SUDO_USER");
@@ -585,6 +606,7 @@ impl Site {
             .arg(binary())
             .arg("daemon")
             .env("HOME", self.home.path())
+            .env("PATH", path_with_fake_gpu(&self.home))
             .env("XDG_RUNTIME_DIR", self.xdg.path())
             .env("FAKE_SCENARIO", self.home.path().join("scenario.toml"))
             .env("FAKE_RECORD", self.home.path().join("fake.jsonl"))

@@ -2,7 +2,8 @@
 //! (REQ-RT-023/AC1, AC2, AC4; REQ-PRX-021/AC1, AC2).
 
 use crate::g4_site::{EMBED_BODY, G4Daemon, Opts, World};
-use crate::harness::is_alive;
+use crate::harness::{POLL, START_TIMEOUT, is_alive};
+use std::time::Instant;
 
 /// `argv` holds `flag value` as two items or `flag=value` as one.
 fn has_flag_value(argv: &[String], flags: &[&str], value: &str) -> bool {
@@ -15,6 +16,12 @@ fn has_flag_value(argv: &[String], flags: &[&str], value: &str) -> bool {
 
 /// Step 1: how the helper was started. Returns the fake helper's PID.
 async fn assert_helper_started_cpu_only(w: &World, daemon: &G4Daemon) -> u32 {
+    // The PID is in the status before the new process has written its records (env comes last).
+    let deadline = Instant::now() + START_TIMEOUT;
+    let recorded = |(pid, _): &(u32, Vec<String>)| w.a.env_of(*pid).is_some();
+    while !w.a.helper_starts().iter().any(recorded) && Instant::now() < deadline {
+        tokio::time::sleep(POLL).await;
+    }
     let helpers = w.a.helper_starts();
     assert_eq!(
         helpers.len(),

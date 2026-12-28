@@ -337,7 +337,9 @@ impl G4Site {
         let mut env = vec![
             (
                 "PATH".to_string(),
-                std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()),
+                crate::harness::path_with_fake_gpu(&self.home)
+                    .into_string()
+                    .expect("PATH is UTF-8"),
             ),
             ("HOME".into(), root.display().to_string()),
             (
