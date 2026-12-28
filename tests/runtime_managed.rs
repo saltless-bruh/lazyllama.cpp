@@ -653,3 +653,36 @@ async fn an_emergency_stop_happens_when_the_client_leaves() {
     let left = gone_within(&m.marker, &groups, Duration::from_secs(10)).await;
     assert!(left.is_empty(), "survivors: {left:?}\n{}", m.d.log());
 }
+
+/// Verifies: REQ-SVC-001/AC1
+///
+/// A stop that comes while a restart is still ending the old runtime wins: the restart does not
+/// start a new one behind it.
+#[tokio::test]
+async fn a_stop_that_comes_during_a_restart_wins() {
+    let m = start_managed("ignore_sigterm = true\n", &[]);
+    ready(&m).await;
+    wait_tree(&m).await;
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
+    let post = |verb: &str| {
+        reqwest::Client::new()
+            .post(m.d.url(&format!("/admin/runtime/{verb}")))
+            .bearer_auth(token.trim())
+            .send()
+    };
+    let restart = tokio::spawn(post("restart"));
+    let end = Instant::now() + Duration::from_secs(10);
+    while !m.d.log().contains("FAKE_SIGTERM_IGNORED") {
+        assert!(Instant::now() < end, "no SIGTERM:\n{}", m.d.log());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let stopped = post("stop").await.unwrap();
+    assert_eq!(stopped.status(), 200, "{}", m.d.log());
+    let restarted = restart.await.unwrap().unwrap();
+    assert!(!restarted.status().is_success(), "{}", m.d.log());
+    let left: Vec<_> = live_with_marker(&m.marker)
+        .into_iter()
+        .filter(|p| p.pid != m.d.pid())
+        .collect();
+    assert!(left.is_empty(), "the runtime runs after the stop: {left:?}\n{}", m.d.log());
+}

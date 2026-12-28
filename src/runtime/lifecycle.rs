@@ -3,7 +3,7 @@
 use super::backend::Backend;
 use super::external::External;
 use super::helper_instances;
-use super::instances::{Instances, MainCfg};
+use super::instances::{Instances, MainCfg, ResidentUnit};
 use super::llama_cpp::LlamaCpp;
 use super::process::Spawner;
 use super::{EmergencyReport, Mode, env};
@@ -160,8 +160,20 @@ impl Runtime {
 
     /// Managed: start the guard and the runtime, then watch health. External: `systemctl start`.
     pub async fn start(self: &Arc<Self>) -> Result<(), String> {
-        let Some((i, runtime)) = &self.managed else {
+        if self.managed.is_none() {
             return self.systemctl("start").await;
+        }
+        let (i, unit) = self.unit_to_start()?;
+        i.start_main(unit)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Managed mode: what a start runs.
+    fn unit_to_start(&self) -> Result<(&Arc<Instances>, ResidentUnit), String> {
+        let Some((i, runtime)) = &self.managed else {
+            return Err("external mode: systemd starts the runtime".into());
         };
         // the last unit, built again: its env and hash follow the current config
         let last = i.last_unit().and_then(|u| {
@@ -169,14 +181,13 @@ impl Runtime {
                 .or_else(|_| i.unit_for(&u.runtime, None))
                 .ok()
         });
-        let unit = match last {
-            Some(u) => u,
-            None => i.unit_for(runtime, None).map_err(|e| e.to_string())?,
-        };
-        i.start_main(unit)
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        match last {
+            Some(u) => Ok((i, u)),
+            None => i
+                .unit_for(runtime, None)
+                .map(|u| (i, u))
+                .map_err(|e| e.to_string()),
+        }
     }
 
     /// Managed: SIGTERM the guard (it ends the group, SIGKILL after grace) and wait for it.
@@ -189,12 +200,20 @@ impl Runtime {
         i.stop_main().await.map_err(|e| e.to_string())
     }
 
+    /// A stop that comes after the restart began wins: the restart then starts nothing.
     pub async fn restart(self: &Arc<Self>) -> Result<(), String> {
-        if self.managed.is_none() {
+        let Some((i, _)) = &self.managed else {
             return self.systemctl("restart").await;
+        };
+        i.cancel_switches();
+        let stop = i.stop_signal(); // after our own: only a later stop is seen
+        i.stop_main().await.map_err(|e| e.to_string())?;
+        let (i, unit) = self.unit_to_start()?;
+        match i.restart_unless(unit, &stop).await {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err("cancelled: the operator stopped or restarted the runtime".into()),
+            Err(e) => Err(e.to_string()),
         }
-        self.stop().await?;
-        self.start().await
     }
 
     /// REQ-PROC-008: stop through the lifecycle owner and report VRAM before and after.
