@@ -6,7 +6,9 @@ mod common;
 use common::{ShortDir, limits};
 use fake_llama_server::{Fault, ModelSpec, ModelsShape, Scenario};
 use lazyllama::events::{Event, LoadOutcome};
-use lazyllama::proxy::{ControlApi, InFlight, UpstreamState, app};
+use lazyllama::proxy::{
+    ControlApi, EnsureOutcome, EnsureRequest, InFlight, ProgressSink, UpstreamState, app,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -390,4 +392,79 @@ async fn a_load_waits_out_a_runtime_that_is_not_shown_to_be_up() {
         order.push(next(&mut g.events, ends).await);
     }
     assert_eq!(order, ["start A", "end A Ok", "start B", "end B Ok"]);
+}
+
+/// Let the spawned request run until `done`. The test never sleeps, so the paused clock moves
+/// only when the test advances it.
+async fn run_until(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..10_000 {
+        if done() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("never: {what}");
+}
+
+/// Verifies: REQ-RT-010/AC1 (DEC-03)
+///
+/// Each start of the runtime has the whole load time for a request that waits for it, also
+/// after that request has waited behind another. All its waits for starts together are bounded.
+#[tokio::test(start_paused = true)]
+async fn each_start_is_waited_for_and_all_of_them_together_are_bounded() {
+    const LOAD: Duration = Duration::from_secs(300); // `model_load_ms`
+    let (state, ready) = watch::channel(UpstreamState::Starting);
+    let (tx, _events) = mpsc::channel(256);
+    let lock = Arc::new(Mutex::new(()));
+    let api = ControlApi::new(
+        HashMap::from([("A".to_string(), common::profile())]),
+        "http://127.0.0.1:1".into(), // never asked: the runtime is never `Up` without the lock
+        None,
+        None,
+        0.0,
+        0.0,
+        tx,
+    )
+    .unwrap()
+    .gate(lock.clone(), InFlight::new())
+    .upstream_ready(ready);
+    let request = tokio::spawn(async move {
+        let request: EnsureRequest = serde_json::from_str(r#"{"profile":"A"}"#).unwrap();
+        match api.ensure(request, &ProgressSink::None).await {
+            EnsureOutcome::Err(e) => e,
+            other => panic!("{:?}", std::mem::discriminant(&other)),
+        }
+    });
+    let waiting = || state.receiver_count() == 2;
+    run_until("it waits for the start", waiting).await;
+    // the first start takes 2/3 of the load time, then another holds the lock for as long
+    tokio::time::advance(LOAD * 2 / 3).await;
+    let held = lock.clone().lock_owned().await;
+    state.send_replace(UpstreamState::Up);
+    run_until("it has seen the start", || state.receiver_count() == 1).await;
+    tokio::time::advance(LOAD * 2 / 3).await;
+    state.send_replace(UpstreamState::Starting);
+    drop(held);
+    run_until("it waits for the second start", || {
+        waiting() || request.is_finished()
+    })
+    .await;
+    assert!(
+        !request.is_finished(),
+        "the second start was not waited for"
+    );
+    tokio::time::advance(LOAD - Duration::from_secs(1)).await;
+    let held = lock.clone().lock_owned().await;
+    state.send_replace(UpstreamState::Up);
+    run_until("it has seen the second start", || {
+        state.receiver_count() == 1
+    })
+    .await;
+    state.send_replace(UpstreamState::Starting);
+    drop(held);
+    run_until("it waits for the third start", waiting).await;
+    // what is left of the total: twice the load time, less what was waited
+    tokio::time::advance(LOAD / 3 + Duration::from_secs(2)).await;
+    let why = request.await.unwrap();
+    assert!(why.contains("did not become healthy"), "{why}");
 }

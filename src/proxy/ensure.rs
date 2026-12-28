@@ -54,14 +54,17 @@ impl ControlApi {
     /// Wait for the ensure lock (one ensure at a time) with an upstream that runs, counted as
     /// queued. The state is read under the lock, so that it is read after a change that held it:
     /// a request behind a switch or a validation waits for it. The lock is not held while the
-    /// runtime starts, up to `model_load_ms`: a switch can then replace a start that hangs.
+    /// runtime starts, up to `model_load_ms` for each start and twice that for all of them: a
+    /// switch can then replace a start that hangs.
     /// A stream is counted as active from here on, while the lock still keeps a switch out.
     async fn take_turn(
         &self,
         hold: Option<&mut Option<super::InFlightGuard>>,
     ) -> Result<OwnedMutexGuard<()>, String> {
         let _queued = self.in_flight.queue();
-        let mut give_up = None;
+        let budget = Duration::from_millis(crate::config::MODEL_LOAD_MS);
+        // each start of the runtime has `budget`; all the waits of one request have twice that
+        let mut waited = Duration::ZERO;
         let lock = loop {
             let lock = self.ensure_lock.clone().lock_owned().await;
             match self.upstream_state() {
@@ -69,9 +72,10 @@ impl ControlApi {
                 Some(UpstreamState::Down) => return Err(super::NOT_RUNNING.into()),
                 Some(UpstreamState::Starting) => drop(lock),
             }
-            let budget = Duration::from_millis(crate::config::MODEL_LOAD_MS);
-            let deadline = *give_up.get_or_insert_with(|| tokio::time::Instant::now() + budget);
-            self.wait_while_starting(deadline).await?;
+            let left = (2 * budget).saturating_sub(waited).min(budget);
+            let began = tokio::time::Instant::now();
+            self.wait_while_starting(began + left).await?;
+            waited += began.elapsed();
         };
         if let Some(slot) = hold {
             *slot = Some(self.in_flight.enter());
