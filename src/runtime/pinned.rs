@@ -2,7 +2,7 @@
 //! executable, capabilities and fingerprint. Work on the live process uses these; the config
 //! may name another build by then.
 use super::backend::{Backend, Running, StartError};
-use super::capability::CapabilitySet;
+use super::capability::{ApiCaps, CapabilitySet, probe_api};
 use super::facts::RuntimeFacts;
 use super::fingerprint::Fingerprint;
 use super::instances::{Instances, ResidentUnit};
@@ -24,6 +24,9 @@ pub struct Pinned {
     pub caps: CapabilitySet,
     pub fingerprint: Option<Fingerprint>,
     pub running: Running,
+    /// What its API showed once it was healthy; unset until then. It is for reports only: no
+    /// command line is made from it.
+    pub api: Arc<std::sync::OnceLock<ApiCaps>>,
 }
 
 impl Pinned {
@@ -50,6 +53,39 @@ impl Pinned {
 }
 
 impl Instances {
+    /// Ask the healthy `running` instance what its API has (REQ-RT-003/AC1). Only while it is
+    /// up and the slot's own: the request carries its key (REQ-SEC-009). A probe that finds
+    /// nothing is a log line, never a failed start.
+    pub(super) async fn probe_running_api(self: Arc<Self>, running: Running) {
+        let Some(pin) = self.ran().filter(|p| p.running.pid() == running.pid()) else {
+            return;
+        };
+        let Ok(port) = self.keyed_port() else {
+            return;
+        };
+        let Ok(base) = reqwest::Url::parse(&format!("http://127.0.0.1:{port}/")) else {
+            return;
+        };
+        let key = Some(self.main_cfg.api_key.as_str());
+        let asked = self.key_gate();
+        let probe = async { Ok::<_, String>(probe_api(&base, key).await) };
+        let Ok(api) = asked.while_alive(probe).await else {
+            return; // the instance ended: nothing was learnt of it
+        };
+        let said: Vec<String> = api
+            .iter()
+            .map(|(name, c)| {
+                let have = if c.present { "yes" } else { "no" };
+                let why = c.evidence.as_deref().unwrap_or("no evidence");
+                format!("{name} {have} ({why})")
+            })
+            .collect();
+        self.shared
+            .log(format!("runtime: API probe: {}", said.join("; ")));
+        // ignored: one probe per start, so it is never set twice
+        let _ = pin.api.set(api);
+    }
+
     /// The last start, also after it stopped.
     pub(super) fn ran(&self) -> Option<Arc<Pinned>> {
         self.ran.lock().unwrap_or_else(|p| p.into_inner()).clone()

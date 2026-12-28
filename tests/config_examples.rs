@@ -129,3 +129,24 @@ fn the_example_profiles_are_not_compiled_in() {
         }
     }
 }
+
+/// Verifies: REQ-DOC-004/AC1
+///
+/// The example config and the example profiles work together as written: copied side by side
+/// they load, and each profile's runtime is one that the config defines.
+#[test]
+fn the_example_profiles_load_with_the_example_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::copy(root().join("examples/config/config.toml"), &config).unwrap();
+    std::fs::create_dir(dir.path().join("profiles")).unwrap();
+    for entry in std::fs::read_dir(root().join("examples/profiles")).unwrap() {
+        let from = entry.unwrap().path();
+        let to = dir.path().join("profiles").join(from.file_name().unwrap());
+        std::fs::copy(&from, to).unwrap();
+    }
+    let cfg = config::load(Some(&config), &no_env).unwrap().config;
+    for (id, p) in &cfg.profiles {
+        assert!(cfg.runtimes.contains_key(&p.runtime), "{id}: {}", p.runtime);
+    }
+}

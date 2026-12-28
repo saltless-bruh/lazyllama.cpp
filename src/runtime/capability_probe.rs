@@ -317,8 +317,9 @@ fn api_cap(present: bool, evidence: String) -> Capability {
 }
 
 /// Ask a running server: `GET /models` shows the router's explicit load API (entries with a
-/// `status`), `GET /metrics` shows the metrics endpoint. Read only: nothing is loaded.
-pub async fn probe_api(base: &reqwest::Url) -> ApiCaps {
+/// `status`), `GET /metrics` shows the metrics endpoint. Read only: nothing is loaded. `key`
+/// is the runtime's own, so the caller gives it only for a port shown to be that runtime's.
+pub async fn probe_api(base: &reqwest::Url, key: Option<&str>) -> ApiCaps {
     let mut out = BTreeMap::new();
     // no proxy from the environment: the probe is of a loopback runtime
     let Ok(http) = super::health::loopback_client() else {
@@ -329,7 +330,10 @@ pub async fn probe_api(base: &reqwest::Url) -> ApiCaps {
         let http = http.clone();
         async move {
             let url = url.map_err(|e| e.to_string())?;
-            let request = http.get(url).timeout(Duration::from_millis(STARTUP_MS));
+            let mut request = http.get(url).timeout(Duration::from_millis(STARTUP_MS));
+            if let Some(key) = key {
+                request = request.bearer_auth(key);
+            }
             request.send().await.map_err(|e| e.to_string())
         }
     };

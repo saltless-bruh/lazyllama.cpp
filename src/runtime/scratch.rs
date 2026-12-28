@@ -121,7 +121,7 @@ fn check(id: &'static str, result: Result<String, String>) -> Check {
 
 /// Model READY, then the chat. A check that fails ends the list.
 async fn exercise(http: &reqwest::Client, s: &Scratch, port: u16) -> Vec<Check> {
-    let ours = check("smoke:identity", identity(http, s, port).await);
+    let ours = check("smoke:identity", identity(http, &s.model_id, port).await);
     if !ours.ok {
         return vec![ours];
     }
@@ -157,17 +157,21 @@ async fn end(i: &Instances, s: &Scratch, r: &Running) -> Result<(), Interrupted>
     Ok(())
 }
 
+/// A key that is no run's: it is not made from the real one, so it tells a listener that is
+/// not the child nothing about it.
+const WRONG_KEY: &str = "lazyllama-identity-check-wrong-key";
+
 /// The answering server must be the child: it refuses a key that is not the scratch run's own.
 /// A server that takes any key, or another one, does not pass.
-async fn identity(http: &reqwest::Client, s: &Scratch, port: u16) -> Result<String, String> {
+async fn identity(http: &reqwest::Client, model_id: &str, port: u16) -> Result<String, String> {
     let body = serde_json::json!({
-        "model": s.model_id,
+        "model": model_id,
         "max_tokens": 1,
         "messages": [{ "role": "user", "content": "." }],
     });
     let sent = http
         .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
-        .bearer_auth(format!("not-{}", s.key))
+        .bearer_auth(WRONG_KEY)
         .timeout(Duration::from_millis(crate::config::HEALTH_PROBE_MS))
         .json(&body)
         .send()
@@ -262,4 +266,32 @@ pub async fn run(
         return Ok(checks);
     }
     Err(Interrupted::NoPort(last))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests may unwrap: a panic is the failure signal
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    /// The wrong-key probe sends a value that is not made from the run's key: `identity` is
+    /// not given that key at all.
+    #[tokio::test]
+    async fn the_wrong_key_has_nothing_to_do_with_the_real_one() {
+        let seen = Arc::new(Mutex::new(String::new()));
+        let keep = seen.clone();
+        let app = axum::Router::new().fallback(move |headers: axum::http::HeaderMap| {
+            let auth = headers[axum::http::header::AUTHORIZATION].to_str().unwrap();
+            *keep.lock().unwrap() = auth.to_string();
+            async { axum::http::StatusCode::UNAUTHORIZED }
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let http = crate::runtime::health::loopback_client().unwrap();
+        assert!(super::identity(&http, "m", port).await.is_ok());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            format!("Bearer {}", super::WRONG_KEY)
+        );
+    }
 }

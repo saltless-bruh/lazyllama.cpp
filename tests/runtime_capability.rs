@@ -508,7 +508,7 @@ async fn api_probe_reads_models_and_metrics() {
     use fake_llama_server::{Scenario, spawn};
     let fake = spawn(Scenario::default().with_model("A", true)).await;
     let base = reqwest::Url::parse(&fake.base_url()).unwrap();
-    let caps = probe_api(&base).await;
+    let caps = probe_api(&base, None).await;
     let load = caps.get("model_load_api").unwrap();
     assert!(load.present);
     assert_eq!(load.provenance, Provenance::ProbeApi);
@@ -524,7 +524,7 @@ async fn api_probe_reads_models_and_metrics() {
 
     // nothing listens: the API capabilities are absent with a reason, not guessed
     let dead = reqwest::Url::parse("http://127.0.0.1:1/").unwrap();
-    let none = probe_api(&dead).await;
+    let none = probe_api(&dead, None).await;
     let c = none.get("model_load_api").unwrap();
     assert!(!c.present);
     assert!(c.evidence.as_deref().is_some_and(|e| !e.is_empty()));
@@ -610,6 +610,22 @@ fn turbo_kv_types_come_from_the_type_lists_only() {
 
 const PROXY_CHILD: &str = "LAZYLLAMA_TEST_PROBE_CHILD";
 
+/// The probe fills a gap with what the API showed, and never a value the operator set.
+#[test]
+fn an_override_is_not_replaced_by_the_api_probe() {
+    let fake = tokio::runtime::Runtime::new().unwrap();
+    let caps = fake.block_on(async {
+        use fake_llama_server::{Scenario, spawn};
+        let f = spawn(Scenario::default().with_model("A", true)).await;
+        probe_api(&reqwest::Url::parse(&f.base_url()).unwrap(), None).await
+    });
+    let mut set = from_help("", "");
+    let off = [("model_load_api".to_string(), false)].into();
+    set.apply_overrides(&off).unwrap();
+    set.merge_api(&caps);
+    assert!(!set.has("model_load_api"), "the override is kept");
+}
+
 /// The half of the proxy test that runs in a child process, whose environment names a proxy.
 /// Without `PROXY_CHILD` set (a normal test run) it does nothing.
 #[tokio::test]
@@ -617,7 +633,7 @@ async fn proxy_child_probes_the_api() {
     let Ok(base) = std::env::var(PROXY_CHILD) else {
         return;
     };
-    let caps = probe_api(&reqwest::Url::parse(&base).unwrap()).await;
+    let caps = probe_api(&reqwest::Url::parse(&base).unwrap(), None).await;
     let load = caps.get("model_load_api").unwrap();
     assert!(load.present, "{:?}", load.evidence);
 }

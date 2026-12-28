@@ -1,8 +1,11 @@
-# LazyLlama CLI reference (v0.3)
+# LazyLlama CLI reference
+
+For the unreleased version after 0.3.0.
 
 One binary, `lazyllama`. With no subcommand it opens the TUI. Every command except `daemon`,
 `tui` and `config check` talks to a running daemon through its documented API: the Unix socket
-`$XDG_RUNTIME_DIR/lazyllama/lazyllama.sock` first, then `http://127.0.0.1:<control_port>`
+`$XDG_RUNTIME_DIR/lazyllama/lazyllama.sock` first, then `http://127.0.0.1:<daemon.port>`
+(`control_port` in a v1 file)
 with the admin token from `$XDG_RUNTIME_DIR/lazyllama/admin.token`.
 
 Global flags: `--json` (print JSON only), `--config <file>`, and the v0.2 overrides `--port`,
@@ -61,7 +64,7 @@ These have no CLI command. All need the admin scope.
 | `POST /admin/profile/<id>/params` with `{"params":{"<name>":value or null},"dry_run","force"}` | `{"profile","dry_run","written","applied","resident","change","statement","scope","file","backup","active_at_start","cancelled","oracle"}`; `dry_run` answers with `active` and `queued` and writes nothing; `null` removes a param. A refusal writes nothing. `scope` is `runtime_restart` on a runtime with no router. `false` for a switch that writes no flag is refused. When the file holds the values already, `written` is `false` and `backup` is `null`, and the runtime is still brought to them. An error with `details.applied = false` means the file holds the values and the runtime does not (`details.written`: whether this request wrote it) |
 | `GET /admin/models` | `[{"id","runtime","model","serve","available","code","reason","oracle","oracle_note"}]` |
 
-`service` acts on the runtime's owner: the daemon's child in managed mode (`llama_server` set),
+`service` acts on the runtime's owner: the daemon's child in managed mode (a default runtime, or `llama_server` in a v1 file),
 the systemd unit in external mode. `process term|kill` send the start time and UID from the
 daemon's own table; the daemon re-checks them and signals the exact PID.
 
@@ -119,7 +122,7 @@ runtime by the same path when its profile has another env than the running proce
 `env` or `process_env`). It waits for the active streams in the same way and never cuts them.
 While it waits, later requests queue behind it. `service stop` cancels it. A request never changes
 the runtime: a profile of another runtime is refused with `MODEL_NOT_FOUND`, and the message
-names the `profile apply` command. With `router_ini` set, or in external mode, no request
+names the `profile apply` command. With the `router_ini` of a v1 file, or in external mode, no request
 restarts anything.
 
 A target that cannot run its profiles is refused before anything is stopped (exit 5), and the
@@ -134,8 +137,8 @@ the router read it. The message says if the router holds the old preset again. I
 counts as applied and the next apply reloads the model. The model may be unloaded. Run
 `lazyllama service restart` then. A load that fails or does not end in time is also an error.
 
-With `router_ini` set, your INI holds the model settings, so `profile apply` is refused
-(`CONFIG_INVALID`). Remove `router_ini` with `lazyllama config migrate`. `runtime use` still works.
+With a v1 file that sets `router_ini`, your INI holds the model settings, so `profile apply` is
+refused (`CONFIG_INVALID`). Remove `router_ini` with `lazyllama config migrate`. `runtime use` still works.
 
 `profile derive-baseline` needs a v2 config. It adds `[profiles.<new>]` at the end of the
 config file, with every optimization off, after a numbered backup, and reloads the config. An
@@ -177,6 +180,6 @@ to `config.toml.v1.bak` (then `.v1.bak.1`, …), the INI is copied beside it, an
 written atomically with the old file's mode. The INI itself is only read. Keys v2 has no place for
 (`default_ngl`, `default_ctx`, `router_base`, `offload`) are listed as notes. It refuses, and
 writes nothing, for a literal `infer_bearer` or `control_token` (remove `infer_bearer`, or set
-`control_token_env`; see [upgrade](upgrade.md#config-v1-to-v2-v04)), a non-loopback `host`, an INI
+`control_token_env`; see [upgrade](upgrade.md#config-v1-to-v2-unreleased-after-030)), a non-loopback `host`, an INI
 line it cannot map exactly, router sections that differ only by case, and a v1 file with sections
 but no `llama_server`.

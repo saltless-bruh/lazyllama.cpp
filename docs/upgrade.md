@@ -1,6 +1,6 @@
 # Upgrading
 
-## Config v1 to v2 (v0.4)
+## Config v1 to v2 (unreleased, after 0.3.0)
 
 A v1 config (no `schema_version`, or `1`) still loads. It is converted in memory with the same
 mapping as `config migrate`, nothing is written, and the daemon logs a deprecation note. Its
@@ -45,7 +45,7 @@ it has no effect. Edit the profiles. To roll back, restore `config.toml.v1.bak` 
 
 In managed mode, skip step 3: the daemon makes its own key.
 
-## The tuner no longer edits router.ini (v0.4)
+## The tuner no longer edits router.ini (unreleased, after 0.3.0)
 
 The tuner now changes profiles, not the router preset. Nothing writes your `router.ini` (the
 baseline defect BD-06, a hard-coded INI path that was rewritten in place, is gone).

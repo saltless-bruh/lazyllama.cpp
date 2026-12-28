@@ -148,9 +148,17 @@ async fn list(State(ctx): State<Arc<AdminCtx>>) -> Response {
     let mut rows = Vec::new();
     for (id, def) in &cfg.runtimes {
         let is_active = json!(active.as_deref() == Some(id.as_str()));
-        let facts = i.runtime_facts(id).await.map_err(|e| e.to_string());
+        let mut facts = i.runtime_facts(id).await.map_err(|e| e.to_string());
+        let live = i.live(id);
+        // what the running API showed is of the configured file only while that one runs
+        if let (Ok(f), Some(live)) = (facts.as_mut(), live.as_deref())
+            && !live.differs(&def.server, Some(&f.fingerprint))
+            && let Some(api) = live.api.get()
+        {
+            f.caps.merge_api(api);
+        }
         let mut entry = row(id, def, is_active, facts.clone());
-        if let Some(live) = i.live(id) {
+        if let Some(live) = live {
             entry["running_build"] = running_build(&live, def, facts.ok().as_ref());
         }
         rows.push(entry);

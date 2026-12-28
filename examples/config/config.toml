@@ -29,6 +29,14 @@ channel = "stable"
 # env = { SOME_VARIABLE = "1" }
 # capability_overrides = { some_capability = true }
 
+# The runtime that the profiles in examples/profiles/ name: a second build, for example the
+# Codacus fork (docs/runtimes.md). Switch to it with `lazyllama runtime use codacus-stable`.
+# Remove the table when you do not copy those profiles.
+[runtimes.codacus-stable]
+type = "llama.cpp"
+server = "~/ai-runtimes/codacus-stable/build/bin/llama-server"
+channel = "stable"
+
 # A profile can also live in profiles/<id>.toml next to this file.
 [profiles.Fast]
 runtime = "main"

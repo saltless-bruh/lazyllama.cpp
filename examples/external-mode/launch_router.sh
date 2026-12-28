@@ -3,7 +3,8 @@
 #
 # Native-router mode: every model and its per-model flags live in router.ini as
 # [sections]. There is NO router.env. LazyLlama's hot-swap deck loads a section by
-# name; the Deep Tuner edits a section's flags in place.
+# name. In external mode this file and router.ini are yours: LazyLlama writes neither,
+# and the tuner is read-only.
 #
 # If you see ">>> LazyLlama native-router:" in journalctl you are running THIS file.
 # If you see ">>> Booting with LazyLlama payload:" you are still on the OLD script.
@@ -41,4 +42,6 @@ exec "$LLAMA_SERVER" \
   --host "$HOST" \
   --port "$PORT"
   # --api-key "${LLAMA_API_KEY:-}"   # uncomment to require a bearer on the router
-                                    # (must then match config.toml infer_bearer)
+                                    # (give LazyLlama the same key: upstream.api_key_env
+                                    # or upstream.api_key_file in a v2 config.toml,
+                                    # infer_bearer in a v1 file)

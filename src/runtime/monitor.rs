@@ -137,7 +137,8 @@ impl Instances {
             }
             let ok = verdict == Health::Healthy;
             // a runtime with no router holds its one model from its first healthy probe on
-            let single = if ok && !ever_healthy {
+            let first = ok && !ever_healthy;
+            let single = if first {
                 self.single_model().await
             } else {
                 None
@@ -170,6 +171,9 @@ impl Instances {
             };
             if self.while_current(&running, found).await.is_none() {
                 break;
+            }
+            if first {
+                tokio::spawn(self.clone().probe_running_api(running.clone()));
             }
             // A model the daemon did not load is unloaded; DEGRADED stays for this tick.
             let anomaly = ok && self.reconcile_tick().await;

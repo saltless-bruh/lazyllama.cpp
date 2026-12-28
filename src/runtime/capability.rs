@@ -193,7 +193,10 @@ impl CapabilitySet {
     pub fn merge_api(&mut self, api: &ApiCaps) {
         for (name, c) in api.iter() {
             let fills = c.present || !self.entries.contains_key(name);
-            if fills && !self.has(name) {
+            let set_by_hand = self
+                .get(name)
+                .is_some_and(|have| have.provenance == Provenance::Override);
+            if fills && !set_by_hand && !self.has(name) {
                 self.insert(name, c.clone());
             }
         }

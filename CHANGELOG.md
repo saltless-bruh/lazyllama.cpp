@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Config schema v2 (`schema_version = 2`): `[daemon]`, `[security]` with labeled
+  `[[security.keys]]`, `[storage]`, `[upstream]`, `[oracle]`, `[runtimes.<id>]` and typed
+  `[profiles.<id>]`. `security.require_auth` is `true` by default. A v1 file still loads;
+  `lazyllama config migrate` converts it and writes `require_auth = false`. See
+  `docs/configuration.md` and `docs/upgrade.md`.
+- A probe of each runtime binary for its capabilities and fingerprint (commit, binary hash,
+  build). A setting that the runtime does not support is refused. The healthy running runtime
+  is also asked for `GET /models` and `GET /metrics`, and `lazyllama runtime list` shows the
+  result with provenance `probe:api`.
+- `lazyllama runtime list` and `runtime use <id>`: see the configured runtimes and switch
+  between them. The switch waits for the active streams unless `--force` is given.
+- `lazyllama profile show <id>` and `profile apply <id>`: resolve a profile and apply it, with
+  the decision of the memory oracle. It reloads the model, or restarts the runtime when the
+  runtime or its env differs.
+- `lazyllama runtime validate <id>` and `runtime promote <candidate> --to <target>`: check a
+  new build in a scratch run, and move it into another runtime only when that check passed for
+  the same binary.
 - The capabilities of the Codacus `perf` build (T4.13, REQ-RT-015, REQ-MOE-011): `moe_cache`
   (slots), `moe_cache_profile`, `mtp`, `async_cpu_split` (on by default) and `turboquant_kv` are
   read from `--help`. A profile can set `moe_cache_capacity` on such a build, and

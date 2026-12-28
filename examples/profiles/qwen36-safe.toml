@@ -1,6 +1,7 @@
 # qwen36-safe: 16K context, no optimization enabled by this file. UNTESTED on the reference host.
 # Copy to ~/.config/lazyllama/profiles/qwen36-safe.toml (the file name is the profile ID) and
-# define [runtimes.codacus-stable] in config.toml. Keys: docs/configuration.md.
+# keep [runtimes.codacus-stable] of examples/config/config.toml in your config.toml.
+# Keys: docs/configuration.md.
 # TP = the technical proposal in docs/specs/vnext/sources/.
 
 runtime = "codacus-stable"                 # TP §10

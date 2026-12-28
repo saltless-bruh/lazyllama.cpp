@@ -115,6 +115,7 @@ impl Instances {
             caps,
             fingerprint: fingerprint.clone(),
             running: running.clone(),
+            api: Default::default(),
         });
         *self.last_unit.lock().unwrap_or_else(|p| p.into_inner()) =
             Some((unit.clone(), fingerprint));

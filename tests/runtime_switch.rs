@@ -2870,3 +2870,62 @@ async fn a_preload_profile_of_another_env_group_is_loaded() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
+
+// ───────────────────────────────────── the post-start API probe ──────────────────────────
+
+impl World {
+    /// The capability `name` of `runtime` as `runtime list` shows it, once it has one.
+    async fn listed_capability(&self, runtime: &str, name: &str) -> Value {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let v = out_json(&self.cli(&["runtime", "list", "--json"]));
+            let rows = v["runtimes"].as_array().unwrap();
+            let row = rows.iter().find(|r| r["id"] == runtime).unwrap();
+            let c = row["capabilities"][name].clone();
+            if c["provenance"] == "probe:api" {
+                return c;
+            }
+            assert!(
+                Instant::now() < end,
+                "never probed: {row}\n{}",
+                self.d.log()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+/// Verifies: REQ-RT-003/AC1
+///
+/// The healthy main runtime is asked once, with its key, and `runtime list` shows what its API
+/// answered, with that provenance. The runtime that does not run has no such record.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_running_runtime_s_api_is_probed_and_listed() {
+    let w = world("").await;
+    assert_eq!(w.ensure_answer("M1").await.0, 200);
+    let load = w.listed_capability("r1", "model_load_api").await;
+    assert_eq!(load["present"], true, "{load}");
+    let v = out_json(&w.cli(&["runtime", "list", "--json"]));
+    let other = v["runtimes"].as_array().unwrap();
+    let other = other.iter().find(|r| r["id"] == "r2").unwrap();
+    assert!(!other.to_string().contains("probe:api"), "{other}");
+    let record = std::fs::read_to_string(&w.record1).unwrap();
+    let asked: Vec<Value> = record
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter(|e: &Value| e["kind"] == "request" && e["path"] == "/metrics")
+        .collect();
+    assert_eq!(asked.len(), 1, "asked once: {asked:?}");
+    assert_eq!(asked[0]["has_authorization"], true);
+}
+
+/// An API that does not answer the probe is a line in the log, and the start stands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_api_probe_is_only_a_log_line() {
+    let faults = "[routes.\"GET /models\"]\nkind = \"status\"\ncode = 500\n";
+    let w = world_full("", "", faults).await;
+    let load = w.listed_capability("r1", "model_load_api").await;
+    assert_eq!(load["present"], false, "{load}");
+    assert!(w.d.log().contains("API probe"), "{}", w.d.log());
+    assert_eq!(w.status().await["daemon_state"], "READY", "{}", w.d.log());
+}

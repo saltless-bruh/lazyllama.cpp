@@ -1,6 +1,6 @@
-# Operating LazyLlama (v0.3)
+# Operating LazyLlama
 
-LazyLlama v0.3 is one binary with three roles:
+LazyLlama (unreleased, after 0.3.0) is one binary with three roles:
 
 ```
 lazyllama daemon ──owns──▶ proxy :8765 (/healthz, /v1/*, /admin/*)  +  socket $XDG_RUNTIME_DIR/lazyllama/lazyllama.sock
@@ -17,9 +17,9 @@ The daemon must run before the TUI or the CLI can do anything. A TUI without a d
 
 | `config.toml` | Mode | Who starts `llama-server` |
 |---|---|---|
-| `llama_server = "/path/to/llama-server"` | managed | the daemon, with `--models-preset <preset> --models-max 1 [--no-models-autoload] --host 127.0.0.1 --port <port> --api-key-file <0600 file with a random per-start key>` |
-| no `llama_server` (v0.2 configs) | external | your systemd unit (for example `llama-router.service`); the daemon uses `systemctl` and follows its journal |
-| `runtime_process_mode = "external"` | external | as above, even when `llama_server` is set |
+| a default runtime (`daemon.default_runtime`, or the only `[runtimes.<id>]` table) | managed | the daemon, with `--models-preset <preset> --models-max 1 [--no-models-autoload] --host 127.0.0.1 --port <port> --api-key-file <0600 file with a random per-start key>` |
+| no runtime, or a v1 file with no `llama_server` | external | your systemd unit (for example `llama-router.service`); the daemon uses `systemctl` and follows its journal |
+| `daemon.runtime_process_mode = "external"` | external | as above, even with a default runtime |
 
 In external mode the daemon spawns nothing: no runtime, no guard, no helper, and it opens no runtime
 port. `service start|stop|restart` run `systemctl --user <verb> <unit>` for a user unit and
@@ -48,7 +48,7 @@ reason (including `kill -9`), the guard kills the router **and its per-model wor
 2 s, so no process keeps holding VRAM. `lazyllama service stop --yes` and Ctrl+K (confirmed with `y`) stop it on
 purpose; the emergency stop reports VRAM before and after.
 
-`<preset>` is your `router_ini` when the config sets one (read only: the daemon never writes it).
+`<preset>` is the `router_ini` of a v1 config that sets one (read only: the daemon never writes it).
 Otherwise the daemon generates it from the profiles into
 `$XDG_STATE_HOME/lazyllama/presets/<runtime>-<env hash>.ini` (sorted keys, atomic write, one `.bak`).
 Before each start the daemon reads the runtime's `--help`. `--no-models-autoload` is passed only when
@@ -71,6 +71,10 @@ After a config reload that moves its `server`, `pending_restart` lists `runtimes
 `service start` after a stop, or `runtime use <id>` start the configured file, and the log then says
 that the executable differs from the one that ran before. A model reload (`profile apply`) and the
 restore after a validation stay with the running executable.
+
+Once the runtime is healthy, the daemon also asks its API once (`GET /models`, `GET /metrics`,
+with its key). `runtime list` shows the result with provenance `probe:api`, a log line says it,
+and no command line changes because of it.
 
 Before each start the daemon probes the runtime (REQ-RT-003): `--help` and `--version` run with the
 runtime's own hermetic env and the `STARTUP_MS` budget (a probe that does not answer is killed, and the
@@ -174,8 +178,10 @@ which needs the admin token in that directory too). The daemon refuses to run as
 ## Switching from `llama-router.service` (the G3 host check)
 
 1. Stop the old unit and leave it installed for fallback: `sudo systemctl stop llama-router`.
-2. Add to `~/.config/lazyllama/config.toml`: `llama_server = "<path to llama-server>"` and
-   `runtime_process_mode = "managed"` (keep `router_ini`, `port`, `control_port`).
+2. In a v2 `~/.config/lazyllama/config.toml`, add a runtime and name it:
+   - `[runtimes.main]` with `type = "llama.cpp"` and `server = "<path to llama-server>"`
+   - `daemon.default_runtime = "main"` and `daemon.runtime_process_mode = "managed"`
+   - In a v1 file, add `llama_server = "<path>"` and `runtime_process_mode = "managed"` instead.
 3. `lazyllama config check`, then start the user unit.
 4. `lazyllama status` (also over SSH); open and quit `lazyllama tui` a few times — nothing
    restarts, a stream in OpenCode keeps going.
@@ -220,7 +226,7 @@ file as `<file>.bak`. Then:
 - on a runtime with no router every change restarts the process.
 
 The tuner is read-only for a v1 config (run `lazyllama config migrate` first), in external mode,
-and when the config names your own `router_ini`.
+and when a v1 config names your own `router_ini`.
 
 ## Limits
 
@@ -325,5 +331,5 @@ detected and replaced at the next start; the lock is released by the kernel.
 
 ## Migrating a v1 config
 
-A v1 config still loads. See [upgrade](upgrade.md#config-v1-to-v2-v04) for `config migrate`, and
+A v1 config still loads. See [upgrade](upgrade.md#config-v1-to-v2-unreleased-after-030) for `config migrate`, and
 [configuration](configuration.md) for every v2 key.

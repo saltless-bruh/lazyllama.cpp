@@ -115,3 +115,4 @@ One line per completed task (Appendix A format): `date · task · sha · DONE|BL
 2026-12-28 · P4 · T4.9 · (this commit) · DONE · final review I-4: each `preset_globals` key is judged like a flag (help listing, preset-only keys, no sampler) at preflight and start; `config migrate` reports such `[*]` keys; a v1 file in memory carries no `preset_globals`
 2026-12-28 · P4 · T4.4 · (this commit) · DONE · final review minor 1: after a normal guard exit (code 0 or 2) the daemon sends no SIGKILL to the stored group number (INV-09)
 2026-12-28 · P4 · T4.10 · (this commit) · DONE · final review I-1: a request for a profile of another env group restarts the runtime by the switch path of `profile apply`; a profile of another runtime is refused
+2026-12-28 · P4 · T4.7 · (this commit) · DONE · final review minors 2, 5-9: the healthy runtime's API is probed once and listed; the wrong-key probe value is fixed; CHANGELOG, operations, cli, upgrade and examples match v2
