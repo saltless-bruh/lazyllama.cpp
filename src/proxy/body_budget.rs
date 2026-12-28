@@ -61,10 +61,24 @@ impl AsRef<[u8]> for Counted {
 /// Why a body was not read.
 #[derive(Debug)]
 pub(super) enum Refused {
-    /// Above `max_body_bytes`, or it could not be read.
+    /// Above `max_body_bytes`.
     TooLarge(ApiError),
+    /// It could not be read: it is malformed, or the connection failed.
+    Unreadable(ApiError),
     /// The budget is used up.
     NoRoom(ApiError),
+}
+
+/// The innermost cause says what was wrong; the errors around it only say that a body failed.
+fn unreadable(error: &axum::Error) -> Refused {
+    let mut cause: &dyn std::error::Error = error;
+    while let Some(inner) = cause.source() {
+        cause = inner;
+    }
+    Refused::Unreadable(ApiError::new(
+        ErrorCode::RequestInvalid,
+        format!("the request body could not be read: {cause}"),
+    ))
 }
 
 /// Marks an answer that was made before the body was read to its end (see `refused_body`).
@@ -74,7 +88,9 @@ pub(super) struct Unread;
 impl Refused {
     pub(super) fn answer(self, request_id: &str) -> Response {
         match self {
-            Refused::TooLarge(e) => e.request_id(request_id).into_response(),
+            Refused::TooLarge(e) | Refused::Unreadable(e) => {
+                e.request_id(request_id).into_response()
+            }
             Refused::NoRoom(e) => {
                 let mut answer = e.request_id(request_id).into_response();
                 answer.extensions_mut().insert(Unread);
@@ -127,7 +143,7 @@ impl BodyBudget {
         let mut read = Vec::new();
         let mut chunks = body.into_data_stream();
         while let Some(chunk) = chunks.next().await {
-            let chunk = chunk.map_err(|_| too_large())?;
+            let chunk = chunk.map_err(|e| unreadable(&e))?;
             if (read.len() as u64).saturating_add(chunk.len() as u64) > max {
                 return Err(too_large());
             }

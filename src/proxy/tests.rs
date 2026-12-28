@@ -1221,3 +1221,92 @@ async fn a_slow_upload_that_still_sends_is_not_ended() {
     client.read_exact(&mut status).await.unwrap();
     assert_eq!(&status, b"HTTP/1.1 200");
 }
+
+/// The body time is a layer over the merged routers: an admin route on the Unix socket, served
+/// as the daemon serves it, has it too.
+#[tokio::test]
+async fn a_stalled_body_is_ended_on_an_admin_route_on_the_unix_socket() {
+    use crate::daemon::admin::{AdminCtx, ClientSettings, PeerCheckedUds, bind_socket, routes};
+    use crate::daemon::server::{HostFacts, RuntimeModeName, Shared};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let host = HostFacts {
+        cpu_name: "cpu".into(),
+        cpu_cores: 4,
+        ram_total_gb: 8.0,
+        gpu_name: "none".into(),
+        vram_total_gb: 0.0,
+        has_nvidia: false,
+    };
+    let ctx = AdminCtx {
+        shared: Shared::new(host, RuntimeModeName::External),
+        runtime: None,
+        api: None,
+        events_tx: mpsc::channel(1).0,
+        upstream: crate::daemon::actions::Upstream {
+            host: "127.0.0.1".into(),
+            port: 9,
+            infer_bearer: None,
+            managed: false,
+            service_name: "x".into(),
+            router_ini: None,
+        },
+        settings: ClientSettings {
+            host: "127.0.0.1".into(),
+            port: 9,
+            service_name: "x".into(),
+            default_ngl: 0,
+            default_ctx: 0,
+            router_ini: None,
+            term_grace_ms: 0,
+            control_port: 0,
+        },
+        profiles: vec![],
+        reload: None,
+    };
+    let (tx, _rx) = mpsc::channel(1);
+    let mut api =
+        ControlApi::new(Default::default(), String::new(), None, None, 0.0, 0.0, tx).unwrap();
+    api.body_idle = Duration::from_millis(300);
+    let app = app_with_admin(Arc::new(api), routes(Arc::new(ctx)), "admin-token".into()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock");
+    let uds = PeerCheckedUds::new(
+        bind_socket(&path).unwrap(),
+        rustix::process::getuid().as_raw(),
+    );
+    let app = app.into_make_service_with_connect_info::<crate::proxy::auth::UdsPeer>();
+    tokio::spawn(async move { axum::serve(uds, app).await });
+    let mut client = tokio::net::UnixStream::connect(&path).await.unwrap();
+    let head = "POST /admin/crash-dump HTTP/1.1\r\nHost: x\r\n\
+                Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{";
+    client.write_all(head.as_bytes()).await.unwrap();
+    let mut got = String::new();
+    tokio::time::timeout(Duration::from_secs(20), client.read_to_string(&mut got))
+        .await
+        .expect("the connection stays open")
+        .unwrap();
+    assert_stopped(&got);
+}
+
+/// A body that cannot be read for another reason than its time or size says that reason.
+#[tokio::test]
+async fn a_malformed_body_is_400_with_the_reason_not_413() {
+    use tokio::io::AsyncWriteExt;
+    let rig = rig(scenario("bd02-slow-stream.toml"), &[("A", fits())], None).await;
+    for path in ["/v1/chat/completions", "/v1/embeddings", "/v1/rerank"] {
+        let mut client = tokio::net::TcpStream::connect(rig.base.trim_start_matches("http://"))
+            .await
+            .unwrap();
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+             Transfer-Encoding: chunked\r\nConnection: close\r\n\r\nzz\r\n"
+        );
+        client.write_all(request.as_bytes()).await.unwrap();
+        let got = said(&mut client).await;
+        assert!(got.starts_with("HTTP/1.1 400 "), "{path}: {got}");
+        assert!(got.contains("REQUEST_INVALID"), "{path}: {got}");
+        assert!(got.contains("could not be read"), "{path}: {got}");
+        assert!(got.contains("chunk size"), "{path}: {got}");
+        assert!(!got.contains("max_body_bytes"), "{path}: {got}");
+    }
+}

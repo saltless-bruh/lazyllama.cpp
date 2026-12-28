@@ -252,7 +252,9 @@ The TCP listener speaks HTTP/1 only. Earlier builds also answered HTTP/2 without
 
 The 30 s of a request body start again with each piece that arrives, and there is no limit on the
 whole upload: a slow upload that still sends is not ended. The time runs only while the daemon
-reads the body. What an ended body had counted is free again at once.
+reads the body. What an ended body had counted is free again at once. A chat, embeddings or
+rerank body that cannot be read for another reason, for example a malformed chunk, gets 400
+`REQUEST_INVALID` with that reason.
 
 A body counts as it arrives, not by its declared `Content-Length`, and until the daemon has let
 it go: after the runtime or helper answered, or when the request ends in any other way. A refused
