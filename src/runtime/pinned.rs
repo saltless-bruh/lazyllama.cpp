@@ -79,6 +79,10 @@ impl Instances {
                 let why = c.evidence.as_deref().unwrap_or("no evidence");
                 format!("{name} {have} ({why})")
             })
+            .chain(
+                api.unknown()
+                    .map(|(name, why)| format!("{name} unknown ({why})")),
+            )
             .collect();
         self.shared
             .log(format!("runtime: API probe: {}", said.join("; ")));

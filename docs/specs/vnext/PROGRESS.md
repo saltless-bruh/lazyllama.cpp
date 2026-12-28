@@ -119,3 +119,4 @@ One line per completed task (Appendix A format): `date · task · sha · DONE|BL
 2026-12-28 · P4 · T4.9 · (this commit) · DONE · final review I-4 corrected: a start refuses only the sampler and turbo keys of `preset_globals`; unlisted keys are reported by `config migrate` (the G4 acceptance site needs them to start); the crash test no longer uses a path that the daemon now calls
 2026-12-28 · P4 · T4.10 · (this commit) · DONE · re-review R-1: the other-runtime check is repeated after the wait, on the config that is current then
 2026-12-28 · P4 · T4.9 · (this commit) · DONE · re-review R-4, R-2: `config check` refuses sampler keys of `preset_globals`; docs say what it runs
+2026-12-28 · P4 · T4.7 · (this commit) · DONE · re-review R-5: a 400 from `/metrics` is recorded as unknown with its reason, never as absent (INV-18)

@@ -49,6 +49,8 @@ All notable changes to this project are documented here. The format follows
 - `config check` refuses a sampler key in `preset_globals` of a v2 file, as a start does.
 - A config reload while a request waited to switch the env group could make that request change
   the runtime. It is refused now.
+- The API probe no longer logs `metrics no` for a router that answers `GET /metrics` with 400;
+  it logs `metrics unknown` with the reason.
 - A sampler key in `preset_globals` no longer reaches the router: the start is refused and
   names the key. `config migrate` also reports each `[*]` key that the runtime's help does not
   list.

@@ -295,15 +295,23 @@ pub async fn probe(
 
 /// What a running server's API showed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ApiCaps(BTreeMap<String, Capability>);
+pub struct ApiCaps {
+    found: BTreeMap<String, Capability>,
+    unknown: BTreeMap<String, String>,
+}
 
 impl ApiCaps {
     pub fn get(&self, name: &str) -> Option<&Capability> {
-        self.0.get(name)
+        self.found.get(name)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Capability)> {
-        self.0.iter().map(|(k, v)| (k.as_str(), v))
+        self.found.iter().map(|(k, v)| (k.as_str(), v))
+    }
+
+    /// The capabilities that the API did not tell, each with why.
+    pub fn unknown(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.unknown.iter().map(|(k, v)| (k.as_str(), v.as_str()))
     }
 }
 
@@ -321,9 +329,10 @@ fn api_cap(present: bool, evidence: String) -> Capability {
 /// is the runtime's own, so the caller gives it only for a port shown to be that runtime's.
 pub async fn probe_api(base: &reqwest::Url, key: Option<&str>) -> ApiCaps {
     let mut out = BTreeMap::new();
+    let mut unknown = BTreeMap::new();
     // no proxy from the environment: the probe is of a loopback runtime
     let Ok(http) = super::health::loopback_client() else {
-        return ApiCaps(out);
+        return ApiCaps::default();
     };
     let get = |path: &str| {
         let url = base.join(path.trim_start_matches('/'));
@@ -366,14 +375,27 @@ pub async fn probe_api(base: &reqwest::Url, key: Option<&str>) -> ApiCaps {
             }
         }
     }
-    if let Ok(r) = get("/metrics").await {
-        let ok = r.status().is_success();
-        out.insert(
-            "metrics".to_string(),
-            api_cap(ok, format!("GET /metrics answered {}", r.status())),
-        );
+    match get("/metrics").await {
+        Err(e) => {
+            unknown.insert("metrics".to_string(), format!("GET /metrics failed: {e}"));
+        }
+        // a router asks for a model name, whether metrics are on or not
+        Ok(r) if r.status() == reqwest::StatusCode::BAD_REQUEST => {
+            let why = format!("GET /metrics without a model answered {}", r.status());
+            unknown.insert("metrics".to_string(), why);
+        }
+        Ok(r) => {
+            let ok = r.status().is_success();
+            out.insert(
+                "metrics".to_string(),
+                api_cap(ok, format!("GET /metrics answered {}", r.status())),
+            );
+        }
     }
-    ApiCaps(out)
+    ApiCaps {
+        found: out,
+        unknown,
+    }
 }
 
 #[cfg(test)]

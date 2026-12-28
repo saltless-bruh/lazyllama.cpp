@@ -610,6 +610,30 @@ fn turbo_kv_types_come_from_the_type_lists_only() {
 
 const PROXY_CHILD: &str = "LAZYLLAMA_TEST_PROBE_CHILD";
 
+/// Verifies: REQ-RT-003/AC1
+///
+/// A router answers `GET /metrics` without a model with 400 (captured): that says nothing
+/// about metrics, so none is recorded and the reason is kept (INV-18).
+#[tokio::test]
+async fn a_metrics_answer_of_400_is_unknown_not_absent() {
+    use fake_llama_server::{Fault, Scenario, spawn};
+    let answer = include_str!("fixtures/captures/baseline/r0/metrics.txt");
+    let fault = Fault::Status {
+        code: 400,
+        body: answer.to_string(),
+    };
+    let scenario = Scenario::default()
+        .with_model("A", true)
+        .with_fault("GET /metrics", fault);
+    let fake = spawn(scenario).await;
+    let caps = probe_api(&reqwest::Url::parse(&fake.base_url()).unwrap(), None).await;
+    assert!(caps.get("metrics").is_none(), "{:?}", caps.get("metrics"));
+    let why: Vec<(&str, &str)> = caps.unknown().collect();
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert_eq!(why[0].0, "metrics");
+    assert!(why[0].1.contains("400"), "{why:?}");
+}
+
 /// The probe fills a gap with what the API showed, and never a value the operator set.
 #[test]
 fn an_override_is_not_replaced_by_the_api_probe() {
