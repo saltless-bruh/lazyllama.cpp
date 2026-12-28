@@ -144,3 +144,15 @@ CR-20 · 2026-12-27 · affects: §6 parameters, REQ-PRX-010, REQ-PRX-017, REQ-SE
 - **Impact:** a client that is above a limit is refused or closed. A paused client loses its answer
   after 300 s.
 Status: APPROVED (operator, 2026-12-28 — in session; the four constants; applied as r2.13, implementation follows)
+
+CR-21 · 2026-12-28 · affects: §6 parameters, Appendix B (`REQUEST_INVALID`), REQ-PRX-017 · found in: review of the CR-20 limits
+- **Problem:** the limit on buffered request bodies (CR-20) has no time limit beside it. Eight clients with a key that each send almost 32 MiB and then stop hold the whole 256 MiB. Every other chat and helper request then gets 503 `MODEL_BUSY` until they disconnect.
+- **Proposal:** one more constant: a request body that sends no data for 30 s is ended with 400 `REQUEST_INVALID`, and its memory is released. A slow upload that still sends data is never ended.
+- **Impact:** a client that stops for 30 s in an upload must send the request again.
+Status: APPROVED (operator, 2026-12-28 — in session; applied as r2.14, implementation follows)
+
+CR-22 · 2026-12-28 · affects: §6 parameters, REQ-PRX-010 · found in: review of the CR-20 limits
+- **Problem:** the 10 s limit for a request head also closes a kept-alive connection that waits between two requests. A client with a connection pool that sends its next request at the moment of the close loses that request. This was not tested with a real coding client.
+- **Proposal:** a separate constant of 120 s for a connection that is idle between requests. The 10 s stay for a new connection and for a request that has started.
+- **Impact:** an idle connection can hold one of the 256 places for 120 s, not 10 s. The race stays possible, but much less likely.
+Status: APPROVED (operator, 2026-12-28 — in session; applied as r2.14, implementation follows)

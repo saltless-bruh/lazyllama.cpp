@@ -1,6 +1,6 @@
 # LazyLlama vNext — Requirements Specification
 
-> **Spec:** `lazyllama-vnext` · **File:** `requirements.md` · **Revision:** r2.13 · **Date:** 2026-12-28
+> **Spec:** `lazyllama-vnext` · **File:** `requirements.md` · **Revision:** r2.14 · **Date:** 2026-12-28
 > **Baseline code:** `saltless-bruh/saltnitor` @ `c89f278` (`master`) · **Work branch:** `vnext`
 > **Sources:** **[BP]** `SALTNITOR_VNEXT_BLUEPRINT.md` · **[TP]** *Technical Proposal — Saltnitor Qwen MoE Runtime, Tuning Laboratory, and Remote Agent Server*
 > **Companion:** `tasks.md` — the work queue. This file is the contract every task is checked against.
@@ -225,7 +225,7 @@ Each defect must be re-verified in T0.3 before its fix (REQ-MIG-006).
 
 ## 6. Parameters and defaults
 
-ACs refer to these names. Values marked † are proposals (OQ-03/04) that the operator may revise before the gate that uses them. Changing a value is a spec change (REQ-DOC-007). Values marked ‡ are constants, not config keys *(r2.13, CR-20)*.
+ACs refer to these names. Values marked † are proposals (OQ-03/04) that the operator may revise before the gate that uses them. Changing a value is a spec change (REQ-DOC-007). Values marked ‡ are constants, not config keys *(r2.13, CR-20; r2.14)*.
 
 | Parameter | Default | Used by |
 |---|---|---|
@@ -237,7 +237,9 @@ ACs refer to these names. Values marked † are proposals (OQ-03/04) that the op
 | `timeouts.model_load_ms` / `health_probe_ms` | 300 000 / 2 000 | RT-009, RT-016 |
 | `max_body_bytes` | 33 554 432 (32 MiB) | PRX-017 |
 | `listener.max_connections` ‡ | 256 open connections | PRX-010 |
-| `listener.request_head_ms` ‡ | 10 000 (time to receive the request head) | PRX-010 |
+| `listener.request_head_ms` ‡ | 10 000 (time to receive the request head: from the open of a new connection, or from the first byte of a later request) | PRX-010 |
+| `listener.idle_connection_ms` ‡ | 120 000 (a kept-alive connection on which no next request starts is closed) *(r2.14, CR-22)* | PRX-010 |
+| `listener.request_body_idle_ms` ‡ | 30 000 (a request body that sends no data for this time is ended: 400 `REQUEST_INVALID`) *(r2.14, CR-21)* | PRX-017 |
 | `proxy.max_buffered_bytes` ‡ | 268 435 456 (256 MiB of request bodies in memory, all requests together; above it: 503 `MODEL_BUSY`) | PRX-017 |
 | `proxy.client_stall_ms` ‡ | 300 000 (a client that takes no response data for this time is disconnected) | PRX-010 |
 | `shutdown_grace_ms` | 30 000 | PRX-012 |
@@ -1659,7 +1661,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 |---|---|---|---|
 | `AUTH_REQUIRED` | 401 | authentication_error | missing or invalid credentials |
 | `AUTH_FORBIDDEN` | 403 | permission_error | valid credentials, wrong scope or listener |
-| `REQUEST_INVALID` | 400 | invalid_request_error | malformed body or parameters |
+| `REQUEST_INVALID` | 400 | invalid_request_error | malformed body or parameters; a body that stopped arriving *(r2.14, CR-21)* |
 | `PAYLOAD_TOO_LARGE` | 413 | invalid_request_error | body exceeds `max_body_bytes` |
 | `ENDPOINT_NOT_SUPPORTED` | 404 | invalid_request_error | unknown or unimplemented endpoint |
 | `MODEL_NOT_FOUND` | 404 | invalid_request_error | unknown, unavailable, or non-served profile |
@@ -1817,3 +1819,4 @@ Server-level flags (`--host`, `--port`, `--api-key`, `--models-max`, `--no-model
 | r2.11 | 2026-12-14 | CR-16 (operator-approved, option A): REQ-RT-008/AC1 kept; protected fixture `tests/fixtures/runtimes/fake-a/help.txt` gains the `--ubatch-size` line from the upstream 8cef8201a capture. CR-17 (operator-approved, option A): REQ-PROF-010/AC1 clarified — the model-file check applies to managed runtimes only; external mode does not judge model files. |
 | r2.12 | 2026-12-27 | CR-18 (operator-approved): OQ-02 rewritten from the capture of Codacus build 27c54b4bb: confirmed names, open names (`MOE_TRACE_OUT`, two env names) and the README-only source of the trace merge. No AC, REQ or ID changed. |
 | r2.13 | 2026-12-28 | CR-19 (operator-approved, option A): Appendix B `RUNTIME_UNHEALTHY` is 503 for a helper that is not ready, 502 otherwise. CR-20 (operator-approved): four §6 constants added: `listener.max_connections` 256, `listener.request_head_ms` 10 000, `proxy.max_buffered_bytes` 256 MiB, `proxy.client_stall_ms` 300 000. No AC, REQ or ID changed. |
+| r2.14 | 2026-12-28 | CR-21 (operator-approved): §6 constant `listener.request_body_idle_ms` 30 000 and its case in the Appendix B row `REQUEST_INVALID`. CR-22 (operator-approved): §6 constant `listener.idle_connection_ms` 120 000; `listener.request_head_ms` no longer covers an idle kept-alive connection. No AC, REQ or ID changed. |
