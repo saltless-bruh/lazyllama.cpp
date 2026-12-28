@@ -5,6 +5,11 @@
 //! on an idle kept-alive connection. So hyper gets the idle time, and the timer that hyper asks
 //! for ends sooner once the head has begun: at the head time after its first byte. hyper asks
 //! for the timer only while it waits for a head, so no answer and no request body is under it.
+//!
+//! The bytes of a request body are not the start of a head. The body has ended when the app has
+//! read it to its end (`Watched`), and at the latest when hyper asks for the next timer: by
+//! then it has read or thrown away what was left.
+use hyper::body::{Body, Frame, SizeHint};
 use hyper::rt::{Sleep, Timer};
 use std::future::Future;
 use std::pin::Pin;
@@ -59,8 +64,8 @@ impl HeadClock {
         head.in_body = has_body;
     }
 
-    /// The request has its answer: what arrives from now on is the next request.
-    pub(super) fn answered(&self) {
+    /// What arrives from now on is the next request.
+    fn body_ended(&self) {
         self.head().in_body = false;
     }
 
@@ -88,6 +93,8 @@ impl Timer for HeadTimer {
 
     /// `idle_end` is hyper's own deadline.
     fn sleep_until(&self, idle_end: Instant) -> Pin<Box<dyn Sleep>> {
+        // hyper asks before it reads for the head
+        self.0.body_ended();
         Box::pin(HeadSleep {
             clock: self.0.clone(),
             waits_from: now(),
@@ -122,3 +129,34 @@ impl Future for HeadSleep {
 }
 
 impl Sleep for HeadSleep {}
+
+/// A request body that tells the head clock when its last data has been read.
+pub(super) struct Watched<B> {
+    pub(super) body: B,
+    pub(super) clock: Arc<HeadClock>,
+}
+
+impl<B: Body + Unpin> Body for Watched<B> {
+    type Data = B::Data;
+    type Error = B::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<B::Data>, B::Error>>> {
+        let next = Pin::new(&mut self.body).poll_frame(cx);
+        // by its length, or the end that a chunked body reports
+        if matches!(next, Poll::Ready(None)) || self.body.is_end_stream() {
+            self.clock.body_ended();
+        }
+        next
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}

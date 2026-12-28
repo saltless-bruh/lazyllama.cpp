@@ -239,8 +239,13 @@ The 10 s run from the open of a new connection to the end of its first request h
 later request from its first byte to the end of its head. The 120 s run from the end of an answer
 to the first byte of the next request. A client with a connection pool opens a new connection
 after that; a request that it sends at the moment of the close is lost, and it has to send it
-again. Neither time cuts a request body, an answer, a stream or a long load. A client that
-pipelines (sends its next request before the answer) can have up to 120 s for an unfinished head.
+again. Neither time cuts a request body, an answer, a stream or a long load.
+
+One unfinished head can have up to 120 s instead of 10 s. This occurs when a client sends the next
+request before it has the answer (pipelining), and the start of that request reaches the daemon
+together with the request before it. The daemon cannot see that the next head has begun. If the
+daemon answers before it has the whole request body, and does not read the rest (for example
+401), it closes the connection.
 
 The TCP listener speaks HTTP/1 only. Earlier builds also answered HTTP/2 without TLS
 ("prior knowledge"), which the head time would not limit.

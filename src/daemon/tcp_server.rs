@@ -2,7 +2,7 @@
 //! request head and one for an idle kept-alive connection (§6 `listener.*`, CR-20, CR-22; see
 //! `head_timer`). HTTP/1 only: the limits are hyper's HTTP/1 ones. It
 //! also closes the connection of a client that takes no data (`StallGuard`, `ClientCut`).
-use super::head_timer::{HeadClock, HeadTimer};
+use super::head_timer::{HeadClock, HeadTimer, Watched};
 use crate::config::{CLIENT_STALL_MS, IDLE_CONNECTION_MS, MAX_CONNECTIONS, REQUEST_HEAD_MS};
 use crate::proxy::{ClientCut, ConnectionSignals};
 use axum::Router;
@@ -106,11 +106,11 @@ impl Connection {
             asks.store(true, Ordering::SeqCst);
             heads.asked(!req.body().is_end_stream());
             req.extensions_mut().insert(ConnectInfo(peer));
-            let answer = app.call(req);
-            let (wire, heads) = (wire.clone(), heads.clone());
+            let clock = heads.clone();
+            let answer = app.call(req.map(|body| Watched { body, clock }));
+            let wire = wire.clone();
             async move {
                 let answer = answer.await;
-                heads.answered();
                 if let Ok(Some(client)) = answer.as_ref().map(|a| a.extensions().get::<ClientCut>())
                 {
                     client.wire(wire);
@@ -503,6 +503,84 @@ mod tests {
                 assert_eq!(closed(&mut s).await, "");
             }
         }
+    }
+
+    /// The next head begins while the handler of a request with a body still works: the head
+    /// time runs from the end of the answer.
+    #[tokio::test]
+    async fn a_head_begun_after_a_body_has_the_head_time_after_the_answer() {
+        let (began, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let (b, r) = (began.clone(), release.clone());
+        let work = move |body: String| async move {
+            b.notify_one();
+            r.notified().await;
+            body
+        };
+        let extra = Router::new().route("/work", axum::routing::post(work));
+        let limits = Limits {
+            head_time: Duration::from_millis(500),
+            idle_time: NEVER,
+            ..lax(4)
+        };
+        let rig = rig_with(limits, extra).await;
+        let head = "POST /work HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nbody";
+        let mut s = send(&rig, head).await;
+        began.notified().await;
+        s.write_all(b"GET /peer ").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        release.notify_one();
+        answer(&mut s, "body").await;
+        assert_eq!(closed(&mut s).await, "");
+    }
+
+    /// A body that is read after its request has the answer is not the start of a next head.
+    /// (A body that is dropped instead, before it arrived, makes hyper close the connection.)
+    #[tokio::test]
+    async fn a_body_read_after_the_answer_leaves_the_idle_time() {
+        let read = Arc::new(Notify::new());
+        let done = read.clone();
+        let early = move |req: axum::extract::Request| async move {
+            tokio::spawn(async move {
+                // to its length: after an answer, hyper reports no further end
+                let (mut body, mut got) = (req.into_body(), 0);
+                while !body.is_end_stream() {
+                    let frame = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx));
+                    let frame = frame.await.unwrap().unwrap();
+                    got += frame.into_data().unwrap().len();
+                }
+                assert_eq!(got, 8);
+                done.notify_one();
+            });
+            "early"
+        };
+        let extra = Router::new().route("/early", axum::routing::post(early));
+        let limits = Limits {
+            head_time: Duration::from_millis(200),
+            idle_time: NEVER,
+            ..lax(4)
+        };
+        let rig = rig_with(limits, extra).await;
+        let head = "POST /early HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\n";
+        let mut s = send(&rig, head).await;
+        answer(&mut s, "early").await;
+        s.write_all(b"abcdefgh").await.unwrap();
+        tokio::time::timeout(GUARD, read.notified()).await.unwrap();
+        // longer than the head time
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        ask(&mut s).await;
+    }
+
+    /// Neither time bounds a request in flight.
+    #[tokio::test]
+    async fn a_request_in_flight_for_longer_than_both_times_is_answered() {
+        let rig = rig_timed(100, 200).await;
+        let mut s = TcpStream::connect(rig.addr).await.unwrap();
+        ask(&mut s).await;
+        s.write_all(request("/slow").as_bytes()).await.unwrap();
+        rig.began.notified().await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        rig.release.notify_one();
+        answer(&mut s, "slow").await;
     }
 
     /// An answer that is still on its way when the head and idle times end is not cut.
