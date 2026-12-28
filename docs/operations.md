@@ -187,7 +187,8 @@ Retire `llama-router.service` only after G3 passes.
 ## Switching runtimes while requests run
 
 `lazyllama runtime use` and `lazyllama profile apply` wait for the active streams to end (see
-`docs/cli.md`). So does an apply from the tuner. `service restart`, `service stop` and the TUI
+`docs/cli.md`). So does an apply from the tuner, and a client's request for a profile of another
+env group. `service restart`, `service stop` and the TUI
 hot-swap do not wait: they interrupt. The TUI asks before each of these and before a tuner apply
 (`R`, `X`, Ctrl+K, hot-swap Enter, tuner Enter). The prompt shows the active and queued request counts; only `y` proceeds.
 `y` does nothing until the counts are on screen. If they cannot be fetched, the prompt shows

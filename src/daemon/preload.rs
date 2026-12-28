@@ -41,6 +41,7 @@ pub(super) async fn preload(
             Some("ORACLE_REJECTED: the oracle predicts it does not fit".to_string())
         }
         crate::proxy::EnsureOutcome::Bad(e) | crate::proxy::EnsureOutcome::Err(e) => Some(e),
+        crate::proxy::EnsureOutcome::Refused(e) => Some(e.to_string()),
     };
     let result = failure.map_or(Ok(()), Err);
     // ignored: as above

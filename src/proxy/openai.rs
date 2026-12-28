@@ -100,6 +100,7 @@ pub(super) async fn h_chat(
                 .request_id(&rid)
                 .into_response();
         }
+        EnsureOutcome::Refused(e) => return e.request_id(&rid).into_response(),
         EnsureOutcome::Loaded { .. } | EnsureOutcome::AlreadyResident { .. } => {}
     }
 

@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- A request for a profile with another env (`env`, `process_env`) now restarts the runtime for
+  it, after the active streams have ended. A request for a profile of another runtime is refused
+  with `MODEL_NOT_FOUND` and names `lazyllama profile apply`.
 - A sampler key in `router.ini` (`temp`, `top-p`, ...) no longer stops the runtime after
   `config migrate`: the migration drops it with a note, a v1 file in memory keeps serving the
   profile, and `config check` refuses a sampler flag of a profile on a router runtime.

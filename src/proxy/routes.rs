@@ -80,6 +80,7 @@ async fn h_ensure(
         )
         .request_id(&rid)
         .into_response(),
+        EnsureOutcome::Refused(e) => e.request_id(&rid).into_response(),
         EnsureOutcome::Err(e) => {
             ApiError::new(ErrorCode::RuntimeStartFailed, format!("load failed: {e}"))
                 .request_id(&rid)

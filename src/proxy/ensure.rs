@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedMutexGuard, mpsc};
 
 use super::{ControlApi, UpstreamState};
+use crate::error::ApiError;
 use crate::model::oracle::{OomInfo, basename, round1};
 use crate::telemetry::nvidia_smi::{vram_total_gb, vram_used_gb};
 use crate::telemetry::system::free_ram_gb;
@@ -43,11 +44,7 @@ impl ControlApi {
     /// a request behind a switch or a validation waits for it. The lock is not held while the
     /// runtime starts, up to `model_load_ms` for each start and twice that for all of them: a
     /// switch can then replace a start that hangs.
-    /// A stream is counted as active from here on, while the lock still keeps a switch out.
-    async fn take_turn(
-        &self,
-        hold: Option<&mut Option<super::InFlightGuard>>,
-    ) -> Result<OwnedMutexGuard<()>, String> {
+    async fn take_turn(&self) -> Result<OwnedMutexGuard<()>, String> {
         let _queued = self.in_flight.queue();
         let budget = Duration::from_millis(crate::config::MODEL_LOAD_MS);
         // each start of the runtime has `budget`; all the waits of one request have twice that
@@ -64,9 +61,6 @@ impl ControlApi {
             self.wait_while_starting(began + left).await?;
             waited += began.elapsed();
         };
-        if let Some(slot) = hold {
-            *slot = Some(self.in_flight.enter());
-        }
         Ok(lock)
     }
 
@@ -100,6 +94,13 @@ impl ControlApi {
         }
     }
 
+    /// Count the request's stream as active, while the lock still keeps a switch out.
+    fn count_stream(&self, hold: Option<&mut Option<super::InFlightGuard>>) {
+        if let Some(slot) = hold {
+            *slot = Some(self.in_flight.enter());
+        }
+    }
+
     /// Everything before the load: the ensure lock, the residency check and the oracle. `Ok`:
     /// the profile is to be loaded under this lock. `Err`: the request ends here.
     async fn turn_to_load(
@@ -124,7 +125,7 @@ impl ControlApi {
         })
         .await;
 
-        let lock = self.take_turn(hold).await.map_err(EnsureOutcome::Err)?;
+        let lock = self.take_turn().await.map_err(EnsureOutcome::Err)?;
 
         let resident = self.status_source.as_ref().and_then(|s| s.resident());
         let epoch = resident.as_ref().map(|r| r.epoch());
@@ -137,11 +138,17 @@ impl ControlApi {
             if let (Some(r), Some(epoch)) = (&resident, epoch) {
                 r.found(epoch, &req.profile);
             }
+            self.count_stream(hold);
             return Err(EnsureOutcome::AlreadyResident {
                 model: req.profile.clone(),
                 endpoint: self.infer_endpoint(),
             });
         }
+
+        let group = self
+            .group_change(&req.profile)
+            .await
+            .map_err(EnsureOutcome::Refused)?;
 
         // oracle gate (skippable with force) — footprint derived from the gguf in [profiles]
         let est_vram = match self.oracle(&prof).await {
@@ -161,6 +168,12 @@ impl ControlApi {
                 Some(info.need_vram_gb)
             }
         };
+
+        let lock = self
+            .change_group(group, lock)
+            .await
+            .map_err(EnsureOutcome::Refused)?;
+        self.count_stream(hold);
 
         // trigger autoload + warm (blocks until resident); router auto-evicts incumbent
         sink.emit(Stage::Loading {
@@ -265,6 +278,9 @@ impl Stage {
                 ),
             },
             EnsureOutcome::Bad(e) | EnsureOutcome::Err(e) => Stage::Error { detail: e },
+            EnsureOutcome::Refused(e) => Stage::Error {
+                detail: e.to_string(),
+            },
         }
     }
 }
@@ -313,6 +329,8 @@ pub enum EnsureOutcome {
     Oom(OomInfo),
     Bad(String),
     Err(String),
+    /// Refused or failed with its own code, as the switch path gives it.
+    Refused(ApiError),
 }
 #[cfg(test)]
 mod tests {

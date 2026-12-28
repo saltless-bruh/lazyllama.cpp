@@ -26,6 +26,7 @@ mod catalog;
 mod ensure;
 mod envelope;
 mod failure_log;
+mod group;
 mod health;
 mod helper_routes;
 pub mod inflight;
@@ -121,6 +122,8 @@ pub struct ControlApi {
     stops: Option<tokio::sync::watch::Receiver<u64>>,
     /// Managed mode: counts the runtime instances that have ended (see `KeyGate`).
     ends: Option<tokio::sync::watch::Receiver<u64>>,
+    /// Managed mode: a request restarts the runtime for a profile of another env group.
+    instances: Option<std::sync::Arc<crate::runtime::instances::Instances>>,
 }
 
 /// The managed runtime as the proxy sees it.
@@ -188,6 +191,7 @@ impl ControlApi {
             loaded: None,
             stops: None,
             ends: None,
+            instances: None,
         })
     }
 
@@ -206,6 +210,15 @@ impl ControlApi {
     ) -> Self {
         self.ensure_lock = lock;
         self.in_flight = in_flight;
+        self
+    }
+
+    /// The runtime that a request may restart (REQ-PROF-011/AC1).
+    pub(crate) fn switches(
+        mut self,
+        i: std::sync::Arc<crate::runtime::instances::Instances>,
+    ) -> Self {
+        self.instances = Some(i);
         self
     }
 

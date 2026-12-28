@@ -13,6 +13,8 @@ use tokio::sync::watch;
 #[derive(Debug, Clone)]
 enum Request {
     Profile(String),
+    /// A client's request for the profile: it loads the model itself.
+    Client(String),
     Runtime(String),
 }
 
@@ -31,6 +33,7 @@ impl Prepared {
     pub(super) async fn again(&self, i: &Arc<Instances>) -> Result<Prepared, SwitchError> {
         match &self.request {
             Request::Profile(id) => prepare_profile(i, id).await,
+            Request::Client(id) => prepare_for_request(i, id).await,
             Request::Runtime(id) => prepare_runtime(i, id).await,
         }
     }
@@ -117,6 +120,18 @@ pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, S
         change,
         target: Target { unit, load },
     })
+}
+
+/// `prepare_profile` for a client's request: the runtime is brought to the profile's env, and
+/// the load is left to the request.
+pub(super) async fn prepare_for_request(
+    i: &Arc<Instances>,
+    id: &str,
+) -> Result<Prepared, SwitchError> {
+    let mut prepared = prepare_profile(i, id).await?;
+    prepared.request = Request::Client(id.to_string());
+    prepared.target.load = None;
+    Ok(prepared)
 }
 
 /// Plan `runtime use <id>`: probe the runtime, validate every profile it would run, and switch

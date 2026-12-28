@@ -7,10 +7,12 @@ use super::instances::{Instances, LoadError, ResidentUnit};
 use super::resolved::ResolvedProfile;
 use super::switch_target::Prepared;
 use super::validate::CapabilityError;
+use crate::error::{ApiError, ErrorCode};
 use serde::Serialize;
+use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{OwnedMutexGuard, watch};
 
 /// What applying a profile or a runtime needs from the running process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -77,6 +79,16 @@ pub enum SwitchError {
          (run `lazyllama config migrate`) to apply profiles"
     )]
     OperatorPreset,
+    /// A client's request never changes the runtime that the operator chose.
+    #[error(
+        "profile {profile:?} needs runtime {runtime:?} and the active runtime is {active:?}; a \
+         request does not change the runtime: run `lazyllama profile apply {profile}`"
+    )]
+    OtherRuntime {
+        profile: String,
+        runtime: String,
+        active: String,
+    },
     #[error("cancelled: the operator stopped the runtime")]
     Stopped,
     #[error("{0}")]
@@ -100,6 +112,37 @@ pub struct SwitchReport {
     pub active_at_start: usize,
     /// Streams that `force` cancelled.
     pub cancelled: usize,
+}
+
+impl From<SwitchError> for ApiError {
+    fn from(e: SwitchError) -> ApiError {
+        let code = match &e {
+            SwitchError::UnknownRuntime(r) => {
+                let why = format!("unknown runtime {r:?}");
+                return ApiError::new(ErrorCode::RuntimeNotFound, why);
+            }
+            SwitchError::UnknownProfile(p) => {
+                let why = format!("unknown profile {p:?}");
+                return ApiError::new(ErrorCode::ModelNotFound, why);
+            }
+            SwitchError::Capability(c) => {
+                let code = if c.code == super::validate::CONFIG_INVALID {
+                    ErrorCode::ConfigInvalid
+                } else {
+                    ErrorCode::RuntimeCapabilityMissing
+                };
+                return ApiError::new(code, c.reasons.join("; "))
+                    .details(json!({ "params": c.params }));
+            }
+            SwitchError::OtherRuntime { .. } => ErrorCode::ModelNotFound,
+            SwitchError::Resolve(_) | SwitchError::OperatorPreset => ErrorCode::ConfigInvalid,
+            SwitchError::Stopped
+            | SwitchError::Refused(_)
+            | SwitchError::Failed(_)
+            | SwitchError::Load(_) => ErrorCode::RuntimeStartFailed,
+        };
+        ApiError::new(code, e.to_string())
+    }
 }
 
 pub(super) fn failed(what: &str, e: impl std::fmt::Display) -> SwitchError {
@@ -153,13 +196,39 @@ where
     A: FnOnce(Option<String>) -> F + Send + 'static,
     F: Future<Output = ()> + Send,
 {
-    let turn = match wait_turn(i, prepared, force).await {
+    let turn = match wait_turn(i, prepared, force, None).await {
         Ok(t) => t,
         Err(e) => {
             after(Some(e.to_string())).await;
             return Err(e);
         }
     };
+    change(i, turn, after).await.map(|(report, _lock)| report)
+}
+
+/// `execute` without `force` for a caller that holds the ensure lock and no stream of its own:
+/// the lock comes back once the change is made. A caller that goes away during the change
+/// leaves the lock with the change.
+pub(crate) async fn execute_held(
+    i: &Arc<Instances>,
+    prepared: &Prepared,
+    lock: OwnedMutexGuard<()>,
+) -> Result<OwnedMutexGuard<()>, SwitchError> {
+    let turn = wait_turn(i, prepared, false, Some(lock)).await?;
+    let done = change(i, turn, |_| std::future::ready(())).await;
+    done.map(|(_report, lock)| lock)
+}
+
+/// Make the change of `turn`, in a task that holds the lock as long as the change takes.
+async fn change<A, F>(
+    i: &Arc<Instances>,
+    turn: Turn,
+    after: A,
+) -> Result<(SwitchReport, OwnedMutexGuard<()>), SwitchError>
+where
+    A: FnOnce(Option<String>) -> F + Send + 'static,
+    F: Future<Output = ()> + Send,
+{
     let Turn {
         lock,
         now,
@@ -172,20 +241,23 @@ where
             i.note_found(id);
         }
         after(None).await;
-        return Ok(report);
+        return Ok((report, lock));
     }
     let i2 = i.clone();
     let done = tokio::spawn(async move {
-        let _held = lock; // the lock lives as long as the change
-        let _change = i2.shared.changes.begin();
-        let i3 = i2.clone();
-        let work = async move { apply(&i3, now.change, &now.target, stop).await };
-        run_then(work, after).await
+        let done = {
+            let _change = i2.shared.changes.begin();
+            let i3 = i2.clone();
+            let work = async move { apply(&i3, now.change, &now.target, stop).await };
+            run_then(work, after).await
+        };
+        (lock, done)
     });
-    report.pid_after = done
+    let (lock, done) = done
         .await
-        .map_err(|e| failed("the switch task ended early", e))??;
-    Ok(report)
+        .map_err(|e| failed("the switch task ended early", e))?;
+    report.pid_after = done?;
+    Ok((report, lock))
 }
 
 /// Run `work`, then `after` with why it failed, if it did. A panic in `work` is a failure like
@@ -211,6 +283,7 @@ async fn wait_turn(
     i: &Arc<Instances>,
     prepared: &Prepared,
     force: bool,
+    held: Option<OwnedMutexGuard<()>>,
 ) -> Result<Turn, SwitchError> {
     let mut stop = prepared.stop.clone();
     let flight = i.in_flight();
@@ -219,7 +292,10 @@ async fn wait_turn(
     if force && prepared.change != Change::None {
         cancelled = flight.cancel_all();
     }
-    let lock = unless_stopped(&mut stop, i.ensure_lock().lock_owned()).await?;
+    let lock = match held {
+        Some(lock) => lock,
+        None => unless_stopped(&mut stop, i.ensure_lock().lock_owned()).await?,
+    };
     let mut now = prepared.again(i).await?;
     if now.change != Change::None {
         if force {

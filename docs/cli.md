@@ -114,6 +114,14 @@ runtime is streaming. New requests queue meanwhile. Ctrl-C gives up: nothing has
 `--force` cancels the active streams instead. A cancelled client gets a broken stream, never a
 normal end. Once the streams are over, the change finishes even if the CLI goes away.
 
+A client's request (`/v1/ensure`, `/v1/ensure/stream` or an inference request) restarts the
+runtime by the same path when its profile has another env than the running process (another
+`env` or `process_env`). It waits for the active streams in the same way and never cuts them.
+While it waits, later requests queue behind it. `service stop` cancels it. A request never changes
+the runtime: a profile of another runtime is refused with `MODEL_NOT_FOUND`, and the message
+names the `profile apply` command. With `router_ini` set, or in external mode, no request
+restarts anything.
+
 A target that cannot run its profiles is refused before anything is stopped (exit 5), and the
 running process stays. The target is checked again after the wait, so a config reload during the
 wait counts. `service stop`, Ctrl+K and `service restart` cancel a waiting switch. `profile apply` also refuses a profile

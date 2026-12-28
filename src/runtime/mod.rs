@@ -46,6 +46,7 @@ pub mod scratch;
 pub mod smoke;
 mod spawn;
 pub mod switch;
+pub(crate) mod switch_group;
 pub mod switch_target;
 pub mod tuner_controls;
 mod unit_env;

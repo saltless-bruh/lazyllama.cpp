@@ -2665,3 +2665,208 @@ async fn an_apply_on_a_runtime_with_no_router_names_its_profile() {
     assert_eq!(w.resident().await, Value::Null, "after stop");
     events.until(NO_MODEL).await;
 }
+
+// ───────────────────── a request for a profile of another env group ──────────────────────
+
+impl World {
+    async fn ensure_answer(&self, profile: &str) -> (u16, Value) {
+        let r = reqwest::Client::new()
+            .post(self.d.url("/v1/ensure"))
+            .json(&serde_json::json!({ "profile": profile }))
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn chat(&self, model: &str) -> u16 {
+        let body = serde_json::json!({
+            "model": model, "messages": [{"role": "user", "content": "hi"}]
+        });
+        reqwest::Client::new()
+            .post(self.d.url("/v1/chat/completions"))
+            .json(&body)
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    }
+}
+
+/// Verifies: REQ-PROF-011/AC1
+///
+/// `agent -> prefetch -> agent` by requests only: each request for a profile of another env
+/// group restarts the runtime as that resident unit, and its model is then served.
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_alone_switch_between_env_groups() {
+    let w = world("").await;
+    let (code, v) = w.ensure_answer("M1").await;
+    assert_eq!((code, &v["status"]), (200, &"loaded".into()), "{v}");
+    let starts = w.starts1();
+    let (code, v) = w.ensure_answer("E1").await;
+    assert_eq!(
+        (code, &v["status"]),
+        (200, &"loaded".into()),
+        "{v}\n{}",
+        w.d.log()
+    );
+    assert_eq!(w.starts1(), starts + 1, "a new process for the other env");
+    assert_eq!(w.resident().await, "E1");
+    assert_eq!(w.chat("M1").await, 200, "{}", w.d.log());
+    assert_eq!(w.starts1(), starts + 2);
+    assert_eq!(w.resident().await, "M1");
+    // the same group again: no new process
+    assert_eq!(w.chat("M2").await, 200, "{}", w.d.log());
+    assert_eq!(w.starts1(), starts + 2);
+}
+
+/// Two requests for different env groups at the same time: both are served.
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_for_two_env_groups_at_once_are_both_served() {
+    let w = world("").await;
+    let both = async { tokio::join!(w.chat("E1"), w.chat("M1"), w.chat("E2")) };
+    let (a, b, c) = tokio::time::timeout(Duration::from_secs(90), both)
+        .await
+        .expect("no deadlock");
+    assert_eq!((a, b, c), (200, 200, 200), "{}", w.d.log());
+}
+
+/// A request that needs a restart waits for the active stream, which arrives whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_never_cuts_an_active_stream() {
+    let gate = Gate::new();
+    let w = world_full(&gate.scenario(), "", &slow_chat(8, 600)).await;
+    let stream = start_stream(&w).await;
+    let starts = w.starts1();
+    let ensure = w.ensure_answer("E1");
+    tokio::pin!(ensure);
+    let early = tokio::time::timeout(Duration::from_millis(1500), &mut ensure).await;
+    assert!(early.is_err(), "it did not wait: {early:?}");
+    assert_eq!(w.starts1(), starts, "a restart while a stream was active");
+    gate.release();
+    let (text, failed) = stream.await.unwrap();
+    assert!(!failed && text.contains("[DONE]"), "cut: {text}");
+    assert_eq!(text.matches("\"content\":\"x\"").count(), 8, "{text}");
+    let (code, v) = ensure.await;
+    assert_eq!(code, 200, "{v}\n{}", w.d.log());
+    assert_eq!(w.starts1(), starts + 1);
+}
+
+/// An operator's stop wins over a request that waits to restart the runtime.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_wins_over_a_request_that_waits_to_switch() {
+    let gate = Gate::new();
+    let w = world_full(&gate.scenario(), "", &slow_chat(8, 600)).await;
+    let _stream = start_stream(&w).await;
+    let starts = w.starts1();
+    let ensure = w.ensure_answer("E1");
+    tokio::pin!(ensure);
+    let early = tokio::time::timeout(Duration::from_millis(1500), &mut ensure).await;
+    assert!(early.is_err(), "it did not wait: {early:?}");
+    w.cli_ok(&["service", "stop", "--yes"]);
+    let (code, v) = tokio::time::timeout(Duration::from_secs(20), ensure)
+        .await
+        .expect("the request ends");
+    assert_eq!(code, 502, "{v}");
+    gate.release();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(w.starts1(), starts, "started behind the stop");
+}
+
+/// The operator chose the runtime: a request never changes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_for_a_profile_of_another_runtime_is_refused() {
+    let w = world("").await;
+    assert_eq!(w.ensure_answer("M1").await.0, 200);
+    let starts = w.starts1();
+    let (code, v) = w.ensure_answer("X1").await;
+    assert_eq!(code, 404, "{v}");
+    assert_eq!(v["error"]["code"], "MODEL_NOT_FOUND", "{v}");
+    let said = v["error"]["message"].as_str().unwrap();
+    for part in ["X1", "r2", "r1", "lazyllama profile apply X1"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert_eq!(w.chat("X1").await, 404);
+    let stream = reqwest::get(w.d.url("/v1/ensure/stream?profile=X1"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(stream.contains("lazyllama profile apply X1"), "{stream}");
+    assert_eq!(w.starts1(), starts);
+    assert_eq!(w.resident().await, "M1", "nothing was loaded or stopped");
+    assert_eq!(w.status().await["runtime"]["id"], "r1");
+}
+
+/// A target that the preflight refuses changes nothing, and the answer says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_whose_group_fails_the_preflight_changes_nothing() {
+    let bad = "[profiles.BAD]\nruntime = \"r1\"\nmodel = \"@DIR@/models/m1.gguf\"\n\
+               ctx_size = 1024\nest_vram_gb = 0.1\nest_ram_gb = 0.1\n\
+               extra_args = [\"--no-such-flag\"]\nprocess_env = { GGML_PROFILE_MARK = \"bad\" }\n";
+    let w = world(bad).await;
+    assert_eq!(w.ensure_answer("M1").await.0, 200);
+    let starts = w.starts1();
+    let (code, v) = w.ensure_answer("BAD").await;
+    assert_eq!(code, 422, "{v}");
+    assert!(v.to_string().contains("--no-such-flag"), "{v}");
+    assert_eq!(w.starts1(), starts);
+    assert_eq!(w.resident().await, "M1");
+}
+
+/// Helpers are no part of the resident unit: a switch for a request leaves them running.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_for_a_request_keeps_the_helpers() {
+    let helper = format!(
+        "[helpers.emb]\nrole = \"embedding\"\nruntime = \"r1\"\n\
+         model = \"@DIR@/models/m1.gguf\"\nport = {}\n",
+        free_port()
+    );
+    let w = world(&helper).await;
+    let ready = async || {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            let h = w.status().await["helpers"].clone();
+            if h.to_string().contains("\"ready\"") {
+                return h;
+            }
+            assert!(Instant::now() < end, "never ready: {h}\n{}", w.d.log());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let before = ready().await;
+    assert_eq!(w.ensure_answer("E1").await.0, 200, "{}", w.d.log());
+    assert_eq!(ready().await, before, "the helper was restarted");
+}
+
+/// `daemon.preload_profile` of another env group starts in its own group.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preload_profile_of_another_env_group_is_loaded() {
+    let mut w = world("").await;
+    let path = w.d.config_path();
+    let cfg = std::fs::read_to_string(&path).unwrap().replace(
+        "default_runtime = \"r1\"",
+        "default_runtime = \"r1\"\npreload_profile = \"E1\"",
+    );
+    std::fs::write(&path, cfg).unwrap();
+    w.d.respawn();
+    assert_eq!(w.d.wait_healthz(Duration::from_secs(15)).await, 200);
+    let end = Instant::now() + Duration::from_secs(40);
+    loop {
+        let s = w.status().await;
+        if s["startup_residency"] == "preloaded" {
+            assert_eq!(s["resident"]["profile"], "E1", "{s}");
+            return;
+        }
+        assert!(
+            s["startup_residency"] != "preload_failed" && Instant::now() < end,
+            "{s}\n{}",
+            w.d.log()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}

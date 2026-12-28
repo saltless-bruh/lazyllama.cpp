@@ -45,6 +45,7 @@ pub(super) fn bind_runtime(
         reload.attach_instances(i.clone());
         api = api
             .gate(i.ensure_lock(), i.in_flight())
+            .switches(i.clone())
             .operator_stops(i.stop_signal())
             .instance_ends(i.ends_signal());
     }
@@ -97,28 +98,7 @@ pub(super) async fn managed(ctx: &AdminCtx) -> Result<Arc<Instances>, ApiError> 
 }
 
 pub(super) fn api_error(e: SwitchError) -> ApiError {
-    match e {
-        SwitchError::UnknownRuntime(r) => {
-            ApiError::new(ErrorCode::RuntimeNotFound, format!("unknown runtime {r:?}"))
-        }
-        SwitchError::UnknownProfile(p) => {
-            ApiError::new(ErrorCode::ModelNotFound, format!("unknown profile {p:?}"))
-        }
-        SwitchError::Capability(c) => {
-            let code = if c.code == crate::runtime::validate::CONFIG_INVALID {
-                ErrorCode::ConfigInvalid
-            } else {
-                ErrorCode::RuntimeCapabilityMissing
-            };
-            ApiError::new(code, c.reasons.join("; ")).details(json!({ "params": c.params }))
-        }
-        SwitchError::Resolve(e) => ApiError::new(ErrorCode::ConfigInvalid, e.to_string()),
-        e @ SwitchError::OperatorPreset => ApiError::new(ErrorCode::ConfigInvalid, e.to_string()),
-        e @ (SwitchError::Stopped
-        | SwitchError::Refused(_)
-        | SwitchError::Failed(_)
-        | SwitchError::Load(_)) => ApiError::new(ErrorCode::RuntimeStartFailed, e.to_string()),
-    }
+    e.into()
 }
 
 /// `GET /admin/requests`: the main-runtime requests streaming and waiting now.
