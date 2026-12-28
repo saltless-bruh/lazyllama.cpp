@@ -79,7 +79,7 @@ impl Instances {
             self.shared.log(format!("runtime: stopped ({how})"));
             return;
         }
-        self.ready.send_replace(UpstreamState::Down);
+        self.runtime_down();
         self.shared.log(format!(
             "runtime: exited on its own ({how}); last output:\n{}",
             self.ring.tail(CRASH_TAIL_LINES).join("\n")
@@ -181,7 +181,7 @@ impl Instances {
     /// Another process has the runtime's port: nothing is sent to it, the start has failed and
     /// the runtime that could not have the port is ended.
     async fn refuse_port(&self, running: &Running, why: &str) {
-        self.ready.send_replace(UpstreamState::Down); // first: a waiter for `Up` gives up
+        self.runtime_down(); // first: a waiter for `Up` gives up
         let _tree = self.tree.lock().await;
         let mut slot = self.main.lock().await;
         let current = slot.as_ref().is_some_and(|m| {

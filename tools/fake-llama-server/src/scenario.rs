@@ -73,6 +73,10 @@ pub struct Scenario {
     /// delay), so a test decides when a warm-up load ends. Off by default.
     #[serde(default)]
     pub hold_reply_until: Option<PathBuf>,
+    /// `POST /models/load` is accepted and the model stays `loading` until this file exists, so
+    /// a test decides when a load ends. Off by default.
+    #[serde(default)]
+    pub hold_loads_until: Option<PathBuf>,
     /// Binary only: lines printed to stderr at each chat request. Off by default.
     #[serde(default)]
     pub log_on_chat: Vec<String>,

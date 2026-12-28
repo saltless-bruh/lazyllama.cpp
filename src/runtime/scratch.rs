@@ -128,9 +128,16 @@ async fn exercise(http: &reqwest::Client, s: &Scratch, port: u16) -> Vec<Check> 
     let ready = if s.router {
         let base = format!("http://127.0.0.1:{port}");
         let budget = Duration::from_millis(crate::config::MODEL_LOAD_MS);
-        load_via_router(http, &base, Some(&s.key), &s.model_id, budget)
-            .await
-            .map(|()| "the router lists the model READY".to_string())
+        load_via_router(
+            http,
+            &base,
+            Some(&s.key),
+            &s.model_id,
+            budget,
+            &Default::default(),
+        )
+        .await
+        .map(|()| "the router lists the model READY".to_string())
     } else {
         Ok("healthy with its model".to_string())
     };

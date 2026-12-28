@@ -2,10 +2,11 @@
 //! The status format is the one in the captures under `tests/fixtures/captures`: every entry of
 //! `GET /models` has `"status": {"value": "<state>", ...}`. Older builds, and the legacy form of
 //! the fake runtime, send `"status": "<state>"`; both are read (fixes BD-32).
+use crate::proxy::KeyGate;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How often a model that the router was told to load is checked for READY.
 const LOAD_POLL: Duration = Duration::from_millis(250);
@@ -79,11 +80,14 @@ pub async fn load_via_router(
     bearer: Option<&str>,
     id: &str,
     budget: Duration,
+    gate: &KeyGate,
 ) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + budget;
     let auth = |r: reqwest::RequestBuilder| match bearer {
         Some(tok) => r.bearer_auth(tok),
         None => r,
     };
+    gate.open_by(deadline).await?;
     let r = auth(http.post(format!("{base}/models/load")))
         .json(&serde_json::json!({ "model": id }))
         .timeout(Duration::from_secs(10))
@@ -93,8 +97,8 @@ pub async fn load_via_router(
     if !r.status().is_success() {
         return Err(format!("POST /models/load returned {}", r.status()));
     }
-    let deadline = Instant::now() + budget;
     loop {
+        gate.open_by(deadline).await?;
         let listing = match auth(http.get(format!("{base}/models")))
             .timeout(Duration::from_millis(1500))
             .send()
@@ -125,7 +129,7 @@ pub async fn load_via_router(
             Some(Ok(UnitState::Failed)) => return Err("the router reports the load failed".into()),
             _ => {}
         }
-        if Instant::now() >= deadline {
+        if tokio::time::Instant::now() >= deadline {
             return Err(format!("{id} was not loaded in time"));
         }
         tokio::time::sleep(LOAD_POLL).await;

@@ -158,6 +158,11 @@ async fn hot_swap(State(ctx): State<Arc<AdminCtx>>, Json(h): Json<HotSwap>) -> R
         return accepted();
     }
     let (host, port, tx) = (u.host.clone(), u.port, ctx.events_tx.clone());
+    let gate = ctx
+        .runtime
+        .as_ref()
+        .map(|r| r.key_gate())
+        .unwrap_or_default();
     // The model is the daemon's own from the start of the load (REQ-RT-022/AC3).
     let loaded = ctx.runtime.as_ref().and_then(|r| r.loaded_models());
     tokio::spawn(async move {
@@ -167,7 +172,7 @@ async fn hot_swap(State(ctx): State<Arc<AdminCtx>>, Json(h): Json<HotSwap>) -> R
             bearer,
             &h.model,
             loaded.as_ref(),
-            ready,
+            gate,
         )
         .await;
         let ev = match result {

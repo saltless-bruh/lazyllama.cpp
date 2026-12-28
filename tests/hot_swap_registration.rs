@@ -3,7 +3,7 @@
 //! to the load endpoint, and what it records as the daemon's own model (REQ-RT-022/AC1, AC3).
 use fake_llama_server::{Fault, Scenario};
 use lazyllama::hotswap::warm_load_registered;
-use lazyllama::proxy::UpstreamState;
+use lazyllama::proxy::{KeyGate, UpstreamState};
 use lazyllama::runtime::router::LoadedModels;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -26,7 +26,15 @@ async fn swap(
     model: &str,
     loaded: Option<&LoadedModels>,
 ) -> Result<(), String> {
-    warm_load_registered("127.0.0.1", fake.addr.port(), None, model, loaded, None).await
+    warm_load_registered(
+        "127.0.0.1",
+        fake.addr.port(),
+        None,
+        model,
+        loaded,
+        KeyGate::default(),
+    )
+    .await
 }
 
 fn load_calls(fake: &fake_llama_server::Handle) -> usize {
@@ -89,25 +97,86 @@ async fn a_failed_hot_swap_to_the_resident_model_keeps_it_the_daemons_own() {
     swap(&fake, "A", Some(&ours)).await.unwrap_err();
     assert!(ours.contains("A"), "A is still resident and still ours");
 }
-
-/// The poll for the load carries the router key: it ends when the runtime stops being `Up`.
-#[tokio::test]
-async fn a_hot_swap_poll_ends_when_the_runtime_is_no_longer_up() {
+/// A hot-swap of `B` that polls a router which does not end the load.
+async fn polling_swap(
+    ready: watch::Receiver<UpstreamState>,
+    ends: watch::Receiver<u64>,
+    loads_end: &std::path::Path,
+) -> (
+    fake_llama_server::Handle,
+    tokio::task::JoinHandle<Result<(), String>>,
+) {
     let mut scenario = refusing(400);
-    scenario.models[1].never_loads = true;
+    scenario.hold_loads_until = Some(loads_end.to_path_buf());
     let fake = fake_llama_server::spawn(scenario).await;
-    let (state, ready) = watch::channel(UpstreamState::Up);
     let port = fake.addr.port();
+    let gate = KeyGate::new(Some(ready), Some(ends));
     let swap = tokio::spawn(async move {
-        warm_load_registered("127.0.0.1", port, None, "B", None, Some(ready)).await
+        warm_load_registered("127.0.0.1", port, None, "B", None, gate).await
     });
-    while load_calls(&fake) == 0 {
+    until("the load is polled", || {
+        load_calls(&fake) == 1 && requests(&fake) >= 4
+    })
+    .await;
+    (fake, swap)
+}
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(tokio::time::Instant::now() < end, "never: {what}");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    state.send_replace(UpstreamState::Starting);
-    let done = tokio::time::timeout(Duration::from_secs(10), swap)
+}
+
+fn requests(fake: &fake_llama_server::Handle) -> usize {
+    fake.recorder.of_kind("request").len()
+}
+
+async fn ended(swap: tokio::task::JoinHandle<Result<(), String>>) -> Result<(), String> {
+    tokio::time::timeout(Duration::from_secs(10), swap)
         .await
-        .expect("the hot-swap still polls")
-        .unwrap();
-    assert!(done.is_err(), "{done:?}");
+        .expect("the hot-swap did not end")
+        .unwrap()
+}
+
+/// The poll for the load carries the router key: a runtime that is not `Up` is sent none, and
+/// the wait goes on when it is `Up` again.
+#[tokio::test]
+async fn a_hot_swap_sends_nothing_while_the_runtime_is_not_up_and_then_goes_on() {
+    let loads_end = std::env::temp_dir().join(format!("hsr-{}", std::process::id()));
+    let (state, ready) = watch::channel(UpstreamState::Up);
+    let (_ends, ended_rx) = watch::channel(0u64);
+    let (fake, swap) = polling_swap(ready, ended_rx, &loads_end).await;
+    state.send_replace(UpstreamState::Starting);
+    // a poll that was on its way may still arrive
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let quiet = requests(&fake);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(requests(&fake), quiet, "a request was sent in the gap");
+    assert!(!swap.is_finished(), "the load was abandoned");
+    std::fs::write(&loads_end, "").unwrap();
+    state.send_replace(UpstreamState::Up);
+    let done = ended(swap).await;
+    std::fs::remove_file(&loads_end).unwrap();
+    assert_eq!(done, Ok(()));
+}
+
+/// A crash, and a new instance that is already starting: both end the wait at once.
+#[tokio::test]
+async fn a_hot_swap_ends_with_the_instance_that_it_asked() {
+    let never = std::path::PathBuf::from("/nonexistent/loads-end");
+    let (state, ready) = watch::channel(UpstreamState::Up);
+    let (_ends, ended_rx) = watch::channel(0u64);
+    let (_fake, swap) = polling_swap(ready, ended_rx, &never).await;
+    state.send_replace(UpstreamState::Down);
+    assert!(ended(swap).await.is_err());
+
+    let (state, ready) = watch::channel(UpstreamState::Up);
+    let (ends, ended_rx) = watch::channel(0u64);
+    let (_fake, swap) = polling_swap(ready, ended_rx, &never).await;
+    // replaced: its `Down` was not seen
+    ends.send_modify(|n| *n += 1);
+    state.send_replace(UpstreamState::Starting);
+    assert!(ended(swap).await.is_err());
 }

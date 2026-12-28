@@ -3,9 +3,8 @@
 //! (`infer_bearer`), and no credential ever leaves the machine (INV-06, REQ-SEC-012/AC1).
 use std::net::IpAddr;
 use std::time::Duration;
-use tokio::sync::watch;
 
-use crate::proxy::{UpstreamState, while_up};
+use crate::proxy::KeyGate;
 
 /// How long a warm-up load may take before the TUI gives up on it.
 const WARM_LOAD_TIMEOUT: Duration = Duration::from_secs(120);
@@ -30,18 +29,19 @@ pub fn direct_router_bearer(
 /// `warm_load`, recording the model in `loaded` as the daemon's own (REQ-RT-022/AC3): from the
 /// start of the load, so a reconcile that runs meanwhile does not unload it. After a failure
 /// the model is forgotten only if it was not ours before: a failed swap to the resident model
-/// must not make it look foreign. `ready`: a managed runtime's state; the load ends when it is
-/// no longer `Up`.
+/// must not make it look foreign. `gate`: of the runtime that is asked (see `KeyGate`).
 pub async fn warm_load_registered(
     host: &str,
     port: u16,
     bearer: Option<String>,
     model: &str,
     loaded: Option<&crate::runtime::router::LoadedModels>,
-    ready: Option<watch::Receiver<UpstreamState>>,
+    gate: KeyGate,
 ) -> Result<(), String> {
     let was_ours = loaded.is_some_and(|l| l.begin(model));
-    let result = while_up(ready, warm_load(host, port, bearer, model)).await;
+    let result = gate
+        .while_alive(warm_load_through(host, port, bearer, model, &gate))
+        .await;
     if let Some(l) = loaded {
         match &result {
             Ok(()) => l.only(model),
@@ -61,6 +61,19 @@ pub async fn warm_load(
     bearer: Option<String>,
     model: &str,
 ) -> Result<(), String> {
+    warm_load_through(host, port, bearer, model, &KeyGate::default()).await
+}
+
+/// `warm_load` of a runtime whose `gate` says when the key may be sent.
+async fn warm_load_through(
+    host: &str,
+    port: u16,
+    bearer: Option<String>,
+    model: &str,
+    gate: &KeyGate,
+) -> Result<(), String> {
+    gate.open_by(tokio::time::Instant::now() + WARM_LOAD_TIMEOUT)
+        .await?;
     let payload = serde_json::json!({
         "model": model,
         "messages": [{"role": "user", "content": "warmup"}],
@@ -87,6 +100,7 @@ pub async fn warm_load(
                 bearer_ref.as_deref(),
                 model,
                 budget,
+                gate,
             )
             .await
             .map_err(|e| format!("router returned {status} and {e}"))

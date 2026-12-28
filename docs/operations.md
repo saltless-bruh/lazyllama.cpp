@@ -125,9 +125,12 @@ process took the port, the runtime is ended and the log and status say
 `RUNTIME_START_FAILED … is served by pid N` (or `… names no process` for another user's process).
 
 If `ss` cannot tell (it is missing or fails, or it lists no listener), a starting runtime does not
-become healthy. For a healthy runtime one such lookup changes nothing. A second one in a row
-stops all requests to it: they wait, up to `model_load_ms`, until a lookup shows the runtime's own
-listener again. The log says why, once for each change.
+become healthy. For a healthy runtime one such lookup already shows it unhealthy in status and
+the daemon DEGRADED, but requests still go to it. A second one in a row stops them: nothing is
+sent to the runtime. A new request waits, up to `model_load_ms`, until a lookup shows the
+runtime's own listener again. A model load under way keeps its lock and goes on then; it ends
+when the runtime crashes, is stopped or is replaced, or at its own time limit. The log says why,
+once for each change.
 
 ## Install as a user unit (recommended)
 

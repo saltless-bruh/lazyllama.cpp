@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{OwnedMutexGuard, mpsc, watch};
 
-use super::{ControlApi, UpstreamState, while_up};
+use super::{ControlApi, KeyGate};
 use crate::events::{Event, LoadOutcome};
 
 /// What a load needs of the `ControlApi`, owned by the task.
@@ -16,7 +16,7 @@ struct Loader {
     load_budget: Duration,
     tx: mpsc::Sender<Event>,
     loaded: Option<crate::runtime::router::LoadedModels>,
-    ready: Option<watch::Receiver<UpstreamState>>,
+    gate: KeyGate,
     stops: Option<watch::Receiver<u64>>,
 }
 
@@ -35,7 +35,7 @@ impl ControlApi {
             load_budget: self.load_budget,
             tx: self.tx.clone(),
             loaded: self.loaded.clone(),
-            ready: self.upstream_ready.clone(),
+            gate: KeyGate::new(self.upstream_ready.clone(), self.ends.clone()),
             stops: self.stops.clone().map(|mut s| {
                 s.mark_unchanged(); // only a stop from now on ends this load
                 s
@@ -67,7 +67,9 @@ impl Loader {
         // The model is the daemon's own from the moment the load starts, so a reconcile that
         // runs meanwhile does not unload it (REQ-RT-022/AC3).
         let was_ours = self.loaded.as_ref().is_some_and(|l| l.begin(&profile));
-        let load = while_up(self.ready.clone(), self.warm_load(&profile));
+        // while the runtime is not `Up` the load stays and sends nothing; it ends with the
+        // instance that it asked (REQ-SEC-009, DEC-03)
+        let load = self.gate.while_alive(self.warm_load(&profile));
         let done = tokio::select! {
             done = load => done,
             () = operator_stop(self.stops.clone()) => Err("the operator stopped the runtime".to_string()),
@@ -113,6 +115,8 @@ impl Loader {
             r#"{{"model":"{}","messages":[{{"role":"user","content":"warmup"}}],"max_tokens":1}}"#,
             preset
         );
+        let deadline = tokio::time::Instant::now() + self.load_budget;
+        self.gate.open_by(deadline).await?;
         let mut req = self
             .http
             .post(&url)
@@ -132,6 +136,7 @@ impl Loader {
                     self.bearer.as_deref(),
                     preset,
                     self.load_budget,
+                    &self.gate,
                 )
                 .await
                 .map_err(|e| format!("router returned {} and {e}", r.status()))

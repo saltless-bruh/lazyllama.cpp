@@ -575,7 +575,37 @@ fn replay(st: &Shared, path: &str) -> Option<Response> {
     )
 }
 
+/// The loads that `hold_loads_until` held back have ended once its file exists.
+fn release_held_loads(st: &Shared) {
+    if !held_loads_ended(st) {
+        return;
+    }
+    let ended: Vec<String> = {
+        let mut loading = st.loading.lock().expect("loading lock");
+        let hung = |id: &String| {
+            st.scenario
+                .models
+                .iter()
+                .any(|m| &m.id == id && m.never_loads)
+        };
+        let (keep, ended) = loading.drain(..).partition(hung);
+        *loading = keep;
+        ended
+    };
+    for id in ended {
+        st.load(&id);
+    }
+}
+
+fn held_loads_ended(st: &Shared) -> bool {
+    st.scenario
+        .hold_loads_until
+        .as_ref()
+        .is_none_or(|g| g.exists())
+}
+
 fn models_body(st: &Shared) -> Value {
+    release_held_loads(st);
     let loaded = st.loaded.lock().expect("loaded lock").clone();
     let data: Vec<Value> = st
         .scenario
@@ -634,7 +664,7 @@ fn load_unload(st: &Arc<Shared>, body: &Value, load: bool) -> Response {
     }
     if load && st.scenario.fail_loads.iter().any(|m| m == id) {
         st.failed.lock().expect("failed lock").push(id.to_string());
-    } else if load && hung {
+    } else if load && (hung || !held_loads_ended(st)) {
         st.loading
             .lock()
             .expect("loading lock")

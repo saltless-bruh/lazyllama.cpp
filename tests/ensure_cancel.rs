@@ -42,11 +42,18 @@ async fn gated(answer: Option<PathBuf>, ready: Option<watch::Receiver<UpstreamSt
             delay_ms: 0,
         },
     );
+    over(s, &["A"], ready).await
+}
+
+/// The proxy over the fake router that plays `s`, with the profiles `ids`.
+async fn over(s: Scenario, ids: &[&str], ready: Option<watch::Receiver<UpstreamState>>) -> Gated {
     let fake = fake_llama_server::spawn(s).await;
     let (tx, events) = mpsc::channel(256);
     let lock = Arc::new(Mutex::new(()));
     let api = ControlApi::new(
-        HashMap::from([("A".to_string(), common::profile())]),
+        ids.iter()
+            .map(|id| (id.to_string(), common::profile()))
+            .collect::<HashMap<_, _>>(),
         fake.base_url(),
         None,
         None,
@@ -298,4 +305,89 @@ async fn a_request_that_sees_a_switch_stop_the_runtime_waits_for_the_switch() {
     drop(switch);
     let answer = client.await.unwrap().unwrap();
     assert_eq!(answer.status(), 200, "{answer:?}");
+}
+
+/// A router that loads through `POST /models/load`, and ends a load once `loads_end` exists.
+async fn polled(loads_end: PathBuf, ready: watch::Receiver<UpstreamState>) -> Gated {
+    let mut s = Scenario {
+        models_shape: ModelsShape::Legacy,
+        hold_loads_until: Some(loads_end),
+        ..Scenario::default()
+    }
+    .with_model("A", false)
+    .with_model("B", false);
+    s.routes.insert(
+        "POST /v1/chat/completions".into(),
+        Fault::Status {
+            code: 400,
+            body: "{}".into(),
+        },
+    );
+    over(s, &["A", "B"], Some(ready)).await
+}
+
+fn ensure(g: &Gated, profile: &str) -> tokio::task::JoinHandle<u16> {
+    let request = reqwest::Client::new()
+        .post(format!("{}/v1/ensure", g.base))
+        .header("content-type", "application/json")
+        .body(format!(r#"{{"profile":"{profile}"}}"#));
+    tokio::spawn(async move { request.send().await.unwrap().status().as_u16() })
+}
+
+/// The requests that the router has received.
+fn received(g: &Gated) -> usize {
+    g.fake.recorder.of_kind("request").len()
+}
+
+fn load_posts(g: &Gated) -> usize {
+    let requests = g.fake.recorder.of_kind("request");
+    requests
+        .iter()
+        .filter(|e| e["path"] == "/models/load")
+        .count()
+}
+
+/// Verifies: REQ-RT-010/AC1 (DEC-03)
+///
+/// The runtime lives but cannot be shown to be healthy for a while, during a load: nothing is
+/// sent to it, the load keeps the lock, and it goes on when the runtime is `Up` again. Another
+/// model is loaded only after it.
+#[tokio::test]
+async fn a_load_waits_out_a_runtime_that_is_not_shown_to_be_up() {
+    let dir = ShortDir::new("ec");
+    let loads_end = dir.0.join("loaded");
+    let (state, ready) = watch::channel(UpstreamState::Up);
+    let mut g = polled(loads_end.clone(), ready).await;
+    let a = ensure(&g, "A");
+    until("A is polled", async || {
+        load_posts(&g) == 1 && received(&g) >= 4
+    })
+    .await;
+    state.send_replace(UpstreamState::Starting);
+    // a poll that was on its way may still arrive
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let quiet = received(&g);
+    let b = ensure(&g, "B");
+    until("B waits", async || g.api.request_counts().queued >= 1).await;
+    // several poll periods, in which nothing may be sent
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(received(&g), quiet, "a request was sent in the gap");
+    assert!(!a.is_finished(), "the load of A was abandoned");
+    assert!(g.lock.try_lock().is_err(), "the lock of A's load is free");
+    state.send_replace(UpstreamState::Up);
+    until("A is polled again", async || received(&g) > quiet).await;
+    assert_eq!(load_posts(&g), 1, "B loads beside A");
+    std::fs::write(&loads_end, "").unwrap();
+    assert_eq!(a.await.unwrap(), 200);
+    assert_eq!(b.await.unwrap(), 200);
+    let ends = |e: Event| match e {
+        Event::LoadStarted { profile } => Some(format!("start {profile}")),
+        Event::LoadFinished { profile, outcome } => Some(format!("end {profile} {outcome:?}")),
+        _ => None,
+    };
+    let mut order = Vec::new();
+    for _ in 0..4 {
+        order.push(next(&mut g.events, ends).await);
+    }
+    assert_eq!(order, ["start A", "end A Ok", "start B", "end B Ok"]);
 }

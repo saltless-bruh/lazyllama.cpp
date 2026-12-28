@@ -69,7 +69,8 @@ All notable changes to this project are documented here. The format follows
   healthy, and sends the key only then. Managed mode therefore needs `ss`.
 - A profile switch or a TUI hot-swap that waited for a model load kept polling the runtime's
   port with the upstream key after the runtime had crashed. Every such wait now ends when the
-  runtime stops being healthy.
+  runtime crashes, is stopped or is replaced. While the runtime lives but is not shown to be
+  healthy, nothing is sent to it and the wait goes on, up to the load's time limit.
 - A `service stop` or an emergency stop that came while a restart was still ending the old
   runtime could be undone: the restart then started a new one. The later stop now wins, and the
   restart says that it was cancelled.

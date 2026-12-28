@@ -9,7 +9,6 @@ use super::preset_listing::{confirm, globals_shown};
 use super::router::{UnitState, load_via_router, parse_models};
 use super::switch::{SwitchError, Target, failed};
 use crate::config::ConfigV2;
-use crate::proxy::while_up;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -90,11 +89,13 @@ impl Instances {
 
     /// Load `id` into a router that holds nothing, and wait until it is READY.
     pub(super) async fn load_again(&self, id: &str) -> Result<(), String> {
-        let base = format!("http://127.0.0.1:{}", self.keyed_port()?);
+        // the gate, not `keyed_port`, decides when the key is sent: the load is waited out
+        let base = format!("http://127.0.0.1:{}", self.main_cfg.port);
+        let gate = self.key_gate();
         let was_ours = self.loaded_by_us.begin(id);
         let key = Some(self.main_cfg.api_key.as_str());
-        let load = load_via_router(&self.http, &base, key, id, budget());
-        if let Err(e) = while_up(Some(self.ready_rx()), load).await {
+        let load = load_via_router(&self.http, &base, key, id, budget(), &gate);
+        if let Err(e) = gate.while_alive(load).await {
             self.loaded_by_us.failed(id, was_ours);
             return Err(e);
         }
@@ -108,14 +109,12 @@ impl Instances {
             return Ok(());
         };
         self.unload_all().await?;
-        let port = self
-            .keyed_port()
-            .map_err(|e| failed("the model was not loaded", e))?;
-        let base = format!("http://127.0.0.1:{port}");
+        let base = format!("http://127.0.0.1:{}", self.main_cfg.port);
+        let gate = self.key_gate();
         let was_ours = self.loaded_by_us.begin(id);
         let key = Some(self.main_cfg.api_key.as_str());
-        let load = load_via_router(&self.http, &base, key, id, budget());
-        if let Err(e) = while_up(Some(self.ready_rx()), load).await {
+        let load = load_via_router(&self.http, &base, key, id, budget(), &gate);
+        if let Err(e) = gate.while_alive(load).await {
             self.loaded_by_us.failed(id, was_ours);
             return Err(failed("the model was not loaded", e));
         }

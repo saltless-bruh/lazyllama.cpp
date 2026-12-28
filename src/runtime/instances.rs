@@ -10,7 +10,7 @@ use super::router::LoadedModels;
 use crate::config::ConfigV2;
 use crate::daemon::server::Shared;
 use crate::daemon::state::{DaemonState, Input};
-use crate::proxy::{InFlight, UpstreamState};
+use crate::proxy::{InFlight, KeyGate, UpstreamState};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,6 +80,8 @@ pub struct Instances {
     pub(super) shared: Arc<Shared>,
     pub(super) main: Mutex<Option<MainInstance>>,
     pub(super) ready: watch::Sender<UpstreamState>,
+    /// Counts the main instances that have ended.
+    ends: watch::Sender<u64>,
     pub(super) ring: LogRing,
     pub(super) warned: StdMutex<BTreeSet<String>>,
     /// The unit that started last, and the fingerprint of its runtime computed at that start
@@ -126,6 +128,7 @@ impl Instances {
             main: Mutex::new(None),
             // Managed mode starts the runtime right after the listeners: requests wait for it.
             ready: watch::channel(UpstreamState::Starting).0,
+            ends: watch::channel(0).0,
             ring: LogRing::with_capacity(LOG_RING_LINES),
             warned: StdMutex::new(BTreeSet::new()),
             last_unit: StdMutex::new(None),
@@ -175,6 +178,22 @@ impl Instances {
         self.ready.subscribe()
     }
 
+    /// Counts the main instances that have ended: what a load asked of one is gone with it.
+    pub(crate) fn ends_signal(&self) -> watch::Receiver<u64> {
+        self.ends.subscribe()
+    }
+
+    /// The gate of a wait on the instance that runs now.
+    pub fn key_gate(&self) -> KeyGate {
+        KeyGate::new(Some(self.ready_rx()), Some(self.ends_signal()))
+    }
+
+    /// The main instance is gone or is being ended: `Down`, and counted.
+    pub(super) fn runtime_down(&self) {
+        self.ends.send_modify(|n| *n += 1);
+        self.ready.send_replace(UpstreamState::Down);
+    }
+
     /// The runtime's port, for a request that carries the upstream key: only while the
     /// listener there is shown to be the runtime's own (REQ-SEC-009).
     pub(super) fn keyed_port(&self) -> Result<u16, String> {
@@ -197,7 +216,7 @@ impl Instances {
             .runtime_health
             .write()
             .unwrap_or_else(|p| p.into_inner()) = Some(format!("unhealthy: {msg}"));
-        self.ready.send_replace(UpstreamState::Down);
+        self.runtime_down();
         self.shared
             .apply(if self.shared.state() == DaemonState::Starting {
                 Input::Crash
@@ -279,7 +298,7 @@ impl Instances {
         };
         m.stopping.store(true, Ordering::SeqCst);
         // before the port is freed: nothing may send the key there from now on
-        self.ready.send_replace(UpstreamState::Down);
+        self.runtime_down();
         self.loaded_by_us.clear();
         let result = match self.backend(&m.unit.runtime) {
             Some(b) => b.stop(&m.running).await,

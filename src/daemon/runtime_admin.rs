@@ -46,7 +46,8 @@ pub(super) fn bind_runtime(
         reload.attach_instances(i.clone());
         api = api
             .gate(i.ensure_lock(), i.in_flight())
-            .operator_stops(i.stop_signal());
+            .operator_stops(i.stop_signal())
+            .instance_ends(i.ends_signal());
     }
     api
 }

@@ -26,6 +26,7 @@ mod failure_log;
 mod health;
 mod helper_routes;
 pub mod inflight;
+mod key_gate;
 pub mod keys;
 mod load_task;
 mod model_probe;
@@ -40,6 +41,7 @@ mod tests;
 pub use catalog::Catalog;
 pub use ensure::{EnsureOutcome, EnsureRequest, EnsureResponse, ProgressSink, Stage, StatusOut};
 pub use inflight::{InFlight, InFlightGuard, RequestCounts};
+pub use key_gate::KeyGate;
 pub use routes::{HANDLER_PATHS, app, app_with_admin, router, router_with_admin, serve};
 use streaming::ProxyLimits;
 
@@ -107,6 +109,8 @@ pub struct ControlApi {
     loaded: Option<crate::runtime::router::LoadedModels>,
     /// Managed mode: counts the operator's stops; a load under way ends at the next one.
     stops: Option<tokio::sync::watch::Receiver<u64>>,
+    /// Managed mode: counts the runtime instances that have ended (see `KeyGate`).
+    ends: Option<tokio::sync::watch::Receiver<u64>>,
 }
 
 /// The managed runtime as the proxy sees it.
@@ -118,24 +122,6 @@ pub enum UpstreamState {
     Starting,
     /// Has answered `/health`: requests go through.
     Up,
-}
-
-/// Run `work`, which polls the runtime with the upstream key, only while the runtime is `Up`:
-/// once it is not, the port may be another's, and `work` is dropped (REQ-SEC-009). `ready` is
-/// `None` for an external runtime.
-pub(crate) async fn while_up<T>(
-    ready: Option<tokio::sync::watch::Receiver<UpstreamState>>,
-    work: impl Future<Output = Result<T, String>>,
-) -> Result<T, String> {
-    let Some(mut ready) = ready else {
-        return work.await;
-    };
-    tokio::select! {
-        biased;
-        // a closed channel: the runtime manager is gone, and ownership with it
-        _ = ready.wait_for(|s| *s != UpstreamState::Up) => Err("the runtime is not running".into()),
-        done = work => done,
-    }
 }
 
 const NOT_RUNNING: &str =
@@ -184,6 +170,7 @@ impl ControlApi {
             load_budget: std::time::Duration::from_millis(crate::config::MODEL_LOAD_MS),
             loaded: None,
             stops: None,
+            ends: None,
         })
     }
 
@@ -208,6 +195,12 @@ impl ControlApi {
     /// End a load under way when the operator stops the runtime.
     pub(crate) fn operator_stops(mut self, rx: tokio::sync::watch::Receiver<u64>) -> Self {
         self.stops = Some(rx);
+        self
+    }
+
+    /// End a load under way when the runtime instance that it asked is gone.
+    pub(crate) fn instance_ends(mut self, rx: tokio::sync::watch::Receiver<u64>) -> Self {
+        self.ends = Some(rx);
         self
     }
 
