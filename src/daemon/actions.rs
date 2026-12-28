@@ -147,7 +147,10 @@ async fn hot_swap(State(ctx): State<Arc<AdminCtx>>, Json(h): Json<HotSwap>) -> R
         crate::model::hotswap::direct_router_bearer(&u.host, h.use_key, u.infer_bearer.as_deref())
     };
     let ready = ctx.runtime.as_ref().and_then(|r| r.ready_rx());
-    if ready.is_some_and(|rx| *rx.borrow() != UpstreamState::Up) {
+    if ready
+        .as_ref()
+        .is_some_and(|rx| *rx.borrow() != UpstreamState::Up)
+    {
         log(
             &ctx,
             ">>> HOT-SWAP: the runtime is not running; nothing was sent".into(),
@@ -164,6 +167,7 @@ async fn hot_swap(State(ctx): State<Arc<AdminCtx>>, Json(h): Json<HotSwap>) -> R
             bearer,
             &h.model,
             loaded.as_ref(),
+            ready,
         )
         .await;
         let ev = match result {

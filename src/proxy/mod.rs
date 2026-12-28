@@ -120,6 +120,24 @@ pub enum UpstreamState {
     Up,
 }
 
+/// Run `work`, which polls the runtime with the upstream key, only while the runtime is `Up`:
+/// once it is not, the port may be another's, and `work` is dropped (REQ-SEC-009). `ready` is
+/// `None` for an external runtime.
+pub(crate) async fn while_up<T>(
+    ready: Option<tokio::sync::watch::Receiver<UpstreamState>>,
+    work: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    let Some(mut ready) = ready else {
+        return work.await;
+    };
+    tokio::select! {
+        biased;
+        // a closed channel: the runtime manager is gone, and ownership with it
+        _ = ready.wait_for(|s| *s != UpstreamState::Up) => Err("the runtime is not running".into()),
+        done = work => done,
+    }
+}
+
 /// Daemon state as `/v1/status` fields (`daemon_state`, `runtime`, `resident`, …).
 pub trait StatusSource: Send + Sync {
     fn status_fields(&self) -> serde_json::Map<String, serde_json::Value>;

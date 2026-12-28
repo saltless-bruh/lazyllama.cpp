@@ -3,6 +3,9 @@
 //! (`infer_bearer`), and no credential ever leaves the machine (INV-06, REQ-SEC-012/AC1).
 use std::net::IpAddr;
 use std::time::Duration;
+use tokio::sync::watch;
+
+use crate::proxy::{UpstreamState, while_up};
 
 /// How long a warm-up load may take before the TUI gives up on it.
 const WARM_LOAD_TIMEOUT: Duration = Duration::from_secs(120);
@@ -27,16 +30,18 @@ pub fn direct_router_bearer(
 /// `warm_load`, recording the model in `loaded` as the daemon's own (REQ-RT-022/AC3): from the
 /// start of the load, so a reconcile that runs meanwhile does not unload it. After a failure
 /// the model is forgotten only if it was not ours before: a failed swap to the resident model
-/// must not make it look foreign.
+/// must not make it look foreign. `ready`: a managed runtime's state; the load ends when it is
+/// no longer `Up`.
 pub async fn warm_load_registered(
     host: &str,
     port: u16,
     bearer: Option<String>,
     model: &str,
     loaded: Option<&crate::runtime::router::LoadedModels>,
+    ready: Option<watch::Receiver<UpstreamState>>,
 ) -> Result<(), String> {
     let was_ours = loaded.is_some_and(|l| l.begin(model));
-    let result = warm_load(host, port, bearer, model).await;
+    let result = while_up(ready, warm_load(host, port, bearer, model)).await;
     if let Some(l) = loaded {
         match &result {
             Ok(()) => l.only(model),

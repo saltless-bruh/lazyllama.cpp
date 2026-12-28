@@ -9,6 +9,7 @@ use super::preset_listing::{confirm, globals_shown};
 use super::router::{UnitState, load_via_router, parse_models};
 use super::switch::{SwitchError, Target, failed};
 use crate::config::ConfigV2;
+use crate::proxy::while_up;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -92,7 +93,8 @@ impl Instances {
         let base = format!("http://127.0.0.1:{}", self.keyed_port()?);
         let was_ours = self.loaded_by_us.begin(id);
         let key = Some(self.main_cfg.api_key.as_str());
-        if let Err(e) = load_via_router(&self.http, &base, key, id, budget()).await {
+        let load = load_via_router(&self.http, &base, key, id, budget());
+        if let Err(e) = while_up(Some(self.ready_rx()), load).await {
             self.loaded_by_us.failed(id, was_ours);
             return Err(e);
         }
@@ -112,7 +114,8 @@ impl Instances {
         let base = format!("http://127.0.0.1:{port}");
         let was_ours = self.loaded_by_us.begin(id);
         let key = Some(self.main_cfg.api_key.as_str());
-        if let Err(e) = load_via_router(&self.http, &base, key, id, budget()).await {
+        let load = load_via_router(&self.http, &base, key, id, budget());
+        if let Err(e) = while_up(Some(self.ready_rx()), load).await {
             self.loaded_by_us.failed(id, was_ours);
             return Err(failed("the model was not loaded", e));
         }

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{OwnedMutexGuard, mpsc, watch};
 
-use super::{ControlApi, UpstreamState};
+use super::{ControlApi, UpstreamState, while_up};
 use crate::events::{Event, LoadOutcome};
 
 /// What a load needs of the `ControlApi`, owned by the task.
@@ -67,17 +67,10 @@ impl Loader {
         // The model is the daemon's own from the moment the load starts, so a reconcile that
         // runs meanwhile does not unload it (REQ-RT-022/AC3).
         let was_ours = self.loaded.as_ref().is_some_and(|l| l.begin(&profile));
-        // Nothing but the load's own budget would end a poll of a router that is gone.
-        let up = self
-            .ready
-            .as_ref()
-            .is_none_or(|rx| *rx.borrow() == UpstreamState::Up);
+        let load = while_up(self.ready.clone(), self.warm_load(&profile));
         let done = tokio::select! {
-            biased;
-            // nothing is sent to a port that is not shown to be the runtime's (REQ-SEC-009)
-            () = std::future::ready(()), if !up => Err("the runtime is not running".to_string()),
-            done = self.warm_load(&profile) => done,
-            why = runtime_gone(self.ready.clone(), self.stops.clone()) => Err(why.to_string()),
+            done = load => done,
+            () = operator_stop(self.stops.clone()) => Err("the operator stopped the runtime".to_string()),
         };
         if let Err(e) = done {
             if let Some(l) = &self.loaded {
@@ -149,28 +142,12 @@ impl Loader {
     }
 }
 
-/// Ends when the managed runtime goes down or the operator stops it. An external runtime
-/// (neither is known) never ends it.
-async fn runtime_gone(
-    ready: Option<watch::Receiver<UpstreamState>>,
-    stops: Option<watch::Receiver<u64>>,
-) -> &'static str {
-    let down = async {
-        match ready {
-            // a closed channel: the runtime manager is gone too
-            Some(mut rx) => drop(rx.wait_for(|s| *s == UpstreamState::Down).await),
-            None => std::future::pending().await,
-        }
-    };
-    let stopped = async {
-        match stops {
-            Some(mut rx) => drop(rx.changed().await),
-            None => std::future::pending().await,
-        }
-    };
-    tokio::select! {
-        () = down => "the runtime went down",
-        () = stopped => "the operator stopped the runtime",
+/// Ends at the operator's next stop. An external runtime's (`None`) never comes.
+async fn operator_stop(stops: Option<watch::Receiver<u64>>) {
+    match stops {
+        // a closed channel: the runtime manager is gone too
+        Some(mut rx) => drop(rx.changed().await),
+        None => std::future::pending().await,
     }
 }
 

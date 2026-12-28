@@ -5,7 +5,7 @@
 mod common;
 
 use common::daemon_proc::{ShortDir, free_port};
-use common::runtime_rig::{Gate, fake_bin, first_line};
+use common::runtime_rig::{Gate, cmdline, fake_bin, first_line, live_with_marker};
 use lazyllama::config::{ConfigV2, Env, parse_v2};
 use lazyllama::daemon::server::{HostFacts, RuntimeModeName, Shared};
 use lazyllama::proxy::{InFlight, StatusSource, UpstreamState};
@@ -1386,6 +1386,52 @@ async fn apply_waits_until_the_model_is_ready() {
     let o = cli.await.unwrap();
     assert_eq!(o.status.code(), Some(5), "{}", text(&o));
     assert!(out_json(&o)["message"].as_str().unwrap().contains("stop"));
+}
+
+/// Verifies: REQ-SEC-009/AC1
+///
+/// The runtime dies while a switch polls it for a model: the poll, which carries the key, ends
+/// with the runtime and not with the load budget.
+#[tokio::test]
+async fn a_model_load_poll_ends_when_the_runtime_dies() {
+    let r = rig();
+    let never = MODELS.replace("id = \"M2\"\n", "id = \"M2\"\nnever_loads = true\n");
+    std::fs::write(r.dir.0.join("scenario.toml"), never).unwrap();
+    r.apply("M1").await;
+    let p = prepare_profile(&r.inst, "M2").await.unwrap();
+    let before = r.requests("r1", "/models/load").len();
+    let inst = r.inst.clone();
+    let switch = tokio::spawn(async move { execute(&inst, &p, false).await });
+    wait_for("the load of M2 is asked for", || {
+        r.requests("r1", "/models/load").len() > before
+    })
+    .await;
+    kill_runtime(&r);
+    let done = tokio::time::timeout(Duration::from_secs(10), switch)
+        .await
+        .expect("the switch still polls a runtime that is gone")
+        .unwrap();
+    assert!(done.is_err(), "{done:?}");
+    r.stop().await;
+}
+
+async fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < end, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// SIGKILL the rig's own runtime process (not its guard), by exact PID.
+fn kill_runtime(r: &Rig) {
+    let marker = r.dir.0.join("state").display().to_string();
+    let runtime = live_with_marker(&marker)
+        .into_iter()
+        .find(|p| !cmdline(p.pid).contains("runtime-guard"))
+        .expect("the runtime runs");
+    let pid = rustix::process::Pid::from_raw(runtime.pid as i32).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
 }
 
 /// Verifies: REQ-RT-010/AC1

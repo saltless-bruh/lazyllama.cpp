@@ -3,7 +3,10 @@
 //! to the load endpoint, and what it records as the daemon's own model (REQ-RT-022/AC1, AC3).
 use fake_llama_server::{Fault, Scenario};
 use lazyllama::hotswap::warm_load_registered;
+use lazyllama::proxy::UpstreamState;
 use lazyllama::runtime::router::LoadedModels;
+use std::time::Duration;
+use tokio::sync::watch;
 
 fn refusing(code: u16) -> Scenario {
     Scenario::default()
@@ -23,7 +26,7 @@ async fn swap(
     model: &str,
     loaded: Option<&LoadedModels>,
 ) -> Result<(), String> {
-    warm_load_registered("127.0.0.1", fake.addr.port(), None, model, loaded).await
+    warm_load_registered("127.0.0.1", fake.addr.port(), None, model, loaded, None).await
 }
 
 fn load_calls(fake: &fake_llama_server::Handle) -> usize {
@@ -85,4 +88,28 @@ async fn a_failed_hot_swap_to_the_resident_model_keeps_it_the_daemons_own() {
     let fake = fake_llama_server::spawn(refusing(500)).await;
     swap(&fake, "A", Some(&ours)).await.unwrap_err();
     assert!(ours.contains("A"), "A is still resident and still ours");
+}
+
+/// Verifies: REQ-SEC-009/AC1
+///
+/// The poll for the load carries the router key: it ends when the runtime stops being `Up`.
+#[tokio::test]
+async fn a_hot_swap_poll_ends_when_the_runtime_is_no_longer_up() {
+    let mut scenario = refusing(400);
+    scenario.models[1].never_loads = true;
+    let fake = fake_llama_server::spawn(scenario).await;
+    let (state, ready) = watch::channel(UpstreamState::Up);
+    let port = fake.addr.port();
+    let swap = tokio::spawn(async move {
+        warm_load_registered("127.0.0.1", port, None, "B", None, Some(ready)).await
+    });
+    while load_calls(&fake) == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    state.send_replace(UpstreamState::Starting);
+    let done = tokio::time::timeout(Duration::from_secs(10), swap)
+        .await
+        .expect("the hot-swap still polls")
+        .unwrap();
+    assert!(done.is_err(), "{done:?}");
 }
