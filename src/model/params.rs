@@ -132,6 +132,11 @@ pub fn is_sampler_flag(flag: &str) -> bool {
     SAMPLER_FLAGS.contains(&flag)
 }
 
+/// Is the router preset key `key` a sampler option, under its long or its short spelling?
+pub fn is_sampler_key(key: &str) -> bool {
+    is_sampler_flag(&format!("--{key}")) || is_sampler_flag(&format!("-{key}"))
+}
+
 /// The flag of a `FlagSpec::Variant` param on this runtime: the spelling of the variant that
 /// the probe recorded for `capability`. `None` when the variant is not known.
 pub fn variant_flag(capability: &str, caps: &CapabilitySet) -> Option<&'static str> {

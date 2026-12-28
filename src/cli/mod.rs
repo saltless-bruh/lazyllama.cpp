@@ -23,7 +23,9 @@ pub async fn run(mut cli: Cli) -> Exit {
             crate::daemon::run(cli, crate::daemon::DaemonOpts { allow_root }).await
         }
         Command::Tui => crate::tui::run::run_client(cli).await,
-        Command::Config(ConfigCmd::Check) => config_check::run(cli.config.as_deref(), cli.json),
+        Command::Config(ConfigCmd::Check) => {
+            config_check::run(cli.config.as_deref(), cli.json).await
+        }
         Command::Config(ConfigCmd::Migrate(a)) => {
             config_migrate::run(cli.config.as_deref(), a.router_ini.as_deref(), cli.json)
         }

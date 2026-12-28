@@ -1239,3 +1239,104 @@ fn case_only_duplicate_sections_fail_the_load_naming_both() {
         .to_string();
     assert!(e.contains("`Qwen`") && e.contains("`qwen`"), "{e}");
 }
+
+// ------------------------------------------------------------------ sampler keys (I-3)
+
+const SAMPLERS: &str = "[S]\nmodel = /m/s.gguf\nctx-size = 2048\ntemp = 0.7\ntop-p = 0.9\n\
+                        s = 1\nstop-timeout = 30\n";
+
+/// The help of the captured upstream build: a router.
+fn upstream_caps() -> lazyllama::runtime::capability::CapabilitySet {
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/runtimes/upstream/8cef8201a"
+    );
+    let read = |f: &str| std::fs::read_to_string(format!("{dir}/{f}")).unwrap();
+    lazyllama::runtime::capability::from_help(&read("help.txt"), &read("version.txt"))
+}
+
+/// A sampler key is left out with a note, and the rest of the section is as written.
+#[test]
+fn migrate_leaves_out_sampler_keys_and_says_so() {
+    let site = Site::new(v1_text, SAMPLERS);
+    let report = site.migrate().unwrap();
+    for key in ["temp", "top-p", "s"] {
+        let said = report.notes.iter().any(|n| {
+            n.starts_with(&format!("[S] {key}:")) && n.contains("sampler") && n.contains("request")
+        });
+        assert!(said, "no note for {key}: {:?}", report.notes);
+    }
+    let cfg = config::load(Some(&site.config), ENV).unwrap().config;
+    let mut want = parse_ini(SAMPLERS);
+    for key in ["temp", "top-p", "s"] {
+        want.get_mut("S").unwrap().remove(key);
+    }
+    let got = parse_ini(&generated_preset(&cfg, "default"));
+    assert_eq!(got["S"], want["S"], "every other key is kept");
+}
+
+/// Verifies: REQ-MIG-007/AC7
+#[test]
+fn a_v1_profile_with_a_sampler_key_stays_usable_in_router_mode() {
+    let site = Site::new(v1_with_ini, SAMPLERS);
+    let loaded = config::load(Some(&site.config), ENV).unwrap();
+    let p = &loaded.config.profiles["S"];
+    let mode = lazyllama::runtime::validate::ServeMode::Router;
+    lazyllama::runtime::validate::profile(p, &upstream_caps(), mode)
+        .unwrap_or_else(|e| panic!("the router serves it from the INI: {e}"));
+}
+
+/// A v2 config over a fake runtime with the help of `fixture`, its profile with a sampler.
+fn check_site(help: &str) -> Site {
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/runtimes");
+    let server = common::runtime_rig::fake_bin().display().to_string();
+    let help = help.to_string();
+    Site::new(
+        move |_| {
+            format!(
+                "schema_version = 2\n\n[daemon]\ndefault_runtime = \"r\"\n\n\
+                 [security]\nrequire_auth = false\n\n\
+                 [runtimes.r]\ntype = \"llama.cpp\"\nserver = \"{server}\"\n\
+                 env = {{ FAKE_HELP_FIXTURE = \"{help}\", \
+                 FAKE_VERSION_FIXTURE = \"{fixtures}/fake-a/version.txt\" }}\n\n\
+                 [profiles.S]\nruntime = \"r\"\nmodel = \"/m/s.gguf\"\n\
+                 extra_args = [\"--temp\", \"0.7\"]\n"
+            )
+        },
+        "",
+    )
+}
+
+#[test]
+fn config_check_refuses_a_sampler_flag_on_a_router() {
+    let help = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/runtimes/fake-a/help.txt"
+    );
+    let out = cli(&check_site(help), &["config", "check"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    for part in ["profiles.S.extra_args", "--temp", "sampler"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+}
+
+/// A server with no router takes samplers on its command line (REQ-RT-008/AC3).
+#[test]
+fn config_check_accepts_a_sampler_flag_without_a_router() {
+    let dir = tempfile::tempdir().unwrap();
+    let help = dir.path().join("help.txt");
+    let all = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/runtimes/fake-a/help.txt"
+    ))
+    .unwrap();
+    let single: Vec<&str> = all.lines().filter(|l| !l.contains("--models-")).collect();
+    std::fs::write(&help, single.join("\n")).unwrap();
+    let out = cli(
+        &check_site(&help.display().to_string()),
+        &["config", "check"],
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+}

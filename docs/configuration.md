@@ -15,7 +15,9 @@ config.toml ──┬─ [daemon] [security] [storage] [upstream] [oracle]
 `lazyllama config check` validates the file and prints the effective values, secrets redacted. An
 unknown key, a wrong type or a wrong value is an error that names the file and the key. Nothing is
 replaced by a default silently. In path keys, `~`, `$VAR` and `${VAR}` are expanded, and a
-relative path starts at the directory of `config.toml`. The path params of a profile
+relative path starts at the directory of `config.toml`. A sampler flag in `extra_args` is an
+error when the runtime of the profile is a router (`config check` reads its `--help` for this).
+The path params of a profile
 (`draft_model`, `moe_cache_profile`) are passed to the runtime as written.
 
 ## How a change applies

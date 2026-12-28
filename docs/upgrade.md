@@ -16,7 +16,9 @@ v1 config.toml + router.ini ──config migrate──▶ v2 config.toml ──d
 **Steps** (the mapping and the refusals are in [cli](cli.md#config-migrate)):
 
 1. Run `lazyllama config migrate`. Add `--router-ini <path>` to name another INI.
-2. Read the notes that it prints. They name the v1 keys that v2 has no place for.
+2. Read the notes that it prints. They name the v1 keys that v2 has no place for, and each
+   sampler key of the INI (`temp`, `top-p`, ...). A router preset ignores a sampler key, so the
+   migration drops it. Set that value in each request.
 3. Run `lazyllama config check`.
 4. Restart the daemon.
 

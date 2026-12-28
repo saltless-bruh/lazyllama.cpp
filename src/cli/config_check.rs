@@ -2,13 +2,14 @@
 //! redacted, start nothing.
 use super::output::{Exit, outln};
 use crate::config::{self, ConfigV1, ConfigV2, SchemaVersion};
+use crate::runtime::{capability, resolved, validate};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
 const REDACTED: &str = "***";
 
 /// Validate the config at `flag` (or the default path) and print it; exit 0 valid, 2 invalid.
-pub fn run(flag: Option<&Path>, json_out: bool) -> Exit {
+pub async fn run(flag: Option<&Path>, json_out: bool) -> Exit {
     let env = |k: &str| std::env::var(k).ok();
     let loaded = match config::load(flag, &env) {
         Ok(l) => l,
@@ -20,6 +21,12 @@ pub fn run(flag: Option<&Path>, json_out: bool) -> Exit {
         return invalid(&e.to_string(), json_out);
     }
     if let Err(e) = check_upstream_source(&loaded.config, &loaded.path, &env) {
+        return invalid(&e.to_string(), json_out);
+    }
+    // a v1 file's sampler keys are dropped by the conversion: the router reads its own INI
+    if loaded.version == SchemaVersion::V2
+        && let Err(e) = check_samplers(&loaded.config, &loaded.path).await
+    {
         return invalid(&e.to_string(), json_out);
     }
     // A v1 file prints as written, plus the v2 config it converts to in memory (nothing is
@@ -68,6 +75,42 @@ pub fn run(flag: Option<&Path>, json_out: bool) -> Exit {
         }
     }
     Exit::Ok
+}
+
+/// A sampler flag in `extra_args` is refused for a router, which ignores it
+/// (REQ-RT-008/AC3). A runtime whose `--help` shows no router takes it on its command line;
+/// one that cannot be probed is judged as a router.
+async fn check_samplers(cfg: &ConfigV2, path: &Path) -> Result<(), Box<config::ConfigError>> {
+    for (id, p) in &cfg.profiles {
+        let Some(flag) = validate::sampler_flags(&p.extra_args).first().copied() else {
+            continue;
+        };
+        if has_router(cfg, &p.runtime).await {
+            return Err(Box::new(config::ConfigError::at(
+                path,
+                &format!("profiles.{id}.extra_args"),
+                &format!("no sampler flag: {}", validate::SAMPLER_IGNORED),
+                flag.to_string(),
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn has_router(cfg: &ConfigV2, runtime: &str) -> bool {
+    let Some(def) = cfg.runtimes.get(runtime) else {
+        return true;
+    };
+    let daemon_env = crate::runtime::env::daemon_env();
+    let Ok((env, _)) = resolved::effective_env(cfg, &daemon_env, runtime, None) else {
+        return true;
+    };
+    let Ok(mut caps) = capability::probe(&def.server, &env, None, None).await else {
+        return true;
+    };
+    // an unknown override name is a validation error that the loader has already made
+    let _ = caps.apply_overrides(&def.capability_overrides);
+    caps.has("native_router")
 }
 
 /// External mode: one source for the router's key, and a private key file. A variable is read

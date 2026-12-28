@@ -207,6 +207,14 @@ pub(super) fn section_profile(
             model = Some(model_path(file, &s.name, k, &mut out.notes)?);
             continue;
         }
+        if params::is_sampler_key(&k.key) {
+            out.notes.push(format!(
+                "[{}] {}: a sampler setting, which a router preset ignores (each request \
+                 carries its own); `config migrate` drops it",
+                s.name, k.key
+            ));
+            continue;
+        }
         match map_key(file, &s.name, k, global_set)? {
             Mapped::Param(name, v) => {
                 if let Some((line, first)) = param_line.insert(name, (k.line, k.key.clone())) {

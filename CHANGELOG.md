@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- A sampler key in `router.ini` (`temp`, `top-p`, ...) no longer stops the runtime after
+  `config migrate`: the migration drops it with a note, a v1 file in memory keeps serving the
+  profile, and `config check` refuses a sampler flag of a profile on a router runtime.
 - `status.resident` no longer names a model that nothing holds: it is null after the runtime
   stops, crashes, restarts or is switched, and after a failed load that unloaded the old model.
   A runtime with no router shows its profile from the first healthy probe. The `active_model`

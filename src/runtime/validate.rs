@@ -212,10 +212,21 @@ fn off_switch_owner(flag: &str) -> Option<&'static ParamSpec> {
     })
 }
 
+/// Why a sampler flag is refused for a router (REQ-RT-008/AC3).
+pub const SAMPLER_IGNORED: &str = "router presets ignore sampler settings; set it per request";
+
+/// The sampler flags of `extra_args`.
+pub fn sampler_flags(extra_args: &[String]) -> Vec<&str> {
+    extra_pairs(extra_args)
+        .into_iter()
+        .map(|(flag, _)| flag)
+        .filter(|flag| params::is_sampler_flag(flag))
+        .collect()
+}
+
 fn check_extra(flag: &str, caps: &CapabilitySet, mode: ServeMode, out: &mut Problems) {
     if mode == ServeMode::Router && params::is_sampler_flag(flag) {
-        let why = "router presets ignore sampler settings; set it per request".to_string();
-        out.capability(false, flag, why);
+        out.capability(false, flag, SAMPLER_IGNORED.to_string());
         return;
     }
     if off_switch_owner(flag).is_some_and(|s| s.capability.is_some_and(|c| caps.has(c))) {
