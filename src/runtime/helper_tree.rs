@@ -33,10 +33,26 @@ pub(super) async fn port_owner(running: &Running, whose: &str) -> PortOwner {
         Err(e @ health::HoldersError::Hidden(_)) => return PortOwner::Foreign(e.to_string()),
         Err(e) => return PortOwner::Unknown(e.to_string()),
     };
-    let tree = tree_of(running.pid());
-    match holders.iter().find(|p| !tree.contains(p) || !alive(**p)) {
-        Some(pid) => PortOwner::Foreign(format!(
+    judge(port, &holders, &tree_of(running.pid()), alive, whose)
+}
+
+/// Who `holders`, the PIDs that listen on `port`, are for the process tree `tree`.
+fn judge(
+    port: u16,
+    holders: &[u32],
+    tree: &[u32],
+    alive: impl Fn(u32) -> bool,
+    whose: &str,
+) -> PortOwner {
+    if let Some(pid) = holders.iter().find(|p| !tree.contains(p) && alive(**p)) {
+        return PortOwner::Foreign(format!(
             "port {port} is served by pid {pid}, which is not this {whose}'s"
+        ));
+    }
+    match holders.iter().find(|p| !alive(**p)) {
+        // it ended since `ss` named it: a crash under way, not another owner of the port
+        Some(pid) => PortOwner::Unknown(format!(
+            "the process that listened on port {port}, pid {pid}, has ended"
         )),
         None => PortOwner::Ours,
     }
@@ -86,5 +102,22 @@ pub(super) async fn end(
         ));
         stuck();
         gone.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PortOwner, judge};
+
+    /// The listener's process ends between the `ss` run and the look at the tree: that is a
+    /// crash in progress, not another process's port.
+    #[test]
+    fn a_holder_that_has_ended_is_not_another_owner() {
+        let ended = judge(90, &[7], &[1], |_| false, "runtime");
+        assert!(matches!(ended, PortOwner::Unknown(_)));
+        let other = judge(90, &[7], &[1], |_| true, "runtime");
+        assert!(matches!(other, PortOwner::Foreign(_)));
+        let ours = judge(90, &[1], &[1], |_| true, "runtime");
+        assert!(matches!(ours, PortOwner::Ours));
     }
 }
