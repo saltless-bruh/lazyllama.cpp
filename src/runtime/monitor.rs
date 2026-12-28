@@ -12,6 +12,33 @@ use std::time::Duration;
 /// Runtime output lines copied into a crash note when the runtime dies on its own.
 const CRASH_TAIL_LINES: usize = 20;
 
+/// The ownership lookups that could not tell who has the port.
+#[derive(Default)]
+struct Untold(Option<String>);
+
+struct Note {
+    /// Not said yet.
+    new: bool,
+    /// The lookup before could not tell either: ownership is no longer shown.
+    lost: bool,
+}
+
+impl Untold {
+    /// One lookup that cannot tell is not yet a loss: the one before showed the runtime's own.
+    fn note(&mut self, why: &str) -> Note {
+        let note = Note {
+            new: self.0.as_deref() != Some(why),
+            lost: self.0.is_some(),
+        };
+        self.0 = Some(why.to_string());
+        note
+    }
+
+    fn told(&mut self) {
+        self.0 = None;
+    }
+}
+
 impl Instances {
     /// Each output line goes to the log ring and to the daemon log (REQ-DMN-011).
     pub(super) fn line_sink(self: &Arc<Self>) -> LineSink {
@@ -67,7 +94,8 @@ impl Instances {
 
     /// Probe `/health` every `HEALTH_PROBE_MS` while the runtime runs (REQ-RT-016/AC1). The
     /// runtime is `Up`, and may be sent the key, only once the listener that answered is shown
-    /// to be its own (REQ-SEC-009).
+    /// to be its own, and only while it still is (REQ-SEC-009): after the first healthy probe
+    /// ownership is judged on every tick, whatever `/health` says.
     async fn watch_health(
         self: Arc<Self>,
         backend: Arc<dyn Backend>,
@@ -78,15 +106,25 @@ impl Instances {
         let started = tokio::time::Instant::now();
         let load_budget = Duration::from_millis(crate::config::MODEL_LOAD_MS);
         let mut ever_healthy = false;
+        let mut untold = Untold::default();
         while running.exited().is_none() && !stopping.load(Ordering::SeqCst) {
             let mut verdict = backend.health(&running).await;
             if running.exited().is_some() {
                 break;
             }
-            if verdict == Health::Healthy {
+            let mut lost = false;
+            if ever_healthy || verdict == Health::Healthy {
                 match helper_tree::port_owner(&running, "runtime").await {
-                    PortOwner::Ours => {}
-                    PortOwner::Unknown(why) => verdict = Health::Unhealthy(why),
+                    PortOwner::Ours => untold.told(),
+                    PortOwner::Unknown(why) => {
+                        let note = untold.note(&why);
+                        if note.new {
+                            let text = "runtime: the owner of its port cannot be told";
+                            self.shared.log(format!("{text}: {why}"));
+                        }
+                        lost = note.lost;
+                        verdict = Health::Unhealthy(why);
+                    }
                     PortOwner::Foreign(why) => {
                         if running.exited().is_none() {
                             self.refuse_port(&running, &why).await;
@@ -97,9 +135,9 @@ impl Instances {
             }
             let ok = verdict == Health::Healthy;
             ever_healthy |= ok;
-            // Once healthy, a failed probe does not hold requests back: they get the runtime's
-            // own error, and status shows the failed probe.
-            let now = if ever_healthy {
+            // Once healthy, a failed probe does not hold requests back while the port is the
+            // runtime's own: they get the runtime's error, and status shows the failed probe.
+            let now = if ever_healthy && !lost {
                 UpstreamState::Up
             } else {
                 UpstreamState::Starting
@@ -157,5 +195,23 @@ impl Instances {
         self.start_failed(&format!(
             "RUNTIME_START_FAILED: {why}; no request is sent to it"
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Untold;
+
+    /// Verifies: REQ-SEC-009/AC1
+    #[test]
+    fn one_lookup_that_cannot_tell_is_not_yet_a_loss_and_is_said_once() {
+        let mut untold = Untold::default();
+        let first = untold.note("x");
+        assert!(first.new && !first.lost);
+        let second = untold.note("x");
+        assert!(!second.new && second.lost);
+        untold.told();
+        let again = untold.note("x");
+        assert!(again.new && !again.lost);
     }
 }

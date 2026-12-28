@@ -71,6 +71,10 @@ All notable changes to this project are documented here. The format follows
 - A `service stop` or an emergency stop that came while a restart was still ending the old
   runtime could be undone: the restart then started a new one. The later stop now wins, and the
   restart says that it was cancelled.
+- The runtime's ownership of its port was judged only when `/health` succeeded, and a lookup
+  that could not tell left a healthy runtime in use. It is now judged on every probe: another
+  listener ends the runtime, and two lookups in a row that cannot tell stop all requests to it.
+  An `ss` failure is now logged.
 - A request over the size limit could get a broken pipe or a reset connection instead of its 413.
   The daemon now reads the rest of a refused body, up to 128 MiB and 10 s, stores none of it and
   then answers.

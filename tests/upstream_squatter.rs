@@ -2,7 +2,8 @@
 //! Another process on the runtime's port never gets the upstream key or a request.
 mod common;
 
-use common::runtime_rig::{Managed, live_with_marker, start_managed};
+use common::ShortDir;
+use common::runtime_rig::{Managed, cmdline, fake_nvidia_smi, live_with_marker, start_managed};
 use fake_llama_server::{CrashMode, ModelsShape, Recorder, Scenario, serve_on};
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -146,4 +147,112 @@ async fn a_squatter_on_the_port_of_a_stopped_runtime_gets_no_key() {
     tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(keyed(&squatter), Vec::<Value>::new(), "{}", m.d.log());
     assert_eq!(chats(&squatter), 0, "a request reached the squatter");
+}
+
+/// An `ss` that a test can make fail (`fail`) or name another process (`foreign`); it counts the
+/// lookups that failed. Else it is the host's own.
+fn switchable_ss() -> (ShortDir, String) {
+    let dir = fake_nvidia_smi(&[1000]);
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|p| p.join("ss"))
+        .find(|p| p.is_file())
+        .expect("`ss` is installed");
+    let d = dir.0.display();
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ -e {d}/fail ]; then echo x >> {d}/failed; exit 1; fi\n\
+         if [ -e {d}/foreign ]; then\n\
+         echo \"LISTEN 0 9 127.0.0.1:${{2##*:}} 0.0.0.0:* users:((\\\"x\\\",pid=1,fd=3))\"; exit 0\nfi\n\
+         exec {} \"$@\"\n",
+        real.display()
+    );
+    let bin = dir.0.join("ss");
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{d}:{}", std::env::var("PATH").unwrap());
+    (dir, path)
+}
+
+fn recorded_chats(m: &Managed) -> usize {
+    std::fs::read_to_string(
+        std::path::Path::new(&m.marker).with_file_name("fake-llama-server.record.jsonl"),
+    )
+    .unwrap()
+    .lines()
+    .filter(|l| l.contains("/v1/chat/completions"))
+    .count()
+}
+
+async fn healthy(m: &Managed) -> bool {
+    status(m).await["runtime"]["health"] == "healthy"
+}
+
+/// Verifies: REQ-SEC-009/AC1
+///
+/// Ownership is judged for as long as the key is sent: when it can no longer be told, the
+/// runtime is sent nothing until it can.
+#[tokio::test]
+async fn a_runtime_whose_ownership_can_no_longer_be_told_gets_no_request() {
+    let (dir, path) = switchable_ss();
+    let m = start_managed("", &[("PATH", &path)]);
+    assert_eq!(m.d.wait_healthz(Duration::from_secs(10)).await, 200);
+    until(&m, "the runtime is healthy", async || healthy(&m).await).await;
+    std::fs::write(dir.0.join("fail"), "").unwrap();
+    // the third lookup has begun: two have been judged
+    until(&m, "three lookups have failed", async || {
+        std::fs::read_to_string(dir.0.join("failed")).is_ok_and(|t| t.lines().count() >= 3)
+    })
+    .await;
+    let before = recorded_chats(&m);
+    let answer = reqwest::Client::new()
+        .post(m.d.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(r#"{"model":"A","messages":[{"role":"user","content":"x"}]}"#)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await;
+    assert!(
+        answer.is_err(),
+        "a request was answered: {answer:?}\n{}",
+        m.d.log()
+    );
+    assert_eq!(recorded_chats(&m), before, "{}", m.d.log());
+    let log = m.d.log();
+    let said = log.matches("`ss` failed").count();
+    assert_eq!(said, 1, "once per change, not on each probe:\n{log}");
+    std::fs::remove_file(dir.0.join("fail")).unwrap();
+    until(&m, "the runtime is healthy again", async || {
+        healthy(&m).await
+    })
+    .await;
+    assert_eq!(chat(&m).await, 200, "{}", m.d.log());
+}
+
+/// Verifies: REQ-SEC-009/AC1
+///
+/// A runtime that fails `/health` is judged too: a port that is another's ends it.
+#[tokio::test]
+async fn an_unhealthy_runtime_that_lost_its_port_is_ended() {
+    let (dir, path) = switchable_ss();
+    let m = start_managed("", &[("PATH", &path)]);
+    assert_eq!(m.d.wait_healthz(Duration::from_secs(10)).await, 200);
+    until(&m, "the runtime is healthy", async || healthy(&m).await).await;
+    let runtime = live_with_marker(&m.marker)
+        .into_iter()
+        .find(|p| p.pid != m.d.pid() && !cmdline(p.pid).contains("runtime-guard"))
+        .expect("the runtime runs");
+    std::fs::write(dir.0.join("foreign"), "").unwrap();
+    // exact PID of this test's own runtime: `/health` stops answering
+    let pid = rustix::process::Pid::from_raw(runtime.pid as i32).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::STOP).unwrap();
+    until(&m, "the runtime is ended", async || {
+        m.d.log().contains("RUNTIME_START_FAILED") && m.d.log().contains("pid 1,")
+    })
+    .await;
+    until(&m, "the runtime tree is ended", async || {
+        live_with_marker(&m.marker)
+            .iter()
+            .all(|p| p.pid == m.d.pid())
+    })
+    .await;
 }

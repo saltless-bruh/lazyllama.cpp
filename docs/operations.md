@@ -120,9 +120,14 @@ busy — usually because the external unit still runs. Stop it first.
 
 The runtime is healthy, and is sent the upstream key, only while the process that listens on its
 port belongs to its own process tree. The daemon asks `ss` (package `iproute2`) on each health
-probe. If another process took the port, the start fails with `RUNTIME_START_FAILED … is served by
-pid N` (or `… names no process` for another user's process) and the runtime is ended. If `ss` is
-missing or fails, the runtime does not become healthy and the log and status say why.
+probe, also when `/health` fails. A change is seen at the next probe, not at once. If another
+process took the port, the runtime is ended and the log and status say
+`RUNTIME_START_FAILED … is served by pid N` (or `… names no process` for another user's process).
+
+If `ss` cannot tell (it is missing or fails, or it lists no listener), a starting runtime does not
+become healthy. For a healthy runtime one such lookup changes nothing. A second one in a row
+stops all requests to it: they wait, up to `model_load_ms`, until a lookup shows the runtime's own
+listener again. The log says why, once for each change.
 
 ## Install as a user unit (recommended)
 
