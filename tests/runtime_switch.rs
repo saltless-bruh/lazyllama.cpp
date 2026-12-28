@@ -2583,15 +2583,15 @@ async fn nothing_is_resident_once_the_runtime_has_ended() {
 async fn nothing_is_resident_after_a_crash() {
     let w = world_with(
         "",
-        "[routes.\"GET /metrics\"]\nkind = \"crash_after\"\nchunks = 0\n",
+        "[routes.\"GET /end-now\"]\nkind = \"crash_after\"\nchunks = 0\n",
     )
     .await;
     w.cli_ok(&["profile", "apply", "M1", "--json"]);
     w.resident_becomes("M1".into(), "after apply").await;
     let key = std::fs::read_to_string(w.d.runtime_dir().join("lazyllama/runtime.key")).unwrap();
-    // the fake ends on this request: an exit that nothing asked for
+    // the fake ends on this request, which the daemon never makes: an exit nothing asked for
     let crash = reqwest::Client::new()
-        .get(format!("http://127.0.0.1:{}/metrics", w.upstream()))
+        .get(format!("http://127.0.0.1:{}/end-now", w.upstream()))
         .bearer_auth(key.trim())
         .send()
         .await;

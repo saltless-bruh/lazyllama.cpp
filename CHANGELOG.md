@@ -46,9 +46,9 @@ All notable changes to this project are documented here. The format follows
 - A sampler key in `router.ini` (`temp`, `top-p`, ...) no longer stops the runtime after
   `config migrate`: the migration drops it with a note, a v1 file in memory keeps serving the
   profile, and `config check` refuses a sampler flag of a profile on a router runtime.
-- A `preset_globals` key that the runtime's help does not list, or a sampler key, no longer
-  reaches the router: the start is refused and names the key. `config migrate` reports such
-  keys of `[*]`.
+- A sampler key in `preset_globals` no longer reaches the router: the start is refused and
+  names the key. `config migrate` also reports each `[*]` key that the runtime's help does not
+  list.
 - `status.resident` no longer names a model that nothing holds: it is null after the runtime
   stops, crashes, restarts or is switched, and after a failed load that unloaded the old model.
   A runtime with no router shows its profile from the first healthy probe. The `active_model`

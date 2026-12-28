@@ -10,15 +10,22 @@ use crate::config::RuntimeDef;
 use crate::model::params;
 use std::collections::BTreeMap;
 
-/// Why the `[*]` key `key` may not go into a router preset, judged as `check_extra` judges a
-/// flag (REQ-RT-008): a key is any spelling or env name that the help's options take.
+/// Why the `[*]` key `key` is a sampler key, under any spelling or env name of the help.
+fn sampler_key(key: &str, caps: &CapabilitySet) -> Option<String> {
+    let listed = caps.preset_key(key).map(|k| k.listed.as_str());
+    (params::is_sampler_key(key) || listed.is_some_and(params::is_sampler_key))
+        .then(|| SAMPLER_IGNORED.to_string())
+}
+
+/// What `config migrate` reports of the `[*]` key `key`, judged as `check_extra` judges a flag
+/// (REQ-RT-008): a key is any spelling or env name that the help's options take. A start
+/// refuses only the sampler keys of these (see `check_values`).
 pub fn refused_key(key: &str, caps: &CapabilitySet) -> Option<String> {
     let flag = format!("--{key}");
-    let listed = caps.preset_key(key).map(|k| k.listed.as_str());
-    if params::is_sampler_key(key) || listed.is_some_and(params::is_sampler_key) {
-        return Some(SAMPLER_IGNORED.to_string());
+    if let Some(why) = sampler_key(key, caps) {
+        return Some(why);
     }
-    let allowed = listed.is_some()
+    let allowed = caps.preset_key(key).is_some()
         || params::is_preset_only_flag(&flag)
         || off_switch_owner(&flag).is_some_and(|s| s.capability.is_some_and(|c| caps.has(c)));
     (!allowed).then(|| not_listed(&flag, caps))
@@ -53,7 +60,7 @@ pub(super) fn check_values(
     }
     let globals = def.filter(|_| mode == ServeMode::Router);
     for (key, value) in globals.iter().flat_map(|d| &d.preset_globals) {
-        if let Some(why) = refused_key(key, caps).or_else(|| refused_value(caps, key, value)) {
+        if let Some(why) = sampler_key(key, caps).or_else(|| refused_value(caps, key, value)) {
             out.capability(false, &format!("preset_globals.{key}"), why);
         }
     }
