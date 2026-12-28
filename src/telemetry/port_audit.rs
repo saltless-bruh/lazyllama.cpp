@@ -99,6 +99,8 @@ pub fn spawn_port_audit<F: Future<Output = Expected> + Send>(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
+            // before `ss`: a tree that is newer than the sockets would judge an ended runtime
+            let expected = expected().await;
             let output = tokio::process::Command::new("ss")
                 .args(["-lptn", &format!("sport = :{port}")])
                 .output()
@@ -108,7 +110,7 @@ pub fn spawn_port_audit<F: Future<Output = Expected> + Send>(
                 .ok()
                 .filter(|out| out.status.success())
                 .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
-            let status_msg = port_status(port, stdout.as_deref(), &expected().await);
+            let status_msg = port_status(port, stdout.as_deref(), &expected);
             // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
             let _ = tx.send(Event::PortAudit(status_msg)).await;
             tokio::time::sleep(Duration::from_secs(3)).await;
@@ -118,6 +120,7 @@ pub fn spawn_port_audit<F: Future<Output = Expected> + Send>(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)] // tests may unwrap: a panic is the failure signal
     use super::*;
 
     /// No configured server and no supervised runtime.
@@ -249,5 +252,30 @@ mod tests {
             status_of("anything", 1, &expected),
             "Port 8080: BLOCKED BY [anything]"
         );
+    }
+
+    /// The tree of `expected` must not be newer than the sockets that `ss` showed: the runtime
+    /// can restart between the two. The listener of this test appears while `expected` runs.
+    #[tokio::test]
+    async fn the_expected_processes_are_read_before_ss_looks_at_the_port() {
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .and_then(|l| l.local_addr())
+            .unwrap()
+            .port();
+        let held = std::sync::Arc::new(std::sync::OnceLock::new());
+        let (tx, mut rx) = mpsc::channel(1);
+        let audit = spawn_port_audit(tx, port, move || {
+            let held = held.clone();
+            async move {
+                held.get_or_init(|| std::net::TcpListener::bind(("127.0.0.1", port)).unwrap());
+                Expected::new([], Some(std::process::id()))
+            }
+        });
+        let first = rx.recv().await;
+        audit.abort();
+        let Some(Event::PortAudit(status)) = first else {
+            panic!("no audit");
+        };
+        assert_eq!(status, format!("Port {port}: SECURE (llama-server bound)"));
     }
 }

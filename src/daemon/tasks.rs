@@ -3,6 +3,7 @@
 use crate::events::Event;
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -211,8 +212,22 @@ pub(super) async fn expected_listener(
         None => None,
     };
     let cfg = reload.config().await;
-    let servers = cfg.runtimes.values().map(|r| r.server.as_path());
-    crate::telemetry::port_audit::Expected::new(servers, supervised)
+    let servers = cfg.runtimes.values().map(|r| r.server.clone()).collect();
+    expected_of(servers, supervised).await
+}
+
+/// The tree of the runtime comes from `/proc`, so it is read off the worker (REQ-ARCH-006/AC1).
+async fn expected_of(
+    servers: Vec<PathBuf>,
+    supervised: Option<u32>,
+) -> crate::telemetry::port_audit::Expected {
+    use crate::telemetry::port_audit::Expected;
+    let read = move || Expected::new(servers.iter().map(PathBuf::as_path), supervised);
+    // the task fails only if it panics or the daemon ends; the plain answer is then right for an
+    // unrenamed server, and the next audit asks again
+    tokio::task::spawn_blocking(read)
+        .await
+        .unwrap_or_else(|_| Expected::new([], None))
 }
 
 #[cfg(test)]
@@ -349,5 +364,30 @@ mod tests {
         let status = &reg.snapshot()[0];
         assert_eq!(status.name, "helper:embed");
         assert_eq!(status.last_error.as_deref(), Some("run 5 ended"));
+    }
+
+    /// Verifies: REQ-ARCH-006/AC1
+    ///
+    /// The read of `/proc` waits for a blocking thread. The only one is taken, so a read on the
+    /// worker thread itself would end at the first poll.
+    #[test]
+    fn the_expected_processes_are_read_off_the_worker_threads() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || held.recv());
+            let mut reading = std::pin::pin!(expected_of(Vec::new(), Some(std::process::id())));
+            tokio::select! {
+                biased;
+                _ = &mut reading => panic!("read on the worker thread"),
+                () = std::future::ready(()) => {}
+            }
+            drop(release);
+            reading.await;
+            assert!(busy.await.is_ok());
+        });
     }
 }
