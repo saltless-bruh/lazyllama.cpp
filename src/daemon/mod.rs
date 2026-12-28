@@ -4,6 +4,7 @@ pub mod actions;
 pub mod admin;
 pub mod detached;
 mod events;
+mod head_timer;
 pub mod lock;
 pub mod logging;
 pub mod paths;
@@ -21,7 +22,6 @@ pub mod token;
 pub mod wire;
 
 use crate::cli::{Cli, Exit};
-use crate::config::{CLIENT_STALL_MS, MAX_CONNECTIONS, REQUEST_HEAD_MS};
 use crate::events::Event;
 use crate::proxy::keys::KeyStore;
 use crate::runtime;
@@ -30,7 +30,6 @@ use server::{HostFacts, RuntimeModeName, Shared, hub};
 use state::Input;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 use tasks::supervise;
 use tokio::sync::mpsc;
 
@@ -235,17 +234,7 @@ async fn serve(
     let tcp_app = app.clone();
     let (rx1, d1) = (stop_rx.clone(), done_tx.clone());
     let proxy = tokio::spawn(async move {
-        let head_time = Duration::from_millis(REQUEST_HEAD_MS);
-        let stall_time = Duration::from_millis(CLIENT_STALL_MS);
-        tcp_server::serve(
-            listener,
-            tcp_app,
-            MAX_CONNECTIONS,
-            head_time,
-            stall_time,
-            rx1,
-        )
-        .await;
+        tcp_server::serve(listener, tcp_app, tcp_server::Limits::FIXED, rx1).await;
         let _ = d1.send(()).await;
     });
     tasks::watch_once(shared.tasks.clone(), "proxy", tx.clone(), proxy);

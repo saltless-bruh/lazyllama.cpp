@@ -107,3 +107,4 @@ One line per completed task (Appendix A format): `date · task · sha · DONE|BL
 2026-12-28 · P1 · T1.12 · (this commit) · DONE · security fix C round 1: a write-stall timer on each TCP connection, so that the 300 s of `proxy.client_stall_ms` cover every answer (finished ones and those a forced switch ended too); the connection is reset
 2026-12-28 · P1 · T1.12 · (this commit) · DONE · security fix C round 2: a connection that the relay timer cuts is reset too, so a cut close-delimited answer cannot look complete
 2026-12-28 · P1 · T1.12 · (this commit) · DONE · CR-21: a request body with no data for 30 s is ended (400 `REQUEST_INVALID`, connection closed), on every route that reads a body; its budget bytes are free at once
+2026-12-28 · P1 · T1.12 · (this commit) · DONE · CR-22: an idle kept-alive connection is closed after 120 s; the 10 s head time runs from the open, or from the first byte of a later request

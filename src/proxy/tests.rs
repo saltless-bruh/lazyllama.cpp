@@ -996,14 +996,14 @@ async fn silent_client_of(version: &str, relay_stall: Duration, write_stall: Dur
     let addr = listener.local_addr().unwrap();
     let app = app(Arc::new(api)).unwrap();
     let (stop, stopping) = tokio::sync::watch::channel(false);
-    let long = Duration::from_secs(60);
+    let limits = crate::daemon::tcp_server::Limits {
+        max_connections: 1,
+        head_time: Duration::from_secs(60),
+        idle_time: Duration::from_secs(60),
+        stall_time: write_stall,
+    };
     tokio::spawn(crate::daemon::tcp_server::serve(
-        listener,
-        app,
-        1,
-        long,
-        write_stall,
-        stopping,
+        listener, app, limits, stopping,
     ));
 
     let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();

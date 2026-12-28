@@ -31,7 +31,7 @@ async fn answered(s: &mut TcpStream, budget: Duration) -> bool {
 }
 
 /// The held connections are answered and then idle: the daemon closes an idle one after
-/// `listener.request_head_ms` (10 s), far longer than this test takes.
+/// `listener.idle_connection_ms` (120 s), far longer than this test takes.
 #[tokio::test]
 async fn the_tcp_listener_holds_no_more_than_the_cap_and_the_socket_still_answers() {
     let d = DaemonProc::start_setsid_on(free_port(), "");

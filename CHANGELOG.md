@@ -24,7 +24,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 - The TCP listener holds at most 256 open connections, and closes a connection whose request head
-  does not arrive within 10 s, a kept-alive idle one too. Before, a local process without a key
+  does not arrive within 10 s (of the open, or of the first byte of a later request), and a
+  kept-alive connection with no next request after 120 s. Before, a local process without a key
   could use every file descriptor. The listener now speaks HTTP/1 only (HTTP/2 without TLS is no
   longer answered). The Unix socket is not limited.
 - The daemon holds at most 256 MiB of request bodies at once, all requests together; above that a

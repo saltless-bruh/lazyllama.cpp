@@ -223,21 +223,24 @@ and when the config names your own `router_ini`.
 
 ## Limits
 
-These are fixed values, not config keys. The TCP listener (`127.0.0.1:<port>`) has the first two.
-The Unix socket has neither of those two, so an operator can reach `/admin` when the TCP listener is full.
+These are fixed values, not config keys. The TCP listener (`127.0.0.1:<port>`) has the first three.
+The Unix socket has none of those three, so an operator can reach `/admin` when the TCP listener is full.
 
 | Limit | Value | What the client sees |
 |---|---|---|
 | Open TCP connections | 256 | A further connection is not accepted: it waits in the kernel backlog until one closes. |
 | Time to receive a request head | 10 s | The connection is closed, without an answer. |
+| Kept-alive connection with no next request | 120 s | The connection is closed. |
 | A request body that sends no data | 30 s | 400 `REQUEST_INVALID` ("the request body stopped arriving"), then the connection closes. On TCP and on the Unix socket. |
 | Request bodies in memory, all requests together | 256 MiB | 503 `MODEL_BUSY` with `Retry-After`, for chat, embeddings and rerank. |
 | A client that takes no data of an answer | 300 s | The connection is reset: the answer is visibly unfinished. |
 
-The head time also closes a kept-alive connection on which no next request starts within 10 s of
-the last answer. A client with a connection pool then opens a new connection; a request that it
-sends at the moment of the close is lost, and it has to send it again. It does not limit
-an answer: a stream or a long load is not cut.
+The 10 s run from the open of a new connection to the end of its first request head, and for each
+later request from its first byte to the end of its head. The 120 s run from the end of an answer
+to the first byte of the next request. A client with a connection pool opens a new connection
+after that; a request that it sends at the moment of the close is lost, and it has to send it
+again. Neither time cuts a request body, an answer, a stream or a long load. A client that
+pipelines (sends its next request before the answer) can have up to 120 s for an unfinished head.
 
 The TCP listener speaks HTTP/1 only. Earlier builds also answered HTTP/2 without TLS
 ("prior knowledge"), which the head time would not limit.
