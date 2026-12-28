@@ -9,7 +9,6 @@ use crate::config::ConfigV2;
 use crate::config::Profile;
 use crate::config::param_write::Edit;
 use crate::error::{ApiError, ErrorCode};
-use crate::events::Event;
 use crate::runtime::capability::CapabilitySet;
 use crate::runtime::edit_apply::NextLoad;
 use crate::runtime::instances::Instances;
@@ -156,12 +155,7 @@ struct Applied {
 }
 
 /// Make the written profile take effect.
-async fn apply(
-    ctx: Arc<AdminCtx>,
-    i: Arc<Instances>,
-    id: String,
-    force: bool,
-) -> Result<Applied, ApiError> {
+async fn apply(i: Arc<Instances>, id: String, force: bool) -> Result<Applied, ApiError> {
     let refused = |m: String| ApiError::new(ErrorCode::RuntimeStartFailed, m);
     let resident = i.holds(&id).await.map_err(refused)?
         || i.refresh_preset(&id).await.map_err(api_error)? == NextLoad::Resident;
@@ -176,13 +170,6 @@ async fn apply(
     }
     let prepared = prepare_profile(&i, &id).await.map_err(api_error)?;
     let report = execute(&i, &prepared, force).await.map_err(api_error)?;
-    if let Some((loaded, _)) = &prepared.target.load {
-        // ignored: the hub owns the receiver for the daemon's lifetime
-        let _ = ctx
-            .events_tx
-            .send(Event::ActiveModelSet(loaded.clone()))
-            .await;
-    }
     Ok(Applied {
         applied: true,
         change: report.change,
@@ -273,7 +260,7 @@ async fn change_params(
             backup.display()
         ));
     }
-    let done = apply(ctx.clone(), i, id.clone(), body.force).await;
+    let done = apply(i, id.clone(), body.force).await;
     let a = done.map_err(|e| {
         let e = not_applied(e, &file, backup.as_deref());
         ctx.shared.log(format!(">>> TUNER ERROR: {}", e.message));

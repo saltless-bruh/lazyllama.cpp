@@ -23,6 +23,10 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- `status.resident` no longer names a model that nothing holds: it is null after the runtime
+  stops, crashes, restarts or is switched, and after a failed load that unloaded the old model.
+  A runtime with no router shows its profile from the first healthy probe. The `active_model`
+  event of `/admin/events` can now carry `profile: null`.
 - The TCP listener holds at most 256 open connections, and closes a connection whose request head
   does not arrive within 10 s (of the open, or of the first byte of a later request), and a
   kept-alive connection with no next request after 120 s. Before, a local process without a key

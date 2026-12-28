@@ -32,6 +32,20 @@ impl Instances {
         Some((m.unit.profile.clone()?, m.applied.clone()?))
     }
 
+    /// `profile` was found resident, with nothing loaded now.
+    pub(super) fn note_found(&self, profile: &str) {
+        let resident = &self.shared.resident;
+        resident.found(resident.epoch(), profile);
+    }
+
+    /// The profile of the running process when its runtime has no router: the process holds
+    /// that one model.
+    pub(super) async fn single_model(&self) -> Option<String> {
+        let unit = self.current_unit().await?;
+        let live = self.live(&unit.runtime)?;
+        unit.profile.filter(|_| !live.caps.has("native_router"))
+    }
+
     /// What the router holds is not known any more: nothing counts as applied.
     pub(super) async fn clear_applied(&self) {
         if let Some(m) = self.main.lock().await.as_mut() {

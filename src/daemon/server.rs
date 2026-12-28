@@ -1,5 +1,6 @@
 //! Daemon state shared by every task (`Shared`), the event hub that feeds it, and `/v1/status`
 //! built from it (REQ-PRX-015/AC1).
+use super::residency::ResidentSlot;
 use super::runtime_identity::RuntimeIdentity;
 use super::state::{DaemonState, Input, next};
 use super::tasks::TaskRegistry;
@@ -46,16 +47,10 @@ pub struct HostFacts {
     pub has_nvidia: bool,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct Resident {
-    pub profile: Option<String>,
-    pub since: Option<String>,
-}
-
 pub struct Shared {
     state: Mutex<DaemonState>,
     pub hw: RwLock<Option<HwSample>>,
-    pub resident: RwLock<Resident>,
+    pub resident: Arc<ResidentSlot>,
     pub tasks: TaskRegistry,
     pub events: broadcast::Sender<WireEvent>,
     logs: Mutex<VecDeque<String>>,
@@ -88,7 +83,7 @@ impl Shared {
         Arc::new(Shared {
             state: Mutex::new(DaemonState::Starting),
             hw: RwLock::new(None),
-            resident: RwLock::new(Resident::default()),
+            resident: Arc::new(ResidentSlot::new(events.clone())),
             tasks: TaskRegistry::default(),
             events,
             logs: Mutex::new(VecDeque::with_capacity(RECENT_LOG_LINES)),
@@ -204,11 +199,7 @@ impl Shared {
                 }
             }
             Event::LogLine(line) => self.remember(line.clone()),
-            Event::ActiveModelSet(p) => {
-                let mut r = self.resident.write().unwrap_or_else(|p| p.into_inner());
-                r.profile = Some(p.clone());
-                r.since = Some(jiff::Timestamp::now().to_string());
-            }
+            Event::ActiveModelSet(p) => self.resident.put(p),
             Event::StartupResidency(r) => self.set_residency(r.clone()),
             Event::LoadStarted { .. } => {
                 // After an OOM, the next load is the fallback (Appendix E: OOM_RECOVERY → MODEL_LOADING).
@@ -271,6 +262,10 @@ impl Shared {
 }
 
 impl StatusSource for Shared {
+    fn resident(&self) -> Option<Arc<ResidentSlot>> {
+        Some(self.resident.clone())
+    }
+
     fn helpers(&self) -> Option<&crate::runtime::helper_board::HelperBoard> {
         Some(&self.helpers)
     }
@@ -279,11 +274,7 @@ impl StatusSource for Shared {
         // Residency first: its writer sets the resident profile before it (REQ-DMN-012/AC1),
         // so an answer that says "preloaded" also names the profile.
         let (residency, residency_reason) = self.residency();
-        let resident = self
-            .resident
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let resident = self.resident.get();
         let health = self
             .runtime_health
             .read()

@@ -257,6 +257,9 @@ impl Runtime {
             "runtime: systemctl {verb} {unit}: {}",
             r.as_ref().map_or_else(|e| e.clone(), |_| "ok".into())
         ));
+        if r.is_ok() && verb != "start" {
+            self.shared.resident.end();
+        }
         r
     }
 }

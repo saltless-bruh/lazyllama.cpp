@@ -36,6 +36,7 @@ mod model_probe;
 mod openai;
 mod redact;
 mod refused_body;
+mod router_list;
 mod routes;
 pub mod streaming;
 #[cfg(test)]
@@ -141,6 +142,10 @@ pub trait StatusSource: Send + Sync {
     fn status_fields(&self) -> serde_json::Map<String, serde_json::Value>;
     /// The helpers that the helper routes forward to; `None`: no daemon runs any.
     fn helpers(&self) -> Option<&crate::runtime::helper_board::HelperBoard> {
+        None
+    }
+    /// `status.resident`, which a load writes; `None`: no daemon keeps one.
+    fn resident(&self) -> Option<std::sync::Arc<crate::daemon::residency::ResidentSlot>> {
         None
     }
 }

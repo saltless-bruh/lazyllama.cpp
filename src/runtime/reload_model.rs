@@ -60,6 +60,7 @@ impl Instances {
                 .collect();
             if resident.is_empty() {
                 self.loaded_by_us.clear();
+                self.shared.resident.clear();
                 return Ok(());
             }
             if !asked {
@@ -92,6 +93,7 @@ impl Instances {
         // the gate, not `keyed_port`, decides when the key is sent: the load is waited out
         let base = format!("http://127.0.0.1:{}", self.main_cfg.port);
         let gate = self.key_gate();
+        let epoch = self.shared.resident.epoch();
         let was_ours = self.loaded_by_us.begin(id);
         let key = Some(self.main_cfg.api_key.as_str());
         let load = load_via_router(&self.http, &base, key, id, budget(), &gate);
@@ -100,6 +102,7 @@ impl Instances {
             return Err(e);
         }
         self.loaded_by_us.only(id);
+        self.shared.resident.loaded(epoch, id);
         Ok(())
     }
 
@@ -111,6 +114,7 @@ impl Instances {
         self.unload_all().await?;
         let base = format!("http://127.0.0.1:{}", self.main_cfg.port);
         let gate = self.key_gate();
+        let epoch = self.shared.resident.epoch();
         let was_ours = self.loaded_by_us.begin(id);
         let key = Some(self.main_cfg.api_key.as_str());
         let load = load_via_router(&self.http, &base, key, id, budget(), &gate);
@@ -119,6 +123,7 @@ impl Instances {
             return Err(failed("the model was not loaded", e));
         }
         self.loaded_by_us.only(id);
+        self.shared.resident.loaded(epoch, id);
         self.mark_applied(id, hash.clone()).await;
         Ok(())
     }
@@ -156,6 +161,11 @@ impl Instances {
             .map(|()| l),
             Err(e) => Err(e),
         };
+        if checked.is_err() {
+            // the reread may have unloaded the model
+            let ready = self.loaded_model().await.ok().flatten();
+            self.shared.resident.keep_if_listed(ready.as_slice());
+        }
         let why = match checked {
             Ok(listing) => {
                 self.record_globals(&cfg, unit, &caps, &listing, &written);

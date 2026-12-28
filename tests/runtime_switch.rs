@@ -663,6 +663,15 @@ impl World {
             .unwrap()
     }
 
+    fn upstream(&self) -> u16 {
+        let cfg = std::fs::read_to_string(self.d.config_path()).unwrap();
+        cfg.split("[upstream]\nport = ")
+            .nth(1)
+            .and_then(|s| s.lines().next())
+            .and_then(|s| s.parse().ok())
+            .unwrap()
+    }
+
     fn starts1(&self) -> usize {
         std::fs::read_to_string(&self.record1)
             .unwrap_or_default()
@@ -2434,4 +2443,225 @@ async fn no_runtime_is_started_once_the_daemon_is_stopping() {
     let started = r.inst.start_main(unit).await;
     assert!(started.is_err(), "{started:?}");
     assert_eq!(r.starts("r1"), before);
+}
+
+// ───────────────────────── status.resident stays true (INV-18) ─────────────────────────
+
+impl World {
+    async fn admin_post(&self, path: &str) {
+        let token =
+            std::fs::read_to_string(self.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
+        let r = reqwest::Client::new()
+            .post(self.d.url(path))
+            .bearer_auth(token.trim())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "{path}: {}", self.d.log());
+    }
+
+    async fn resident(&self) -> Value {
+        self.status().await["resident"]["profile"].clone()
+    }
+
+    async fn resident_becomes(&self, want: Value, what: &str) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while self.resident().await != want {
+            assert!(Instant::now() < end, "{what}: {}", self.status().await);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn cli_ok(&self, args: &[&str]) {
+        let o = self.cli(args);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", text(&o));
+    }
+
+    /// The admin event stream, read until `needle` was sent.
+    async fn events(&self) -> Events {
+        let token =
+            std::fs::read_to_string(self.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
+        let r = reqwest::Client::new()
+            .get(self.d.url("/admin/events"))
+            .bearer_auth(token.trim())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        Events(r, String::new())
+    }
+
+    async fn ensure(&self, profile: &str) -> u16 {
+        reqwest::Client::new()
+            .post(self.d.url("/v1/ensure"))
+            .json(&serde_json::json!({ "profile": profile }))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    }
+
+    /// A call to the runtime behind the daemon's back, with the runtime's own key.
+    async fn behind_the_back(&self, path: &str, body: Value) {
+        let key =
+            std::fs::read_to_string(self.d.runtime_dir().join("lazyllama/runtime.key")).unwrap();
+        let port = self.upstream();
+        let r = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("http://127.0.0.1:{port}{path}"))
+            .bearer_auth(key.trim())
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    }
+}
+
+struct Events(reqwest::Response, String);
+
+impl Events {
+    async fn until(&mut self, needle: &str) {
+        let found = tokio::time::timeout(Duration::from_secs(20), async {
+            while !self.1.contains(needle) {
+                let c = self.0.chunk().await.unwrap().expect("the stream ended");
+                self.1.push_str(&String::from_utf8_lossy(&c));
+            }
+        })
+        .await;
+        assert!(found.is_ok(), "no {needle} in {}", self.1);
+        let at = self.1.find(needle).unwrap() + needle.len();
+        self.1.drain(..at);
+    }
+}
+
+const NO_MODEL: &str = "\"kind\":\"active_model\",\"profile\":null";
+
+/// INV-18: a runtime that ended holds no model, whichever way it ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_resident_once_the_runtime_has_ended() {
+    let w = world("").await;
+    let apply = |w: &World| w.cli_ok(&["profile", "apply", "M1", "--json"]);
+    let mut events = w.events().await;
+
+    apply(&w);
+    w.resident_becomes("M1".into(), "after apply").await;
+    events
+        .until("\"kind\":\"active_model\",\"profile\":\"M1\"")
+        .await;
+    w.cli_ok(&["service", "stop", "--yes"]);
+    assert_eq!(w.resident().await, Value::Null, "after stop");
+    assert_eq!(w.status().await["resident"]["since"], Value::Null);
+    events.until(NO_MODEL).await;
+
+    w.cli_ok(&["service", "start"]);
+    w.healthy().await;
+    apply(&w);
+    w.cli_ok(&["service", "restart"]);
+    assert_eq!(w.resident().await, Value::Null, "after restart");
+    events.until(NO_MODEL).await;
+
+    w.healthy().await;
+    apply(&w);
+    w.cli_ok(&["runtime", "use", "r2", "--json"]);
+    assert_eq!(w.resident().await, Value::Null, "after runtime use");
+    events.until(NO_MODEL).await;
+
+    w.cli_ok(&["runtime", "use", "r1", "--json"]);
+    w.healthy().await;
+    apply(&w);
+    w.admin_post("/admin/runtime/emergency-stop").await;
+    assert_eq!(w.resident().await, Value::Null, "after emergency stop");
+    events.until(NO_MODEL).await;
+}
+
+/// INV-18: a crashed runtime holds no model.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_resident_after_a_crash() {
+    let w = world_with(
+        "",
+        "[routes.\"GET /metrics\"]\nkind = \"crash_after\"\nchunks = 0\n",
+    )
+    .await;
+    w.cli_ok(&["profile", "apply", "M1", "--json"]);
+    w.resident_becomes("M1".into(), "after apply").await;
+    let key = std::fs::read_to_string(w.d.runtime_dir().join("lazyllama/runtime.key")).unwrap();
+    // the fake ends on this request: an exit that nothing asked for
+    let crash = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{}/metrics", w.upstream()))
+        .bearer_auth(key.trim())
+        .send()
+        .await;
+    drop(crash);
+    w.resident_becomes(Value::Null, "after a crash").await;
+}
+
+/// INV-18: a load that evicted the old model and then failed leaves nothing resident.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_switch_load_leaves_nothing_resident() {
+    let fails = "[profiles.F]\nruntime = \"r1\"\nmodel = \"/m/f.gguf\"\nctx_size = 1024\n";
+    let w = world_full("fail_loads = [\"F\"]\n", fails, "[[models]]\nid = \"F\"\n").await;
+    w.cli_ok(&["profile", "apply", "M1", "--json"]);
+    w.resident_becomes("M1".into(), "after apply").await;
+    let o = w.cli(&["profile", "apply", "F", "--json"]);
+    assert_ne!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(w.resident().await, Value::Null);
+}
+
+/// INV-18: a failed load keeps the old model only while the router still lists it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_request_load_keeps_only_what_the_router_lists() {
+    // `GONE` is a profile whose load the router refuses: it does not know the id
+    let gone = "[profiles.GONE]\nruntime = \"r1\"\nmodel = \"@DIR@/models/m1.gguf\"\n\
+                ctx_size = 1024\nest_vram_gb = 0.1\nest_ram_gb = 0.1\n";
+    let w = world(gone).await;
+    assert_eq!(w.ensure("M1").await, 200, "{}", w.d.log());
+    assert_eq!(w.resident().await, "M1");
+    assert_ne!(w.ensure("GONE").await, 200);
+    assert_eq!(w.resident().await, "M1", "the router still lists M1");
+
+    w.behind_the_back("/models/unload", serde_json::json!({ "model": "M1" }))
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await; // the fake's unload only signals
+    assert_ne!(w.ensure("GONE").await, 200);
+    assert_eq!(w.resident().await, Value::Null, "the router holds nothing");
+}
+
+/// The right profile is resident on a runtime with no router, from the apply on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_apply_on_a_runtime_with_no_router_names_its_profile() {
+    let single = ShortDir::new("nr");
+    let help = std::fs::read_to_string(fixture("fake-a/help.txt")).unwrap();
+    let help: String = help
+        .lines()
+        .filter(|l| !l.contains("--models-"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(single.0.join("help.txt"), help).unwrap();
+    std::fs::write(single.0.join("s.toml"), "[[models]]\nid = \"S1\"\n").unwrap();
+    std::fs::write(single.0.join("r3.jsonl"), "").unwrap();
+    let extra = format!(
+        "[runtimes.r3]\ntype = \"llama.cpp\"\nserver = {server}\n\
+         env = {{ FAKE_SCENARIO = {}, FAKE_RECORD = {}, FAKE_HELP_FIXTURE = {}, FAKE_VERSION_FIXTURE = {} }}\n\n\
+         [profiles.S1]\nruntime = \"r3\"\nmodel = \"@DIR@/models/m1.gguf\"\nctx_size = 1024\n\
+         est_vram_gb = 0.1\nest_ram_gb = 0.1\n",
+        q(&single.0.join("s.toml")),
+        q(&single.0.join("r3.jsonl")),
+        q(&single.0.join("help.txt")),
+        q(&fixture("fake-a/version.txt")),
+        server = q(fake_bin()),
+    );
+    let w = world(&extra).await;
+    let mut events = w.events().await;
+    w.cli_ok(&["profile", "apply", "S1", "--json"]);
+    w.resident_becomes("S1".into(), "after apply").await;
+    events
+        .until("\"kind\":\"active_model\",\"profile\":\"S1\"")
+        .await;
+    w.cli_ok(&["service", "stop", "--yes"]);
+    assert_eq!(w.resident().await, Value::Null, "after stop");
+    events.until(NO_MODEL).await;
 }

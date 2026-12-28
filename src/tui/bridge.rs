@@ -33,7 +33,9 @@ pub fn to_event(w: WireEvent) -> Option<Event> {
         WireEvent::Log { line } => Event::LogLine(line),
         WireEvent::Models { ids } => Event::ModelsFetched(ids),
         WireEvent::PortAudit { text } => Event::PortAudit(text),
-        WireEvent::ActiveModel { profile } => Event::ActiveModelSet(profile),
+        WireEvent::ActiveModel { profile } => {
+            profile.map_or(Event::ActiveModelCleared, Event::ActiveModelSet)
+        }
         WireEvent::Error { source, message } => Event::Error { source, message },
         WireEvent::Lagged { dropped } => Event::LogLine(format!(
             ">>> EVENTS: {dropped} daemon events skipped (this client fell behind)"

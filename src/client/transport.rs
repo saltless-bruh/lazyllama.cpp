@@ -29,11 +29,11 @@ fn how_to_check(path: &str) -> String {
                 .into();
         }
         "/admin/hotswap" => {
-            // only a finished load sets `resident`: not a load under way, not a failed one
+            // only a finished load sets `resident`: not a load under way
             return "`lazyllama status` shows the model under `resident` once it is loaded; \
                     until then the load may still be in progress, so do not send it again \
-                    at once (a failed load leaves `resident` as it was, and is an error line \
-                    in the TUI log)"
+                    at once (a failed load is an error line in the TUI log, and `resident` then \
+                    keeps the old model only while the runtime still lists it)"
                 .into();
         }
         "/admin/crash-dump" => {

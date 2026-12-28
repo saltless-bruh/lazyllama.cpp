@@ -136,6 +136,12 @@ impl Instances {
                 }
             }
             let ok = verdict == Health::Healthy;
+            // a runtime with no router holds its one model from its first healthy probe on
+            let single = if ok && !ever_healthy {
+                self.single_model().await
+            } else {
+                None
+            };
             ever_healthy |= ok;
             // Once healthy, a failed probe does not hold requests back while the port is the
             // runtime's own: they get the runtime's error, and status shows the failed probe.
@@ -152,6 +158,9 @@ impl Instances {
             };
             // the probes above took their time: the instance may have ended or been replaced
             let found = || {
+                if let Some(id) = &single {
+                    self.note_found(id); // before `Up`: who waits for it sees the model
+                }
                 self.ready.send_replace(now);
                 *self
                     .shared

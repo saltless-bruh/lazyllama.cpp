@@ -167,6 +167,10 @@ where
         stop,
     } = turn;
     if now.change == Change::None {
+        if let Some((id, _)) = &now.target.load {
+            // the router holds it (`prepare_profile` asked)
+            i.note_found(id);
+        }
         after(None).await;
         return Ok(report);
     }

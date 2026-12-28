@@ -70,6 +70,11 @@ pub fn apply_event(app: &mut App, event: Event) {
             app.active_model = m.clone();
             app.add_log(format!(">>> EXTERNAL: resident model is now {}", m));
         }
+        // the target of the panels stays: it is what the operator chose, not what is resident
+        Event::ActiveModelCleared => {
+            app.panels.stale = true;
+            app.add_log(">>> EXTERNAL: no model is resident now".to_string());
+        }
         // Daemon-side bookkeeping: the TUI sees its effects through log lines and status.
         Event::TaskFailed { .. } | Event::LoadStarted { .. } | Event::LoadFinished { .. } => {}
         Event::Offline(tried) => app.offline = Some(tried),

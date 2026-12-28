@@ -11,25 +11,12 @@ use crate::telemetry::nvidia_smi::{vram_total_gb, vram_used_gb};
 use crate::telemetry::system::free_ram_gb;
 
 impl ControlApi {
-    /// Which preset names the router currently reports as loaded: `status.value == "loaded"`
-    /// in every entry (the captured router format; the legacy `"status": "loaded"` string is
-    /// read too). Appendix E maps the other values in `runtime::router` (BD-32).
+    /// Which preset names the router reports as loaded now; none while it is not `Up`.
     async fn router_loaded(&self) -> Vec<String> {
         if !self.upstream_up() {
             return vec![];
         }
-        let url = format!("{}/v1/models", self.router_base);
-        let mut req = self.http.get(&url).timeout(Duration::from_millis(1500));
-        if let Some(tok) = &self.infer_bearer {
-            req = req.bearer_auth(tok); // a keyed router answers /v1/models only with its key
-        }
-        let Ok(r) = req.send().await else {
-            return vec![];
-        };
-        let Ok(v) = r.json::<serde_json::Value>().await else {
-            return vec![];
-        };
-        crate::runtime::router::ready_ids(&v)
+        self.router_list().ready().await
     }
 
     /// Ensure `profile` is the resident model. Idempotent. The core entry point
@@ -139,11 +126,16 @@ impl ControlApi {
 
         let lock = self.take_turn(hold).await.map_err(EnsureOutcome::Err)?;
 
+        let resident = self.status_source.as_ref().and_then(|s| s.resident());
+        let epoch = resident.as_ref().map(|r| r.epoch());
         // idempotency — is this preset already loaded? The router reports SECTION NAMES
         // (A_STD / A_FOCUS / B) as model ids, so compare against the requested profile.
         if self.router_loaded().await.iter().any(|m| m == &req.profile) {
             if let Some(l) = &self.loaded {
                 l.add(&req.profile); // served by the daemon: not foreign
+            }
+            if let (Some(r), Some(epoch)) = (&resident, epoch) {
+                r.found(epoch, &req.profile);
             }
             return Err(EnsureOutcome::AlreadyResident {
                 model: req.profile.clone(),

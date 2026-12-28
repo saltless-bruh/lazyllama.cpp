@@ -192,6 +192,7 @@ impl Instances {
     pub(super) fn runtime_down(&self) {
         self.ends.send_modify(|n| *n += 1);
         self.ready.send_replace(UpstreamState::Down);
+        self.shared.resident.end();
     }
 
     /// The runtime's port, for a request that carries the upstream key: only while the

@@ -10,7 +10,6 @@ mod tuner_view;
 use super::admin::AdminCtx;
 use crate::config::RuntimeDef;
 use crate::error::{ApiError, ErrorCode};
-use crate::events::Event;
 use crate::runtime::capability::CapabilitySet;
 use crate::runtime::external::{External, configured, report};
 use crate::runtime::facts::RuntimeFacts;
@@ -315,15 +314,11 @@ async fn run(
             .as_deref()
             .map_or(String::new(), |id| format!(", profile {id}"))
     ));
-    let (tx, shared) = (ctx.events_tx.clone(), ctx.shared.clone());
-    let loads = p.target.load.as_ref().map(|(id, _)| id.clone());
+    let shared = ctx.shared.clone();
     // runs with the change, also when the client has gone by then
     let after = move |error: Option<String>| async move {
         if let Some(e) = error {
             shared.log(format!(">>> SWITCH ERROR: {e}"));
-        } else if let Some(id) = loads {
-            // ignored: the hub owns the receiver for the daemon's lifetime
-            let _ = tx.send(Event::ActiveModelSet(id)).await;
         }
     };
     match execute_then(i, p, force, after).await {

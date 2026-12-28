@@ -11,6 +11,7 @@ pub mod paths;
 mod preload;
 mod profile_admin;
 pub mod reload;
+pub mod residency;
 pub mod runtime_admin;
 pub mod runtime_identity;
 pub mod server;

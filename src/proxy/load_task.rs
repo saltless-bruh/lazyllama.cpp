@@ -1,11 +1,14 @@
 //! The load itself (DEC-03): the warm-up request and the bookkeeping around it, in a task that
 //! holds the ensure lock. A client that goes away drops its handler, not this task, so the lock
 //! is held for as long as the router loads.
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::{OwnedMutexGuard, mpsc, watch};
 
+use super::router_list::RouterList;
 use super::{ControlApi, KeyGate};
+use crate::daemon::residency::ResidentSlot;
 use crate::events::{Event, LoadOutcome};
 
 /// What a load needs of the `ControlApi`, owned by the task.
@@ -18,6 +21,9 @@ struct Loader {
     loaded: Option<crate::runtime::router::LoadedModels>,
     gate: KeyGate,
     stops: Option<watch::Receiver<u64>>,
+    resident: Option<Arc<ResidentSlot>>,
+    /// Asked after a failed load: what the router lists as READY.
+    router: RouterList,
 }
 
 impl ControlApi {
@@ -36,6 +42,8 @@ impl ControlApi {
             tx: self.tx.clone(),
             loaded: self.loaded.clone(),
             gate: KeyGate::new(self.upstream_ready.clone(), self.ends.clone()),
+            resident: self.status_source.as_ref().and_then(|s| s.resident()),
+            router: self.router_list(),
             stops: self.stops.clone().map(|mut s| {
                 s.mark_unchanged(); // only a stop from now on ends this load
                 s
@@ -64,6 +72,7 @@ impl Loader {
             profile: profile.clone(),
             outcome: Some(LoadOutcome::Failed("cancelled".into())),
         };
+        let epoch = self.resident.as_ref().map(|r| r.epoch());
         // The model is the daemon's own from the moment the load starts, so a reconcile that
         // runs meanwhile does not unload it (REQ-RT-022/AC3).
         let was_ours = self.loaded.as_ref().is_some_and(|l| l.begin(&profile));
@@ -77,6 +86,9 @@ impl Loader {
         if let Err(e) = done {
             if let Some(l) = &self.loaded {
                 l.failed(&profile, was_ours);
+            }
+            if let Some(r) = &self.resident {
+                r.keep_if_listed(&self.router.ready().await);
             }
             finished.outcome = Some(if e.contains("out of memory") {
                 LoadOutcome::Oom
@@ -92,7 +104,10 @@ impl Loader {
         finished.outcome = Some(LoadOutcome::Ok);
         drop(finished);
 
-        self.emit(Event::ActiveModelSet(profile.clone())).await;
+        match (&self.resident, epoch) {
+            (Some(r), Some(epoch)) => r.loaded(epoch, &profile),
+            _ => self.emit(Event::ActiveModelSet(profile.clone())).await,
+        }
         self.emit(Event::LogLine(format!(
             ">>> ENSURE: [{profile}] resident & warm in {load_ms} ms"
         )))

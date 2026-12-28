@@ -47,6 +47,8 @@ pub enum Event {
     PortAudit(String),
     /// Control API → the currently-resident model changed (reflects headless swaps in the TUI)
     ActiveModelSet(String),
+    /// Client side: no model is resident any more.
+    ActiveModelCleared,
     /// How the startup preload ended (REQ-DMN-012/AC2). It goes through the event channel so
     /// that the resident profile is in the daemon state before "preloaded" is.
     StartupResidency(Result<(), String>),
