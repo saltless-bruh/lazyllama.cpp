@@ -168,6 +168,7 @@ async fn invalid_reload_keeps_old_config_and_reports() {
 #[tokio::test]
 async fn valid_reload_lists_pending_restart_items() {
     let (port, upstream) = (free_control_port(), free_control_port());
+    let (helper_a, helper_b) = (free_control_port(), free_control_port());
     let base = |server: &str, env: &str, helper_port: u16, extra: &str| {
         let helper = format!(
             "[helpers.embed]\nrole = \"embedding\"\nruntime = \"main\"\nmodel = \"/m/e.gguf\"\nport = {helper_port}\n"
@@ -182,7 +183,7 @@ async fn valid_reload_lists_pending_restart_items() {
             )
         )
     };
-    let d = DaemonProc::start_config(port, &base("/x/server-a", "1", 18091, ""), &ENV);
+    let d = DaemonProc::start_config(port, &base("/x/server-a", "1", helper_a, ""), &ENV);
     assert_eq!(
         d.wait_healthz(Duration::from_secs(10)).await,
         200,
@@ -195,7 +196,7 @@ async fn valid_reload_lists_pending_restart_items() {
     r.write(&base(
         "/x/server-a",
         "1",
-        18091,
+        helper_a,
         "allow_query_token = true\n",
     ));
     let (code, body) = r.reload().await;
@@ -210,7 +211,7 @@ async fn valid_reload_lists_pending_restart_items() {
     r.write(&base(
         "/x/server-b",
         "2",
-        18092,
+        helper_b,
         "allow_query_token = true\n",
     ));
     let (code, body) = r.reload().await;
@@ -244,6 +245,11 @@ async fn valid_reload_lists_pending_restart_items() {
 #[tokio::test]
 async fn every_helper_key_is_pending_restart() {
     let (port, upstream) = (free_control_port(), free_control_port());
+    let (embed, gone, added) = (
+        free_control_port(),
+        free_control_port(),
+        free_control_port(),
+    );
     let base = |helpers: &str| {
         format!(
             "{}[runtimes.main]\ntype = \"llama.cpp\"\nserver = \"/x/server\"\n\
@@ -263,10 +269,10 @@ async fn every_helper_key_is_pending_restart() {
             "embed",
             "embedding",
             "main",
-            18091,
+            embed,
             "threads = 2\nctx_size = 256"
         ),
-        helper("gone", "rerank", "main", 18092, "")
+        helper("gone", "rerank", "main", gone, "")
     );
     let d = DaemonProc::start_config(port, &base(&start), &ENV);
     assert_eq!(
@@ -282,10 +288,10 @@ async fn every_helper_key_is_pending_restart() {
             "embed",
             "rerank",
             "other",
-            18091,
+            embed,
             "threads = 3\nctx_size = 512\nprocess_env = { X = \"1\" }"
         ),
-        helper("added", "rerank", "main", 18093, "")
+        helper("added", "rerank", "main", added, "")
     )));
     let (code, body) = r.reload().await;
     assert_eq!(code, 200, "{body}");
