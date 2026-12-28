@@ -35,6 +35,8 @@ pub(crate) struct ConnectionSignals {
     /// The answer asks for the close: a client that reads nothing never lets the server poll the
     /// body, so an error on the body alone would not reach it.
     pub(crate) cut: Notify,
+    /// The client is given up: the close must be a reset.
+    pub(crate) reset: AtomicBool,
     /// The socket gave the client up. That drops the body, and the relay must still say why.
     pub(crate) write_stalled: AtomicBool,
 }
@@ -52,6 +54,7 @@ impl ClientCut {
 
     fn cut(&self) {
         if let Some(connection) = self.0.get() {
+            connection.reset.store(true, Ordering::SeqCst);
             connection.cut.notify_one();
         }
     }

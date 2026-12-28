@@ -979,6 +979,10 @@ struct Silent {
 
 /// `relay_stall` is the time of the pump, `write_stall` the one of the socket.
 async fn silent_client(relay_stall: Duration, write_stall: Duration) -> Silent {
+    silent_client_of("HTTP/1.1", relay_stall, write_stall).await
+}
+
+async fn silent_client_of(version: &str, relay_stall: Duration, write_stall: Duration) -> Silent {
     use tokio::io::AsyncWriteExt;
     let fake = fake_llama_server::spawn(huge_answer()).await;
     let (tx, events) = mpsc::channel(256);
@@ -1005,7 +1009,7 @@ async fn silent_client(relay_stall: Duration, write_stall: Duration) -> Silent {
     let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
     let body = r#"{"model":"A"}"#;
     let request = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST /v1/chat/completions {version}\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     client.write_all(request.as_bytes()).await.unwrap();
@@ -1072,15 +1076,37 @@ async fn a_client_that_stops_reading_loses_its_slot_and_its_connection() {
     }
 }
 
+/// An answer of HTTP/1.0 ends where the connection ends, so a cut one must not end in an
+/// orderly way, also when the timer of the relay is the one that cuts it.
+#[tokio::test]
+async fn an_answer_that_only_the_close_ends_is_reset_when_the_relay_gives_up() {
+    use tokio::io::AsyncReadExt;
+    let (short, long) = (Duration::from_millis(500), Duration::from_secs(60));
+    let mut silent = silent_client_of("HTTP/1.0", short, long).await;
+    silent.is_cut_off().await;
+    let mut got = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(30), silent.client.read_to_end(&mut got));
+    let read = read.await.expect("the connection stays open");
+    assert!(read.is_err(), "a normal end after {} bytes", got.len());
+}
+
 /// A forced switch ends the relay of a client that reads nothing, and the relay's timer with
 /// it. The connection is left to the timer of the socket.
 #[tokio::test]
 async fn a_stream_that_a_forced_switch_ended_does_not_keep_its_connection() {
-    let mut silent = silent_client(Duration::from_secs(60), Duration::from_secs(2)).await;
+    let mut silent = silent_client(Duration::from_secs(60), Duration::from_secs(5)).await;
     // until the socket takes no more; nothing tells from outside when that is
     tokio::time::sleep(Duration::from_millis(500)).await;
+    let cancelled = tokio::time::Instant::now();
     assert_eq!(silent.flight.cancel_all(), 1);
     silent.is_cut_off().await;
+    // the body's error closes a connection in milliseconds while the socket still takes data:
+    // only the timer of the socket, which was already running, needs this long
+    let took = cancelled.elapsed();
+    assert!(
+        took >= Duration::from_secs(2),
+        "closed after {took:?}: the socket was not full"
+    );
     silent.finds_no_complete_answer().await;
     let aborts = silent.aborts();
     assert_eq!(aborts.len(), 1, "{aborts:?}");

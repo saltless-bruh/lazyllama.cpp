@@ -128,9 +128,10 @@ impl Connection {
 
 /// The socket of a connection, with a limit on the wait for a client that takes no data (§6
 /// `proxy.client_stall_ms`). The wait starts when a write is `Pending` and ends with the next
-/// progress, so a connection with nothing to send never waits. At the limit the write fails,
-/// hyper gives the connection up, and the socket is reset: what has arrived cannot pass for a
-/// whole answer, whatever its framing.
+/// progress, so a connection with nothing to send never waits. At the limit the write fails and
+/// hyper gives the connection up. The socket of a client that is given up, here or by the relay
+/// (`ClientCut`), is reset when it closes: what has arrived cannot pass for a whole answer,
+/// whatever its framing.
 struct StallGuard {
     io: TcpStream,
     stall_time: Duration,
@@ -153,9 +154,17 @@ impl StallGuard {
         }
         // before the failure: it leads to the drop of the body, where the relay asks
         self.signals.write_stalled.store(true, Ordering::SeqCst);
-        // ignored: without it the close is an orderly one, and the connection ends all the same
-        let _ = self.io.set_zero_linger();
+        self.signals.reset.store(true, Ordering::SeqCst);
         Poll::Ready(Err(io::ErrorKind::TimedOut.into()))
+    }
+}
+
+impl Drop for StallGuard {
+    fn drop(&mut self) {
+        if self.signals.reset.load(Ordering::SeqCst) {
+            // ignored: without it the close is an orderly one, and the connection ends all the same
+            let _ = self.io.set_zero_linger();
+        }
     }
 }
 
