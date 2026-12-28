@@ -681,5 +681,9 @@ async fn a_stop_that_comes_during_a_restart_wins() {
         .into_iter()
         .filter(|p| p.pid != m.d.pid())
         .collect();
-    assert!(left.is_empty(), "the runtime runs after the stop: {left:?}\n{}", m.d.log());
+    assert!(
+        left.is_empty(),
+        "the runtime runs after the stop: {left:?}\n{}",
+        m.d.log()
+    );
 }

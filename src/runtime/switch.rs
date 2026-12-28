@@ -281,6 +281,7 @@ async fn reload(i: &Arc<Instances>, target: &Target) -> Result<(), SwitchError> 
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
 mod tests {
     use super::{SwitchError, run_then};
 
