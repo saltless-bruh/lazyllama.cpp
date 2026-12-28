@@ -597,8 +597,8 @@ mod tests {
         answer(&mut second, &me).await;
     }
 
-    /// A finished answer that its client never reads. The head time, which hyper starts as soon
-    /// as the answer is buffered, does not end it either.
+    /// A finished answer that its client never reads. hyper starts to wait for the next head as
+    /// soon as the answer is buffered; the end of that wait does not end the connection either.
     #[tokio::test]
     async fn a_client_that_reads_nothing_of_a_finished_answer_is_cut_off() {
         for head_time in [NEVER, Duration::from_millis(100)] {
