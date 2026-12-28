@@ -86,6 +86,16 @@ impl Instances {
         Some(backend.health(&running).await)
     }
 
+    /// Wait for a runtime that is still starting, before it is asked something with the key:
+    /// it is not refused only because it is not healthy yet.
+    pub(super) async fn settled(&self) {
+        if *self.ready.borrow() == crate::proxy::UpstreamState::Starting {
+            let budget = std::time::Duration::from_millis(crate::config::MODEL_LOAD_MS);
+            // ignored: what is asked next finds the runtime not `Up` and says so itself
+            let _ = self.wait_up(budget).await;
+        }
+    }
+
     /// Wait until the main instance answers `/health`, or it is down, or `budget` is over.
     pub async fn wait_up(&self, budget: std::time::Duration) -> Result<(), String> {
         use crate::proxy::UpstreamState;

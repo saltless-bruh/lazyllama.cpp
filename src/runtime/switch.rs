@@ -254,6 +254,7 @@ async fn apply(
 
 /// Only the model: the router reads the new preset, then the target is loaded.
 async fn reload(i: &Arc<Instances>, target: &Target) -> Result<(), SwitchError> {
+    i.settled().await;
     if let Some((id, _)) = &target.load {
         i.reread_preset(&target.unit, id).await?;
     }

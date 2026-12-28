@@ -1413,6 +1413,31 @@ async fn a_model_load_poll_ends_when_the_runtime_dies() {
     r.stop().await;
 }
 
+/// Verifies: REQ-PROF-003/AC1
+///
+/// The runtime is restarted and not yet healthy: a model change and the tuner's question whether
+/// a model is held wait for it.
+#[tokio::test]
+async fn a_model_change_while_the_runtime_starts_waits_for_it() {
+    let r = rig();
+    r.mutate(|c| {
+        let env = &mut c.runtimes.get_mut("r1").unwrap().env;
+        env.insert("FAKE_START_DELAY_MS".into(), "1500".into());
+    });
+    r.apply("M1").await;
+    let unit = r.inst.current_unit().await.unwrap();
+    r.inst.restart_main(unit.clone()).await.unwrap();
+    assert_eq!(*r.inst.ready_rx().borrow(), UpstreamState::Starting);
+    let held = r.inst.holds("M1").await;
+    assert_eq!(held, Ok(false), "asked while the runtime starts");
+    r.inst.restart_main(unit).await.unwrap();
+    let p = prepare_profile(&r.inst, "M2").await.unwrap();
+    assert_eq!(p.change, Change::ReloadModel);
+    let done = execute(&r.inst, &p, false).await;
+    assert!(done.is_ok(), "{done:?}");
+    r.stop().await;
+}
+
 async fn wait_for(what: &str, done: impl Fn() -> bool) {
     let end = Instant::now() + Duration::from_secs(20);
     while !done() {

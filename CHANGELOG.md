@@ -75,6 +75,8 @@ All notable changes to this project are documented here. The format follows
   that could not tell left a healthy runtime in use. It is now judged on every probe: another
   listener ends the runtime, and two lookups in a row that cannot tell stop all requests to it.
   An `ss` failure is now logged.
+- A model change or a tuner apply that came while the runtime was still starting now waits for
+  it, and is not refused.
 - A request over the size limit could get a broken pipe or a reset connection instead of its 413.
   The daemon now reads the rest of a refused body, up to 128 MiB and 10 s, stores none of it and
   then answers.

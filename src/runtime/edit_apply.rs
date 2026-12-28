@@ -78,6 +78,7 @@ impl Instances {
         if !caps.has("native_router") {
             return Ok(current.profile.as_deref() == Some(id));
         }
+        self.settled().await;
         Ok(self.held_by_router().await?.iter().any(|m| m == id))
     }
 
