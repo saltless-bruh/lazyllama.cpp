@@ -144,62 +144,66 @@ impl Instances {
             } else {
                 UpstreamState::Starting
             };
-            // a stop says `Down` after it has set `stopping`: this never undoes it
-            self.ready.send_modify(|s| {
-                if !stopping.load(Ordering::SeqCst) {
-                    *s = now;
-                }
-            });
             // While it starts (up to `model_load_ms`), a failed probe is not a fault yet.
             let starting = !ever_healthy && started.elapsed() < load_budget;
             let text = match &verdict {
                 Health::Healthy => "healthy".to_string(),
                 Health::Unhealthy(e) => format!("unhealthy: {e}"),
             };
-            *self
-                .shared
-                .runtime_health
-                .write()
-                .unwrap_or_else(|p| p.into_inner()) = Some(text);
+            // the probes above took their time: the instance may have ended or been replaced
+            let found = || {
+                self.ready.send_replace(now);
+                *self
+                    .shared
+                    .runtime_health
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner()) = Some(text);
+            };
+            if self.while_current(&running, found).await.is_none() {
+                break;
+            }
             // A model the daemon did not load is unloaded; DEGRADED stays for this tick.
             let anomaly = ok && self.reconcile_tick().await;
-            match (ok, self.shared.state()) {
-                (true, DaemonState::Degraded) if anomaly => {}
-                (true, DaemonState::Degraded) => {
-                    self.shared.apply(Input::Recover);
-                }
-                (true, DaemonState::Starting) => {
-                    self.shared.apply(Input::Started);
-                }
-                (false, DaemonState::Ready) if !starting => {
-                    self.shared.apply(Input::Degrade);
-                }
-                _ => {}
+            let judged = || self.judge(ok, anomaly, starting);
+            if self.while_current(&running, judged).await.is_none() {
+                break;
             }
             let _ = tokio::time::timeout(period, running.wait_exit()).await;
         }
     }
 
+    /// The daemon state after a probe that found the runtime `ok` or not.
+    fn judge(&self, ok: bool, anomaly: bool, starting: bool) {
+        let input = match (ok, self.shared.state()) {
+            (true, DaemonState::Degraded) if anomaly => return,
+            (true, DaemonState::Degraded) => Input::Recover,
+            (true, DaemonState::Starting) => Input::Started,
+            (false, DaemonState::Ready) if !starting => Input::Degrade,
+            _ => return,
+        };
+        self.shared.apply(input);
+    }
+
+    /// Run `write` only if `running` is still the instance in the slot, and alive. Under the slot
+    /// lock, which `watch_exit`, a stop and a start hold while they say what became of it: none
+    /// of them comes between the look and the write. `None`: nothing was written.
+    async fn while_current<T>(&self, running: &Running, write: impl FnOnce() -> T) -> Option<T> {
+        let slot = self.main.lock().await;
+        is_current(&slot, running).then(write)
+    }
+
     /// Another process has the runtime's port: nothing is sent to it, the start has failed and
     /// the runtime that could not have the port is ended.
     async fn refuse_port(&self, running: &Running, why: &str) {
-        let is_current = |slot: &Option<MainInstance>| {
-            slot.as_ref().is_some_and(|m| {
-                m.running.pid() == running.pid() && !m.stopping.load(Ordering::SeqCst)
-            })
-        };
         // `Down` first, so that a waiter for `Up` gives up: it may hold `tree`. Under the slot
         // lock alone, and only for the instance that is judged.
-        {
-            let slot = self.main.lock().await;
-            if !is_current(&slot) {
-                return;
-            }
-            self.runtime_down();
+        let down = || self.runtime_down();
+        if self.while_current(running, down).await.is_none() {
+            return;
         }
         let _tree = self.tree.lock().await;
         let mut slot = self.main.lock().await;
-        if !is_current(&slot) {
+        if !is_current(&slot, running) {
             return;
         }
         // a stop that fails is logged by `end_locked`, and the handle stays
@@ -208,6 +212,15 @@ impl Instances {
             "RUNTIME_START_FAILED: {why}; no request is sent to it"
         ));
     }
+}
+
+/// `running` is the instance in `slot`, it lives, and nobody is ending it.
+fn is_current(slot: &Option<MainInstance>, running: &Running) -> bool {
+    slot.as_ref().is_some_and(|m| {
+        m.running.pid() == running.pid()
+            && m.running.exited().is_none()
+            && !m.stopping.load(Ordering::SeqCst)
+    })
 }
 
 #[cfg(test)]
@@ -273,6 +286,22 @@ pub(super) mod tests {
         assert_eq!(*inst.ready.borrow(), UpstreamState::Up, "marked Down");
         assert_eq!(*inst.ends_signal().borrow(), 0, "counted as ended");
         assert_eq!(shared.state(), DaemonState::Ready);
+    }
+
+    /// What a probe found is written only of the instance that runs.
+    #[tokio::test]
+    async fn only_the_live_instance_in_the_slot_is_written_about() {
+        let (inst, _shared) = replaced().await;
+        let live = inst.while_current(&running(2, None), || ()).await;
+        assert!(live.is_some());
+        let old = inst.while_current(&running(1, None), || ()).await;
+        assert!(old.is_none());
+        inst.main.lock().await.as_mut().unwrap().running = running(2, Some("signal 9"));
+        let ended = inst.while_current(&running(2, None), || ()).await;
+        assert!(
+            ended.is_none(),
+            "it has exited, and its watcher has not said so yet"
+        );
     }
 
     /// The exit of an instance that the slot no longer holds says nothing of the one it holds.

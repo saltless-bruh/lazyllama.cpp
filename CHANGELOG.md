@@ -91,6 +91,8 @@ All notable changes to this project are documented here. The format follows
   An `ss` failure is now logged.
 - The late report of a runtime that had exited, or of one that had lost its port, could mark
   the runtime that had already taken its place as down.
+- A runtime that crashed while its health or port was being looked up could be marked up again
+  by that late result, and the key was then sent to a port that anybody could take.
 - A model change or a tuner apply that came while the runtime was still starting now waits for
   it, and is not refused.
 - A request over the size limit could get a broken pipe or a reset connection instead of its 413.

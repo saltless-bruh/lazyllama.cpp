@@ -145,7 +145,8 @@ async fn a_squatter_on_the_port_of_a_stopped_runtime_gets_no_key() {
     assert_eq!(chats(&squatter), 0, "a request reached the squatter");
 }
 
-/// An `ss` that a test can make fail (`fail`) or name another process (`foreign`); it counts the
+/// An `ss` that a test can hold (`hold`: the health probe's lookup says `held` and waits), make
+/// fail (`fail`) or name another process (`foreign`); it counts the
 /// lookups that failed, by their first argument. Else it is the host's own.
 fn switchable_ss() -> (ShortDir, String) {
     let dir = fake_nvidia_smi(&[1000]);
@@ -156,6 +157,8 @@ fn switchable_ss() -> (ShortDir, String) {
     let d = dir.0.display();
     let script = format!(
         "#!/bin/sh\n\
+         if [ \"$1\" = -ltnpH ] && [ -e {d}/hold ]; then\n\
+         touch {d}/held; while [ -e {d}/hold ]; do sleep 0.05; done\nfi\n\
          if [ -e {d}/fail ]; then echo \"$1\" >> {d}/failed; exit 1; fi\n\
          if [ -e {d}/foreign ]; then\n\
          echo \"LISTEN 0 9 127.0.0.1:${{2##*:}} 0.0.0.0:* users:((\\\"x\\\",pid=1,fd=3))\"; exit 0\nfi\n\
@@ -249,4 +252,50 @@ async fn an_unhealthy_runtime_that_lost_its_port_is_ended() {
             .all(|p| p.pid == m.d.pid())
     })
     .await;
+}
+
+/// Verifies: REQ-RT-016/AC1
+///
+/// The runtime ends while the lookup of who has its port is under way: what the monitor then
+/// finds is of a runtime that is gone, and changes nothing. The port is anyone's now.
+#[tokio::test]
+async fn a_monitor_that_is_behind_a_crash_changes_nothing() {
+    let (dir, path) = switchable_ss();
+    let m = start_managed("", &[("PATH", &path)]);
+    assert_eq!(m.d.wait_healthz(Duration::from_secs(10)).await, 200);
+    until(&m, "the runtime is healthy", async || healthy(&m).await).await;
+    let runtime = live_with_marker(&m.marker)
+        .into_iter()
+        .find(|p| p.pid != m.d.pid() && !cmdline(p.pid).contains("runtime-guard"))
+        .expect("the runtime runs");
+    std::fs::write(dir.0.join("hold"), "").unwrap();
+    until(&m, "the lookup is held", async || {
+        dir.0.join("held").exists()
+    })
+    .await;
+    // exact PID of this test's own runtime
+    let pid = rustix::process::Pid::from_raw(runtime.pid as i32).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+    let exited = async || {
+        let health = status(&m).await["runtime"]["health"].clone();
+        health.as_str().is_some_and(|h| h.starts_with("exited"))
+    };
+    until(&m, "the exit is recorded", exited).await;
+    // the port is still free when the lookup goes on: it names nobody, not another owner
+    std::fs::remove_file(dir.0.join("hold")).unwrap();
+    // nothing says that the monitor has ended: what it would write, it writes within this time
+    let end = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < end {
+        assert!(
+            exited().await,
+            "written after the exit: {}",
+            status(&m).await["runtime"]
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(status(&m).await["daemon_state"], "CRASHED");
+    let squatter = squat(m.runtime_port).await;
+    assert!(chat(&m).await >= 500, "{}", m.d.log());
+    assert_eq!(keyed(&squatter), Vec::<Value>::new(), "{}", m.d.log());
+    assert_eq!(chats(&squatter), 0, "a request reached the squatter");
 }
