@@ -259,7 +259,6 @@ async fn emergency_stop_reports_vram_before_and_after() {
     assert!(left.is_empty(), "survivors: {left:?}");
 }
 
-/// Verifies: REQ-SVC-001/AC1
 #[tokio::test]
 async fn busy_runtime_port_fails_start_naming_pid() {
     let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -654,8 +653,6 @@ async fn an_emergency_stop_happens_when_the_client_leaves() {
     assert!(left.is_empty(), "survivors: {left:?}\n{}", m.d.log());
 }
 
-/// Verifies: REQ-SVC-001/AC1
-///
 /// A stop that comes while a restart is still ending the old runtime wins: the restart does not
 /// start a new one behind it.
 #[tokio::test]

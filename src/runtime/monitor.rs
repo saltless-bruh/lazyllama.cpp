@@ -202,7 +202,6 @@ impl Instances {
 mod tests {
     use super::Untold;
 
-    /// Verifies: REQ-SEC-009/AC1
     #[test]
     fn one_lookup_that_cannot_tell_is_not_yet_a_loss_and_is_said_once() {
         let mut untold = Untold::default();

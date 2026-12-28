@@ -74,8 +74,6 @@ async fn chat(m: &Managed) -> u16 {
         .as_u16()
 }
 
-/// Verifies: REQ-SEC-009/AC2
-///
 /// The port is taken after the daemon found it free and before the runtime binds it: the
 /// squatter's answer to `/health` is not taken for the runtime's, and the start fails.
 #[tokio::test]
@@ -114,8 +112,6 @@ async fn a_squatter_that_takes_the_port_before_the_runtime_binds_gets_no_key() {
     .await;
 }
 
-/// Verifies: REQ-SEC-009/AC2
-///
 /// After a deliberate stop the port is anyone's: nothing the daemon does by itself or for a
 /// client sends the key there.
 #[tokio::test]
@@ -187,8 +183,6 @@ async fn healthy(m: &Managed) -> bool {
     status(m).await["runtime"]["health"] == "healthy"
 }
 
-/// Verifies: REQ-SEC-009/AC1
-///
 /// Ownership is judged for as long as the key is sent: when it can no longer be told, the
 /// runtime is sent nothing until it can.
 #[tokio::test]
@@ -228,8 +222,6 @@ async fn a_runtime_whose_ownership_can_no_longer_be_told_gets_no_request() {
     assert_eq!(chat(&m).await, 200, "{}", m.d.log());
 }
 
-/// Verifies: REQ-SEC-009/AC1
-///
 /// A runtime that fails `/health` is judged too: a port that is another's ends it.
 #[tokio::test]
 async fn an_unhealthy_runtime_that_lost_its_port_is_ended() {

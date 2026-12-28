@@ -1108,15 +1108,19 @@ async fn a_promotion_finishes_when_the_client_leaves() {
             r#"{"candidate":"cand","target":"main"}"#,
         )
         .await;
-    // the open for writing returns when the daemon has opened the pipe for reading
-    let path = pipe.clone();
-    let writer =
-        tokio::task::spawn_blocking(move || std::fs::OpenOptions::new().write(true).open(path));
-    let mut writer = tokio::time::timeout(Duration::from_secs(20), writer)
-        .await
-        .expect("the records were never read")
-        .unwrap()
-        .unwrap();
+    // A non-blocking open for writing succeeds only once the daemon reads the pipe: no thread
+    // waits in the kernel, so a daemon that never reads fails the test instead of hanging it.
+    let mut open = std::fs::OpenOptions::new();
+    let nonblock = rustix::fs::OFlags::NONBLOCK.bits().cast_signed();
+    std::os::unix::fs::OpenOptionsExt::custom_flags(open.write(true), nonblock);
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut writer = loop {
+        if let Ok(f) = open.open(&pipe) {
+            break f;
+        }
+        assert!(Instant::now() < end, "never read:\n{}", w.d.log());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     call.leave().await;
     std::io::Write::write_all(&mut writer, b"{}").unwrap();
     drop(writer);

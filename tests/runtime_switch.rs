@@ -1388,8 +1388,6 @@ async fn apply_waits_until_the_model_is_ready() {
     assert!(out_json(&o)["message"].as_str().unwrap().contains("stop"));
 }
 
-/// Verifies: REQ-SEC-009/AC1
-///
 /// The runtime dies while a switch polls it for a model: the poll, which carries the key, ends
 /// with the runtime and not with the load budget.
 #[tokio::test]

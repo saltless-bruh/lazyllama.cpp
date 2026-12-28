@@ -192,7 +192,6 @@ impl Backend for LlamaCpp {
 mod tests {
     use super::{guard, named_group};
 
-    /// Verifies: REQ-SVC-002/AC1
     #[test]
     fn a_group_that_a_signal_would_widen_is_never_kept() {
         let line = |n: i32| format!("{}{n}", guard::GROUP_LINE);

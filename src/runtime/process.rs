@@ -97,7 +97,6 @@ mod tests {
             .collect()
     }
 
-    /// Verifies: REQ-SVC-002/AC1
     #[test]
     fn an_unclaimed_child_is_ended_and_reaped() {
         let child = Command::new("sleep").arg("30").spawn().unwrap();
@@ -110,7 +109,6 @@ mod tests {
         }
     }
 
-    /// Verifies: REQ-SVC-002/AC1
     #[tokio::test]
     async fn a_requester_that_gives_up_leaves_no_child() {
         let spawner = Spawner::start().unwrap();

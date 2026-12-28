@@ -90,8 +90,6 @@ async fn a_failed_hot_swap_to_the_resident_model_keeps_it_the_daemons_own() {
     assert!(ours.contains("A"), "A is still resident and still ours");
 }
 
-/// Verifies: REQ-SEC-009/AC1
-///
 /// The poll for the load carries the router key: it ends when the runtime stops being `Up`.
 #[tokio::test]
 async fn a_hot_swap_poll_ends_when_the_runtime_is_no_longer_up() {
