@@ -127,7 +127,7 @@ CR-19 · 2026-12-27 · affects: Appendix B (`RUNTIME_UNHEALTHY`), REQ-PRX-021 ·
 - **Proposal:** add "503: a helper that is not ready" to the Appendix B row. Or change the route to
   502 (one line and one test).
 - **Impact:** the status code of one answer. No requirement was edited.
-Status: OPEN
+Status: APPROVED (operator, 2026-12-28 — in session; option A, keep 503; applied as r2.13)
 
 CR-20 · 2026-12-27 · affects: §6 parameters, REQ-PRX-010, REQ-PRX-017, REQ-SEC (new limits) · found in: Phase 4 security review
 - **Problem:** three resource limits are missing, and no requirement orders them.
@@ -143,4 +143,4 @@ CR-20 · 2026-12-27 · affects: §6 parameters, REQ-PRX-010, REQ-PRX-017, REQ-SE
   client that does not read. Or accept the risk for a loopback service and record it.
 - **Impact:** a client that is above a limit is refused or closed. A paused client loses its answer
   after 300 s.
-Status: OPEN
+Status: APPROVED (operator, 2026-12-28 — in session; the four constants; applied as r2.13, implementation follows)

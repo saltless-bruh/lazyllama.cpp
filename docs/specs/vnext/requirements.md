@@ -1,6 +1,6 @@
 # LazyLlama vNext — Requirements Specification
 
-> **Spec:** `lazyllama-vnext` · **File:** `requirements.md` · **Revision:** r2.12 · **Date:** 2026-12-27
+> **Spec:** `lazyllama-vnext` · **File:** `requirements.md` · **Revision:** r2.13 · **Date:** 2026-12-28
 > **Baseline code:** `saltless-bruh/saltnitor` @ `c89f278` (`master`) · **Work branch:** `vnext`
 > **Sources:** **[BP]** `SALTNITOR_VNEXT_BLUEPRINT.md` · **[TP]** *Technical Proposal — Saltnitor Qwen MoE Runtime, Tuning Laboratory, and Remote Agent Server*
 > **Companion:** `tasks.md` — the work queue. This file is the contract every task is checked against.
@@ -225,7 +225,7 @@ Each defect must be re-verified in T0.3 before its fix (REQ-MIG-006).
 
 ## 6. Parameters and defaults
 
-ACs refer to these names. Values marked † are proposals (OQ-03/04) that the operator may revise before the gate that uses them. Changing a value is a spec change (REQ-DOC-007).
+ACs refer to these names. Values marked † are proposals (OQ-03/04) that the operator may revise before the gate that uses them. Changing a value is a spec change (REQ-DOC-007). Values marked ‡ are constants, not config keys *(r2.13, CR-20)*.
 
 | Parameter | Default | Used by |
 |---|---|---|
@@ -236,6 +236,10 @@ ACs refer to these names. Values marked † are proposals (OQ-03/04) that the op
 | `timeouts.connect_ms` / `first_byte_ms` / `idle_ms` | 5 000 / 600 000 / 120 000 | PRX-010 |
 | `timeouts.model_load_ms` / `health_probe_ms` | 300 000 / 2 000 | RT-009, RT-016 |
 | `max_body_bytes` | 33 554 432 (32 MiB) | PRX-017 |
+| `listener.max_connections` ‡ | 256 open connections | PRX-010 |
+| `listener.request_head_ms` ‡ | 10 000 (time to receive the request head) | PRX-010 |
+| `proxy.max_buffered_bytes` ‡ | 268 435 456 (256 MiB of request bodies in memory, all requests together; above it: 503 `MODEL_BUSY`) | PRX-017 |
+| `proxy.client_stall_ms` ‡ | 300 000 (a client that takes no response data for this time is disconnected) | PRX-010 |
 | `shutdown_grace_ms` | 30 000 | PRX-012 |
 | `process.term_grace_ms` | 5 000 | PROC-003 |
 | `queue.max_wait_ms` / `queue.max_len` | 600 000 / 64 | SCH-004 |
@@ -1664,7 +1668,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 | `RUNTIME_NOT_FOUND` | 503 | server_error | runtime executable missing |
 | `RUNTIME_CAPABILITY_MISSING` | 422 | invalid_request_error | profile needs an unsupported or unhonored feature |
 | `RUNTIME_START_FAILED` | 502 | server_error | runtime failed to start or become healthy |
-| `RUNTIME_UNHEALTHY` | 502 | server_error | runtime unhealthy or malformed upstream response |
+| `RUNTIME_UNHEALTHY` | 502; 503 for a helper that is not ready | server_error | runtime unhealthy or malformed upstream response; 503: the configured helper is not ready, so no upstream was asked *(r2.13, CR-19)* |
 | `UPSTREAM_TIMEOUT` | 504 | server_error | timeout before response headers |
 | `UPSTREAM_STREAM_ABORTED` | — (logged) | server_error | failure after headers were sent |
 | `GPU_OOM` | 503 | server_error | runtime OOM while serving this request |
@@ -1812,3 +1816,4 @@ Server-level flags (`--host`, `--port`, `--api-key`, `--models-max`, `--no-model
 | r2.10 | 2026-12-11 | CR-15 (operator-approved): project renamed Saltnitor → LazyLlama (repo `lazyllama.cpp`, binary `lazyllama`); DEC-15 and every product-owned path, env var, unit, file prefix and the spec ID (`lazyllama-vnext`) renamed in place; history (Appendix I, BD-*, baseline references, source file names, the `sk-saltnitor-2026` literal) kept. New REQ-MIG-008 (old-name fallback until v1.0); `tasks.md`: new T4.20. |
 | r2.11 | 2026-12-14 | CR-16 (operator-approved, option A): REQ-RT-008/AC1 kept; protected fixture `tests/fixtures/runtimes/fake-a/help.txt` gains the `--ubatch-size` line from the upstream 8cef8201a capture. CR-17 (operator-approved, option A): REQ-PROF-010/AC1 clarified — the model-file check applies to managed runtimes only; external mode does not judge model files. |
 | r2.12 | 2026-12-27 | CR-18 (operator-approved): OQ-02 rewritten from the capture of Codacus build 27c54b4bb: confirmed names, open names (`MOE_TRACE_OUT`, two env names) and the README-only source of the trace merge. No AC, REQ or ID changed. |
+| r2.13 | 2026-12-28 | CR-19 (operator-approved, option A): Appendix B `RUNTIME_UNHEALTHY` is 503 for a helper that is not ready, 502 otherwise. CR-20 (operator-approved): four §6 constants added: `listener.max_connections` 256, `listener.request_head_ms` 10 000, `proxy.max_buffered_bytes` 256 MiB, `proxy.client_stall_ms` 300 000. No AC, REQ or ID changed. |
