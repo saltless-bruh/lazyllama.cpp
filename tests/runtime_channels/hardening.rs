@@ -49,11 +49,10 @@ impl World {
 
     /// The runtime process of `bin`, not its guard.
     fn runtime_pid(&self, bin: &Path) -> u32 {
-        live_with_marker(&format!("{} ", bin.display()))
-            .iter()
-            .find(|p| !is_guard(p.pid))
+        self.tree(bin)
+            .into_iter()
+            .find(|&pid| !is_guard(pid))
             .unwrap()
-            .pid
     }
 }
 

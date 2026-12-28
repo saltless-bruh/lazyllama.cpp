@@ -7,11 +7,11 @@ mod common;
 mod hardening;
 
 use common::daemon_proc::{DaemonProc, ShortDir, free_port};
-use common::runtime_rig::{Gate, fake_bin, fake_nvidia_smi, first_line, live_with_marker};
+use common::runtime_rig::{Gate, cmdline, fake_bin, fake_nvidia_smi, first_line, live_with_marker};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -227,11 +227,18 @@ impl World {
         assert_eq!(code, 0, "{v}\n{}", self.d.log());
     }
 
-    /// The runtime's own processes and its guard.
+    /// The runtime's own processes and its guard. The daemon's `--help` and `--version` queries
+    /// of a build run the same executable, but they are not a runtime.
     fn tree(&self, bin: &Path) -> Vec<u32> {
-        live_with_marker(&format!("{} ", bin.display()))
+        let runs = format!("{} ", bin.display());
+        live_with_marker(&runs)
             .iter()
             .map(|p| p.pid)
+            // one read: a process that has just ended has no command line, and is not counted
+            .filter(|&pid| {
+                let line = cmdline(pid);
+                line.contains(&runs) && !is_query(&line, bin)
+            })
             .collect()
     }
 
@@ -317,6 +324,57 @@ impl World {
         assert!(msg.contains(says), "{msg}");
         assert_eq!(self.config_text(), before, "the config file changed");
         msg
+    }
+}
+
+/// Whether this command line is one of the daemon's queries of the build `bin`.
+fn is_query(line: &str, bin: &Path) -> bool {
+    ["--help", "--version"]
+        .iter()
+        .any(|flag| line == format!("{} {flag} ", bin.display()))
+}
+
+/// A build's help file that answers a reader only when the test says so.
+struct HeldHelp {
+    path: PathBuf,
+    text: Vec<u8>,
+    answered: Vec<u32>,
+}
+
+impl HeldHelp {
+    fn over(path: PathBuf) -> Self {
+        let text = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        HeldHelp {
+            path,
+            text,
+            answered: Vec::new(),
+        }
+    }
+
+    /// Answer the process `pid`, once, if it waits for the file. A FIFO opens for writing
+    /// without blocking only when a reader has it open.
+    fn answer(&mut self, pid: u32) {
+        if self.answered.contains(&pid) {
+            return;
+        }
+        let nonblocking = rustix::fs::OFlags::NONBLOCK.bits() as i32;
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(nonblocking)
+            .open(&self.path);
+        if let Ok(mut writer) = writer {
+            // the text is smaller than a pipe's buffer
+            writer.write_all(&self.text).unwrap();
+            self.answered.push(pid);
+        }
     }
 }
 
@@ -431,6 +489,8 @@ async fn the_record_holds_no_secret() {
 /// Verifies: REQ-RT-012/AC1
 ///
 /// One runtime tree at a time: while the candidate runs, no process of the main runtime does.
+/// The daemon asks the candidate for its help before it stops the main runtime, and that query
+/// is no second tree, however long it takes: here it is held until the test has seen it.
 #[tokio::test]
 async fn validation_never_runs_two_runtime_trees() {
     let slow = chat_fault("kind = \"chunks\"\nitems = [\"a\", \"b\", \"c\"]\ndelay_ms = 400");
@@ -440,10 +500,16 @@ async fn validation_never_runs_two_runtime_trees() {
     })
     .await;
     w.apply_p1();
+    let mut help = HeldHelp::over(w.dir.0.join("help-cand.txt"));
     let mut child = w.spawn_cli(&["runtime", "validate", "cand", "--json"]);
     let (mut samples_cand, end) = (0, Instant::now() + Duration::from_secs(60));
+    let mut queries_beside_main = 0;
+    let cand = format!("{} ", w.cand_bin().display());
     while child.try_wait().unwrap().is_none() {
         assert!(Instant::now() < end, "validate never ended\n{}", w.d.log());
+        // the processes of the candidate that may be answered in this turn. They are listed
+        // before the trees are read, so a query is still held when the trees are judged.
+        let waiting = live_with_marker(&cand);
         let (m, c) = (w.tree(&w.main_bin()), w.tree(&w.cand_bin()));
         // read the main tree again: the two reads are not one instant
         if !c.is_empty() {
@@ -455,9 +521,24 @@ async fn validation_never_runs_two_runtime_trees() {
                 "two runtime trees: main {m:?}, candidate {c:?}"
             );
         }
+        // the queries, then the candidate's own server
+        for p in waiting {
+            let line = cmdline(p.pid);
+            if !line.starts_with(&cand) {
+                continue;
+            }
+            if is_query(&line, &w.cand_bin()) && !m.is_empty() {
+                queries_beside_main += 1;
+            }
+            help.answer(p.pid);
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(samples_cand > 0, "the candidate was never seen");
+    assert!(
+        queries_beside_main > 0,
+        "no query ran beside the main runtime"
+    );
     w.restored().await;
 }
 
