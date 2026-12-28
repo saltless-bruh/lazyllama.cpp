@@ -11,7 +11,7 @@ use crate::model::params;
 use std::collections::BTreeMap;
 
 /// Why the `[*]` key `key` is a sampler key, under any spelling or env name of the help.
-fn sampler_key(key: &str, caps: &CapabilitySet) -> Option<String> {
+pub fn sampler_key(key: &str, caps: &CapabilitySet) -> Option<String> {
     let listed = caps.preset_key(key).map(|k| k.listed.as_str());
     (params::is_sampler_key(key) || listed.is_some_and(params::is_sampler_key))
         .then(|| SAMPLER_IGNORED.to_string())

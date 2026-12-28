@@ -1288,6 +1288,11 @@ fn a_v1_profile_with_a_sampler_key_stays_usable_in_router_mode() {
 
 /// A v2 config over a fake runtime with the help of `fixture`, its profile with a sampler.
 fn check_site(help: &str) -> Site {
+    check_site_with(help, "", "extra_args = [\"--temp\", \"0.7\"]\n")
+}
+
+fn check_site_with(help: &str, runtime_keys: &str, profile_keys: &str) -> Site {
+    let (runtime_keys, profile_keys) = (runtime_keys.to_string(), profile_keys.to_string());
     let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/runtimes");
     let server = common::runtime_rig::fake_bin().display().to_string();
     let help = help.to_string();
@@ -1298,9 +1303,8 @@ fn check_site(help: &str) -> Site {
                  [security]\nrequire_auth = false\n\n\
                  [runtimes.r]\ntype = \"llama.cpp\"\nserver = \"{server}\"\n\
                  env = {{ FAKE_HELP_FIXTURE = \"{help}\", \
-                 FAKE_VERSION_FIXTURE = \"{fixtures}/fake-a/version.txt\" }}\n\n\
-                 [profiles.S]\nruntime = \"r\"\nmodel = \"/m/s.gguf\"\n\
-                 extra_args = [\"--temp\", \"0.7\"]\n"
+                 FAKE_VERSION_FIXTURE = \"{fixtures}/fake-a/version.txt\" }}\n{runtime_keys}\n\
+                 [profiles.S]\nruntime = \"r\"\nmodel = \"/m/s.gguf\"\n{profile_keys}"
             )
         },
         "",
@@ -1339,6 +1343,37 @@ fn config_check_accepts_a_sampler_flag_without_a_router() {
     );
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{said}");
+}
+
+/// Verifies: REQ-RT-008/AC3
+///
+/// `config check` judges the runtime's `preset_globals` as a start does: a sampler key, under
+/// its plain or env name, is refused. A key that only is not listed passes, as at start.
+#[test]
+fn config_check_refuses_a_sampler_preset_global_as_a_start_does() {
+    let help = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/runtimes/upstream/8cef8201a/help.txt"
+    );
+    let check = |key: &str| {
+        let globals = format!("preset_globals = {{ {key} = \"3\" }}\n");
+        let out = cli(&check_site_with(help, &globals, ""), &["config", "check"]);
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    for key in ["temp", "LLAMA_ARG_TOP_K"] {
+        let (code, said) = check(key);
+        assert_eq!(code, Some(2), "{key}: {said}");
+        for part in ["runtimes.r.preset_globals", key, "sampler"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    }
+    for key in ["ngl", "no-such-key"] {
+        let (code, said) = check(key);
+        assert_eq!(code, Some(0), "{key}: {said}");
+    }
 }
 
 // ------------------------------------------------------------------ [*] keys (I-4)

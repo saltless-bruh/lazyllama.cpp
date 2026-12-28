@@ -35,7 +35,7 @@ command stops quietly with exit 0. Any other write error (for example a full dis
 |---|---|---|
 | `lazyllama daemon [--allow-root]` | — | runs the daemon (see `docs/operations.md`) |
 | `lazyllama tui` | socket/loopback + `/admin/events` | — |
-| `lazyllama config check` | none (starts nothing) | `{"valid", "path", "source", "config"}`; secrets are `"***"` |
+| `lazyllama config check` | none (see [config check](#config-check)) | `{"valid", "path", "source", "config"}`; secrets are `"***"` |
 | `lazyllama config migrate [--router-ini PATH]` | none (rewrites the config file) | `{"migrated", "backup", "router_ini_backup", "notes"}`; refusals exit 2 and write nothing |
 | `lazyllama config reload` | `POST /admin/config/reload` | `{"ok", "revision", "pending_restart"}`; an invalid new config exits 2 (`{"error":"CONFIG_INVALID","message"}`) and the daemon keeps the running config |
 | `lazyllama status` | `GET /v1/status` | the status object: `daemon_state`, `version`, `api_version`, `runtime{id, mode, commit, binary_hash_prefix, unknown_reason, health}` (from facts the daemon already has: the last started runtime, or in external mode the last probe of the configured binary, then with `note`; a `note` also says when the last started runtime does not run now; status never probes; `unknown_reason` says why a value is null, without host paths, and `runtime list` has the detail), `resident{profile, unit_state, since}` (`profile` and `since` are null while nothing is shown to be resident: after the runtime stopped, crashed, restarted or was switched, and after a load that failed and left the old model unloaded; `/admin/events` then sends `active_model` with `profile: null`), `telemetry{vram_used_mb, vram_total_mb, ram_used_gb, ram_total_gb, gpu_util_pct}`, `startup_residency`, `tasks[{name, state, restarts, last_error}]`, `unavailable[{id, code, reason}]` (profiles that cannot be used: `MODEL_NOT_FOUND`, `RUNTIME_NOT_FOUND`; an empty list when all are usable), plus `config{revision, pending_restart, last_error}` and the v0.2 fields. When `daemon.fallback_profile` is set and not marked stable, `fallback_warning{profile, stable: false, reason}` names it, and the text output has one `warning:` line. A profile is marked stable only by the record of a completed validation workload, never by a load. `runtime validate` does not set the mark. This version cannot set it yet, so each configured fallback profile is warned about and no action is needed |
@@ -53,6 +53,14 @@ command stops quietly with exit 0. Any other write error (for example a full dis
 | `lazyllama process list` | `GET /admin/processes` | `[{"pid","name","memory_bytes","gpu_memory_bytes","gpu_memory_reason","command","start_time_ticks","uid"}]` |
 | `lazyllama process term <pid>` | `POST /admin/processes/<pid>/term` | `{"accepted", "result"}` |
 | `lazyllama process kill <pid> --yes` | `POST /admin/processes/<pid>/kill` | as above |
+
+## config check
+
+`config check` needs no daemon and starts none. It does run the configured `llama-server` with
+`--help` and `--version` (hermetic env, bounded by a timeout), for a v2 file only, when a setting
+needs them to be judged: a sampler flag in a profile's `extra_args`, or any key in a runtime's
+`preset_globals`. It loads no model and opens no port. A sampler setting is refused for a router,
+as a start refuses it. A runtime that cannot be probed is judged as a router.
 
 ## Admin routes of the TUI screens
 

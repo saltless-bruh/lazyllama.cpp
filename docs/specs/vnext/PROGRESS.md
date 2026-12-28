@@ -118,3 +118,4 @@ One line per completed task (Appendix A format): `date · task · sha · DONE|BL
 2026-12-28 · P4 · T4.7 · (this commit) · DONE · final review minors 2, 5-9: the healthy runtime's API is probed once and listed; the wrong-key probe value is fixed; CHANGELOG, operations, cli, upgrade and examples match v2
 2026-12-28 · P4 · T4.9 · (this commit) · DONE · final review I-4 corrected: a start refuses only the sampler and turbo keys of `preset_globals`; unlisted keys are reported by `config migrate` (the G4 acceptance site needs them to start); the crash test no longer uses a path that the daemon now calls
 2026-12-28 · P4 · T4.10 · (this commit) · DONE · re-review R-1: the other-runtime check is repeated after the wait, on the config that is current then
+2026-12-28 · P4 · T4.9 · (this commit) · DONE · re-review R-4, R-2: `config check` refuses sampler keys of `preset_globals`; docs say what it runs

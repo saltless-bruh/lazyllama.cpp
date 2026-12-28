@@ -78,21 +78,41 @@ pub async fn run(flag: Option<&Path>, json_out: bool) -> Exit {
     Exit::Ok
 }
 
-/// A sampler flag in `extra_args` is refused for a router, which ignores it
-/// (REQ-RT-008/AC3). A runtime whose `--help` shows no router takes it on its command line;
-/// one that cannot be probed is judged as a router.
+/// A sampler setting is refused for a router, which ignores it (REQ-RT-008/AC3): as a flag
+/// in a profile's `extra_args` and as a key of a runtime's `preset_globals`. A runtime whose
+/// `--help` shows no router takes it on its command line; one that cannot be probed is judged
+/// as a router.
 async fn check_samplers(cfg: &ConfigV2, path: &Path) -> Result<(), Box<config::ConfigError>> {
+    let refused = |at: String, what: &str, found: &str| {
+        Box::new(config::ConfigError::at(
+            path,
+            &at,
+            &format!("no sampler {what}: {}", validate::SAMPLER_IGNORED),
+            found.to_string(),
+        ))
+    };
     for (id, p) in &cfg.profiles {
         let Some(flag) = validate::sampler_flags(&p.extra_args).first().copied() else {
             continue;
         };
         if has_router(cfg, &p.runtime).await {
-            return Err(Box::new(config::ConfigError::at(
-                path,
-                &format!("profiles.{id}.extra_args"),
-                &format!("no sampler flag: {}", validate::SAMPLER_IGNORED),
-                flag.to_string(),
-            )));
+            return Err(refused(format!("profiles.{id}.extra_args"), "flag", flag));
+        }
+    }
+    for (id, def) in cfg
+        .runtimes
+        .iter()
+        .filter(|(_, d)| !d.preset_globals.is_empty())
+    {
+        // the help names the env spellings of a key
+        let caps = match probed(cfg, id).await {
+            Ok(caps) if !caps.has("native_router") => continue,
+            Ok(caps) => caps,
+            Err(_) => CapabilitySet::default(),
+        };
+        let keys = &mut def.preset_globals.keys();
+        if let Some(key) = keys.find(|k| validate::sampler_key(k, &caps).is_some()) {
+            return Err(refused(format!("runtimes.{id}.preset_globals"), "key", key));
         }
     }
     Ok(())

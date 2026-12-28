@@ -46,6 +46,7 @@ All notable changes to this project are documented here. The format follows
 - A sampler key in `router.ini` (`temp`, `top-p`, ...) no longer stops the runtime after
   `config migrate`: the migration drops it with a note, a v1 file in memory keeps serving the
   profile, and `config check` refuses a sampler flag of a profile on a router runtime.
+- `config check` refuses a sampler key in `preset_globals` of a v2 file, as a start does.
 - A config reload while a request waited to switch the env group could make that request change
   the runtime. It is refused now.
 - A sampler key in `preset_globals` no longer reaches the router: the start is refused and

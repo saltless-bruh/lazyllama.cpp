@@ -12,7 +12,7 @@ use super::resolved::{self, ResolveError, ResolvedArgs, resolve_args_with};
 use crate::config::{Check, Profile, RuntimeDef, Unavailable};
 use crate::model::params::{self, FlagSpec, OffValue, ParamSpec};
 use settings::{check_values, extra_pairs, refused_value};
-pub use settings::{refused_key, runtime_settings};
+pub use settings::{refused_key, runtime_settings, sampler_key};
 use std::collections::BTreeSet;
 
 /// Where the arguments of a profile go.
