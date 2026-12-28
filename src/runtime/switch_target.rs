@@ -128,6 +128,8 @@ pub(super) async fn prepare_for_request(
     i: &Arc<Instances>,
     id: &str,
 ) -> Result<Prepared, SwitchError> {
+    // here too, not only before the wait: a reload may have moved the profile meanwhile
+    i.refuse_other_runtime(id).await?;
     let mut prepared = prepare_profile(i, id).await?;
     prepared.request = Request::Client(id.to_string());
     prepared.target.load = None;

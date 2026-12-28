@@ -2929,3 +2929,40 @@ async fn a_failed_api_probe_is_only_a_log_line() {
     assert!(w.d.log().contains("API probe"), "{}", w.d.log());
     assert_eq!(w.status().await["daemon_state"], "READY", "{}", w.d.log());
 }
+
+/// The runtime is checked again after the wait: a reload meanwhile may have moved the profile
+/// to another runtime, and a request never changes the runtime.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_during_the_wait_cannot_make_a_request_change_the_runtime() {
+    let gate = Gate::new();
+    let w = world_full(&gate.scenario(), "", &slow_chat(8, 600)).await;
+    let stream = start_stream(&w).await;
+    let starts = w.starts1();
+    let ensure = w.ensure_answer("E1");
+    tokio::pin!(ensure);
+    let early = tokio::time::timeout(Duration::from_millis(1500), &mut ensure).await;
+    assert!(early.is_err(), "it did not wait: {early:?}");
+    let path = w.d.config_path();
+    let cfg = std::fs::read_to_string(&path).unwrap();
+    let moved = cfg.replacen(
+        "[profiles.E1]\nruntime = \"r1\"",
+        "[profiles.E1]\nruntime = \"r2\"",
+        1,
+    );
+    assert_ne!(moved, cfg, "{cfg}");
+    std::fs::write(&path, moved).unwrap();
+    assert_eq!(w.cli(&["config", "reload"]).status.code(), Some(0));
+    gate.release();
+    let (code, v) = ensure.await;
+    assert_eq!(code, 404, "{v}\n{}", w.d.log());
+    assert!(v.to_string().contains("lazyllama profile apply E1"), "{v}");
+    let (text, failed) = stream.await.unwrap();
+    assert!(!failed && text.contains("[DONE]"), "{text}");
+    assert_eq!(w.starts1(), starts, "the runtime was restarted");
+    let other = w.record1.with_file_name("r2.jsonl");
+    let other = std::fs::read_to_string(other).unwrap_or_default();
+    assert!(!other.contains("\"kind\":\"argv\""), "r2 was started");
+    assert_eq!(w.status().await["runtime"]["id"], "r1");
+    assert_eq!(w.chat("M1").await, 200, "{}", w.d.log());
+    assert_eq!(w.starts1(), starts, "the runtime was restarted");
+}

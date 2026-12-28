@@ -18,17 +18,11 @@ impl Instances {
         if self.main_cfg.router_ini.is_some() {
             return Ok(None);
         }
+        self.refuse_other_runtime(id).await?;
         let cfg = self.config();
         let (Some(p), Some(current)) = (cfg.profiles.get(id), self.current_unit().await) else {
             return Ok(None);
         };
-        if p.runtime != current.runtime {
-            return Err(SwitchError::OtherRuntime {
-                profile: id.to_string(),
-                runtime: p.runtime.clone(),
-                active: current.runtime,
-            });
-        }
         let unit = self
             .unit_for(&p.runtime, Some(id))
             .map_err(super::switch_target::refuse)?;
@@ -36,5 +30,22 @@ impl Instances {
             return Ok(None);
         }
         prepare_for_request(self, id).await.map(Some)
+    }
+
+    /// A client's request never changes the runtime that the operator chose: `id` of another
+    /// runtime than the running one is an error. Judged by the config that is current now.
+    pub(super) async fn refuse_other_runtime(&self, id: &str) -> Result<(), SwitchError> {
+        let cfg = self.config();
+        let (Some(p), Some(current)) = (cfg.profiles.get(id), self.current_unit().await) else {
+            return Ok(());
+        };
+        if p.runtime == current.runtime {
+            return Ok(());
+        }
+        Err(SwitchError::OtherRuntime {
+            profile: id.to_string(),
+            runtime: p.runtime.clone(),
+            active: current.runtime,
+        })
     }
 }
