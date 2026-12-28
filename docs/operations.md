@@ -221,6 +221,23 @@ file as `<file>.bak`. Then:
 The tuner is read-only for a v1 config (run `lazyllama config migrate` first), in external mode,
 and when the config names your own `router_ini`.
 
+## Limits
+
+These are fixed values, not config keys. The TCP listener (`127.0.0.1:<port>`) has the first two.
+The Unix socket has neither, so an operator can reach `/admin` when the TCP listener is full.
+
+| Limit | Value | What the client sees |
+|---|---|---|
+| Open TCP connections | 256 | A further connection is not accepted: it waits in the kernel backlog until one closes. |
+| Time to receive a request head | 10 s | The connection is closed, without an answer. |
+
+The head time also closes a kept-alive connection on which no next request starts within 10 s of
+the last answer. A client with a connection pool then opens a new connection. It does not limit
+an answer: a stream or a long load is not cut.
+
+The TCP listener speaks HTTP/1 only. Earlier builds also answered HTTP/2 without TLS
+("prior knowledge"), which the head time would not limit.
+
 ## Reloading the config
 
 `lazyllama config reload`, SIGHUP (`kill -HUP <daemon pid>`) and

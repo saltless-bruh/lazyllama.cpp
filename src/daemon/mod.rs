@@ -16,10 +16,12 @@ pub mod server;
 pub mod shutdown;
 pub mod state;
 pub mod tasks;
+mod tcp_server;
 pub mod token;
 pub mod wire;
 
 use crate::cli::{Cli, Exit};
+use crate::config::{MAX_CONNECTIONS, REQUEST_HEAD_MS};
 use crate::events::Event;
 use crate::proxy::keys::KeyStore;
 use crate::runtime;
@@ -28,6 +30,7 @@ use server::{HostFacts, RuntimeModeName, Shared, hub};
 use state::Input;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tasks::supervise;
 use tokio::sync::mpsc;
 
@@ -232,13 +235,8 @@ async fn serve(
     let tcp_app = app.clone();
     let (rx1, d1) = (stop_rx.clone(), done_tx.clone());
     let proxy = tokio::spawn(async move {
-        // ignored: serve returns when drained or when the listener fails; the watcher reports the latter
-        let _ = axum::serve(
-            listener,
-            tcp_app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(shutdown::stopped(rx1))
-        .await;
+        let head_time = Duration::from_millis(REQUEST_HEAD_MS);
+        tcp_server::serve(listener, tcp_app, MAX_CONNECTIONS, head_time, rx1).await;
         let _ = d1.send(()).await;
     });
     tasks::watch_once(shared.tasks.clone(), "proxy", tx.clone(), proxy);

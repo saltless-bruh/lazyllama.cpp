@@ -1421,6 +1421,8 @@ dependencies = [
  "clap",
  "crossterm",
  "fake-llama-server",
+ "hyper",
+ "hyper-util",
  "insta",
  "jiff",
  "portable-pty",

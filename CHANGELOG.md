@@ -23,6 +23,10 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- The TCP listener holds at most 256 open connections, and closes a connection whose request head
+  does not arrive within 10 s, a kept-alive idle one too. Before, a local process without a key
+  could use every file descriptor. The listener now speaks HTTP/1 only (HTTP/2 without TLS is no
+  longer answered). The Unix socket is not limited.
 - CI refuses an `unsafe` block without a `SAFETY:` comment.
 - Router presets and the promotion note are written off the daemon's async workers, so a slow
   disk does not stall proxied streams. A change that is stopped still waits for its write before

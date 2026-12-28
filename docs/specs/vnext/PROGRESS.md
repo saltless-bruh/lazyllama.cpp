@@ -101,3 +101,4 @@ One line per completed task (Appendix A format): `date · task · sha · DONE|BL
 2026-12-28 · P4 · T4.5 · (this commit) · DONE · security fix B (static review findings): presets and the promotion note are synced off the async workers; a dropped wait still ends after the write (it blocks its thread for that time)
 2026-12-28 · P4 · T4.18 · (this commit) · DONE · security fix B (static review findings): a daemon stop ends an in-flight helper probe and its process group; a daemon killed by SIGKILL during a probe is not covered
 2026-12-28 · P2 · T2.4 · (this commit) · DONE · rest of security fix B: the port audit reads the expected processes before `ss` runs, and reads `/proc` on a blocking thread
+2026-12-28 · P1 · T1.12 · (this commit) · DONE · security fix C (CR-20): the TCP listener has its own accept loop with a cap of 256 open connections and a 10 s request-head time (HTTP/1 only); the Unix socket is not limited

@@ -23,6 +23,8 @@ sha2 = "0.10"   # T4.4 (REQ-RT-021, REQ-PROF-009): SHA-256 of the effective env 
 
 # --- added for the headless control API (control_api.rs) ---
 axum = "0.8"            # default features include json + tokio + query (all needed)
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }   # T1.12 (REQ-PRX-010, CR-20): axum::serve has no time limit for a request head; MIT, already locked through axum
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }   # T1.12: TokioIo, TokioTimer and the tower adapter for that server; MIT, already locked through axum
 tokio-stream = { version = "0.1", features = ["time", "sync"] }    # ReceiverStream + StreamExt for the /v1/ensure/stream SSE body; sync: BroadcastStream for /admin/events (T3.4)
 subtle = "2"            # constant-time token comparison (REQ-SEC-004); BSD-3-Clause
 uuid = { version = "1", features = ["v7"] }   # request IDs, REQ-PRX-009; MIT/Apache-2.0
