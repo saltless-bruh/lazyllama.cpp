@@ -1,7 +1,7 @@
 //! The server of the loopback TCP listener: a cap on open connections and a time limit for each
 //! request head (§6 `listener.*`, CR-20). HTTP/1 only: the limits are hyper's HTTP/1 ones. It
-//! also closes the connection of an answer whose client stopped reading (`ClientCut`).
-use crate::proxy::ClientCut;
+//! also closes the connection of a client that takes no data (`StallGuard`, `ClientCut`).
+use crate::proxy::{ClientCut, ConnectionSignals};
 use axum::Router;
 use axum::extract::ConnectInfo;
 use axum::serve::Listener;
@@ -9,12 +9,17 @@ use hyper::server::conn::http1;
 use hyper::service::{Service, service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use std::io::{self, IoSlice};
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::time::Sleep;
 
 /// Serve `app` on `listener` until `stop` is set, then until the last connection has closed.
 /// Above `max_connections` nothing is accepted: clients wait in the backlog of the kernel.
@@ -23,6 +28,7 @@ pub(crate) async fn serve(
     app: Router,
     max_connections: usize,
     head_time: Duration,
+    stall_time: Duration,
     stop: watch::Receiver<bool>,
 ) {
     let slots = Arc::new(Semaphore::new(max_connections));
@@ -45,6 +51,7 @@ pub(crate) async fn serve(
             io,
             peer,
             head_time,
+            stall_time,
             stop: stop.clone(),
         };
         let held = (slot, watched.clone());
@@ -59,6 +66,7 @@ struct Connection {
     io: TcpStream,
     peer: SocketAddr,
     head_time: Duration,
+    stall_time: Duration,
     stop: watch::Receiver<bool>,
 }
 
@@ -69,9 +77,8 @@ impl Connection {
         let asked = Arc::new(AtomicBool::new(false));
         let asks = asked.clone();
         let app = TowerToHyperService::new(app);
-        // an answer whose client stopped reading asks for the close (see `ClientCut`)
-        let cut = Arc::new(Notify::new());
-        let wire = cut.clone();
+        let signals = Arc::new(ConnectionSignals::default());
+        let wire = signals.clone();
         let service = service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
             asks.store(true, Ordering::SeqCst);
             req.extensions_mut().insert(ConnectInfo(peer));
@@ -86,17 +93,23 @@ impl Connection {
                 answer
             }
         });
+        let io = StallGuard {
+            io: self.io,
+            stall_time: self.stall_time,
+            waiting: None,
+            signals: signals.clone(),
+        };
         let mut conn = std::pin::pin!(
             http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(self.head_time)
-                .serve_connection(TokioIo::new(self.io), service)
+                .serve_connection(TokioIo::new(io), service)
         );
         // ignored (both): the error of one connection (a reset, a head that was too slow) has no
         // one to go to; hyper has already closed it
         tokio::select! {
             _ = conn.as_mut() => {}
-            () = cut.notified() => {}
+            () = signals.cut.notified() => {}
             () = super::shutdown::stopped(self.stop) => {
                 // hyper counts a connection without a first head as busy and would wait the
                 // head time for it: nothing is in flight there, so it is dropped
@@ -104,12 +117,88 @@ impl Connection {
                     conn.as_mut().graceful_shutdown();
                     tokio::select! {
                         _ = conn => {}
-                        () = cut.notified() => {}
+                        () = signals.cut.notified() => {}
                     }
                 }
             }
         }
         drop(held);
+    }
+}
+
+/// The socket of a connection, with a limit on the wait for a client that takes no data (§6
+/// `proxy.client_stall_ms`). The wait starts when a write is `Pending` and ends with the next
+/// progress, so a connection with nothing to send never waits. At the limit the write fails,
+/// hyper gives the connection up, and the socket is reset: what has arrived cannot pass for a
+/// whole answer, whatever its framing.
+struct StallGuard {
+    io: TcpStream,
+    stall_time: Duration,
+    waiting: Option<Pin<Box<Sleep>>>,
+    signals: Arc<ConnectionSignals>,
+}
+
+impl StallGuard {
+    fn watch<T>(&mut self, cx: &mut Context<'_>, step: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+        if step.is_ready() {
+            self.waiting = None;
+            return step;
+        }
+        let stall_time = self.stall_time;
+        let waiting = self
+            .waiting
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(stall_time)));
+        if waiting.as_mut().poll(cx).is_pending() {
+            return Poll::Pending;
+        }
+        // before the failure: it leads to the drop of the body, where the relay asks
+        self.signals.write_stalled.store(true, Ordering::SeqCst);
+        // ignored: without it the close is an orderly one, and the connection ends all the same
+        let _ = self.io.set_zero_linger();
+        Poll::Ready(Err(io::ErrorKind::TimedOut.into()))
+    }
+}
+
+impl AsyncRead for StallGuard {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for StallGuard {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let step = Pin::new(&mut self.io).poll_write(cx, buf);
+        self.watch(cx, step)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let step = Pin::new(&mut self.io).poll_write_vectored(cx, bufs);
+        self.watch(cx, step)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let step = Pin::new(&mut self.io).poll_flush(cx);
+        self.watch(cx, step)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
     }
 }
 
@@ -138,12 +227,25 @@ mod tests {
         release: Arc<Notify>,
     }
 
+    /// An answer far larger than the socket buffers, whole in the server's memory.
+    const HUGE: usize = 32 << 20;
+
     async fn rig(max_connections: usize, head_time: Duration) -> Rig {
+        rig_stall(max_connections, head_time, NEVER, Router::new()).await
+    }
+
+    async fn rig_stall(
+        max_connections: usize,
+        head_time: Duration,
+        stall_time: Duration,
+        extra: Router,
+    ) -> Rig {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (began, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
         let (b, r) = (began.clone(), release.clone());
-        let app = Router::new()
+        let app = extra
+            .route("/huge", get(|| async { vec![b'x'; HUGE] }))
             .route(
                 "/peer",
                 get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move { peer.to_string() }),
@@ -157,7 +259,14 @@ mod tests {
                 }),
             );
         let (stop, stopping) = watch::channel(false);
-        let server = tokio::spawn(serve(listener, app, max_connections, head_time, stopping));
+        let server = tokio::spawn(serve(
+            listener,
+            app,
+            max_connections,
+            head_time,
+            stall_time,
+            stopping,
+        ));
         Rig {
             addr,
             stop,
@@ -298,5 +407,104 @@ mod tests {
             .unwrap();
         let answer = client.get(format!("http://{}/peer", rig.addr)).send().await;
         assert!(answer.is_err(), "{answer:?}");
+    }
+
+    /// A second client of a server with a cap of 1: answered only once the first one's
+    /// connection is gone.
+    async fn second_is_served(rig: &Rig) {
+        let mut second = send(rig, &request("/peer")).await;
+        let me = second.local_addr().unwrap().to_string();
+        answer(&mut second, &me).await;
+    }
+
+    /// A finished answer that its client never reads. The head time, which hyper starts as soon
+    /// as the answer is buffered, does not end it either.
+    #[tokio::test]
+    async fn a_client_that_reads_nothing_of_a_finished_answer_is_cut_off() {
+        for head_time in [NEVER, Duration::from_millis(100)] {
+            let rig = rig_stall(1, head_time, Duration::from_millis(500), Router::new()).await;
+            let mut silent = send(&rig, &request("/huge")).await;
+            second_is_served(&rig).await;
+            // a reset, so that no framing can take what has arrived for the whole answer
+            let mut got = Vec::new();
+            let read = tokio::time::timeout(GUARD, silent.read_to_end(&mut got)).await;
+            assert!(read.unwrap().is_err(), "{head_time:?}: {} bytes", got.len());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_client_that_still_reads_gets_the_whole_answer() {
+        let rig = rig_stall(1, NEVER, Duration::from_secs(1), Router::new()).await;
+        let mut slow = send(
+            &rig,
+            "GET /huge HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let mut piece = vec![0u8; 2 << 20];
+        let mut got = 0;
+        // about 16 pieces 200 ms apart: far longer than the stall time in all
+        loop {
+            let mut filled = 0;
+            while filled < piece.len() {
+                let n = slow.read(&mut piece[filled..]).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+            }
+            got += filled;
+            if filled < piece.len() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert!(got > HUGE, "cut off after {got} bytes");
+    }
+
+    /// The daemon's own event stream with nothing to say has no write that waits.
+    #[tokio::test]
+    async fn a_silent_event_stream_stays_past_the_stall_time() {
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let feed = events.clone();
+        let route = Router::new().route(
+            "/events",
+            get(move || async move { crate::daemon::events::sse(feed.subscribe(), || false) }),
+        );
+        let rig = rig_stall(2, NEVER, Duration::from_millis(200), route).await;
+        let mut client = send(&rig, &request("/events")).await;
+        answer(&mut client, "\r\n\r\n").await;
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        events
+            .send(crate::daemon::wire::WireEvent::Log {
+                line: "still here".into(),
+            })
+            .unwrap();
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 256];
+        while !String::from_utf8_lossy(&seen).contains("still here") {
+            let n = tokio::time::timeout(GUARD, client.read(&mut buf))
+                .await
+                .expect("no event")
+                .unwrap();
+            assert!(n > 0, "closed");
+            seen.extend_from_slice(&buf[..n]);
+        }
+    }
+
+    #[tokio::test]
+    async fn vectored_writes_stay_vectored() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let io = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let vectored = io.is_write_vectored();
+        let guard = StallGuard {
+            io,
+            stall_time: NEVER,
+            waiting: None,
+            signals: Arc::default(),
+        };
+        assert!(vectored);
+        assert_eq!(guard.is_write_vectored(), vectored);
     }
 }

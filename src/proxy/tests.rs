@@ -966,26 +966,40 @@ fn the_daemons_stall_time_is_the_fixed_limit() {
     assert_eq!(api.unwrap().client_stall, fixed);
 }
 
-/// The daemon's server and app. A change that does not force waits for the slot, goes on once
-/// the silent client is given up, and the client's connection is closed with the answer unfinished.
-#[tokio::test]
-async fn a_client_that_stops_reading_loses_its_slot_and_its_connection() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+/// The daemon's server and app over the fake runtime, with a client that asks for the huge
+/// answer and reads nothing of it. The cap of the server is 1.
+struct Silent {
+    client: tokio::net::TcpStream,
+    addr: std::net::SocketAddr,
+    flight: Arc<InFlight>,
+    events: mpsc::Receiver<Event>,
+    _stop: tokio::sync::watch::Sender<bool>,
+    _fake: fake_llama_server::Handle,
+}
+
+/// `relay_stall` is the time of the pump, `write_stall` the one of the socket.
+async fn silent_client(relay_stall: Duration, write_stall: Duration) -> Silent {
+    use tokio::io::AsyncWriteExt;
     let fake = fake_llama_server::spawn(huge_answer()).await;
-    let (tx, mut events) = mpsc::channel(256);
+    let (tx, events) = mpsc::channel(256);
     let profiles = [("A".to_string(), fits())].into_iter().collect();
     let flight = InFlight::new();
     let mut api = ControlApi::new(profiles, fake.base_url(), None, None, 0.0, 0.0, tx)
         .unwrap()
         .gate(Arc::default(), flight.clone());
-    api.client_stall = Duration::from_millis(500);
+    api.client_stall = relay_stall;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = app(Arc::new(api)).unwrap();
-    let (_stop, stopping) = tokio::sync::watch::channel(false);
+    let (stop, stopping) = tokio::sync::watch::channel(false);
     let long = Duration::from_secs(60);
     tokio::spawn(crate::daemon::tcp_server::serve(
-        listener, app, 1, long, stopping,
+        listener,
+        app,
+        1,
+        long,
+        write_stall,
+        stopping,
     ));
 
     let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -996,38 +1010,82 @@ async fn a_client_that_stops_reading_loses_its_slot_and_its_connection() {
     );
     client.write_all(request.as_bytes()).await.unwrap();
     until(|| flight.active() == 1).await;
-    tokio::time::timeout(Duration::from_secs(30), flight.wait_idle())
-        .await
-        .expect("the slot is still held");
-    let aborted = async {
-        while let Some(event) = events.recv().await {
+    Silent {
+        client,
+        addr,
+        flight,
+        events,
+        _stop: stop,
+        _fake: fake,
+    }
+}
+
+impl Silent {
+    /// The slot comes back and the connection goes, while the client has not read a byte.
+    async fn is_cut_off(&self) {
+        tokio::time::timeout(Duration::from_secs(20), self.flight.wait_idle())
+            .await
+            .expect("the slot is still held");
+        let second = reqwest::get(format!("http://{}/healthz", self.addr));
+        let second = tokio::time::timeout(Duration::from_secs(20), second).await;
+        let second = second.expect("the connection is still held").unwrap();
+        assert_eq!(second.status(), 200);
+    }
+
+    /// What the client finds when it reads at last is not a complete answer.
+    async fn finds_no_complete_answer(&mut self) {
+        use tokio::io::AsyncReadExt;
+        let mut got = Vec::new();
+        // a reset is a close as well
+        let _ = tokio::time::timeout(Duration::from_secs(30), self.client.read_to_end(&mut got))
+            .await
+            .expect("the connection stays open");
+        assert!(!got.ends_with(b"0\r\n\r\n"), "the answer looks complete");
+    }
+
+    /// Every abort that was logged until now.
+    fn aborts(&mut self) -> Vec<String> {
+        let mut lines = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
             if let Event::LogLine(line) = event
                 && line.starts_with("UPSTREAM_STREAM_ABORTED request_id=")
-                && line.ends_with(" client stopped reading")
             {
-                return true;
+                lines.push(line);
             }
         }
-        false
-    };
-    let logged = tokio::time::timeout(Duration::from_secs(10), aborted).await;
-    assert_eq!(logged, Ok(true));
-    // the cap of this server is 1: a second client is served only once the first one's
-    // connection is closed, and the first one has not read a byte yet
-    let second = reqwest::get(format!("http://{addr}/healthz"));
-    let second = tokio::time::timeout(Duration::from_secs(10), second).await;
-    assert_eq!(
-        second
-            .expect("the connection is still held")
-            .unwrap()
-            .status(),
-        200
+        lines
+    }
+}
+
+/// A change that does not force waits for the slot and goes on once the silent client is given
+/// up. Whichever timer is first, the stall is logged once.
+#[tokio::test]
+async fn a_client_that_stops_reading_loses_its_slot_and_its_connection() {
+    let (short, long) = (Duration::from_millis(500), Duration::from_secs(60));
+    for (relay, write) in [(short, long), (long, short), (short, short)] {
+        let mut silent = silent_client(relay, write).await;
+        silent.is_cut_off().await;
+        silent.finds_no_complete_answer().await;
+        let aborts = silent.aborts();
+        assert_eq!(aborts.len(), 1, "{relay:?} {write:?}: {aborts:?}");
+        assert!(aborts[0].ends_with(" client stopped reading"), "{aborts:?}");
+    }
+}
+
+/// A forced switch ends the relay of a client that reads nothing, and the relay's timer with
+/// it. The connection is left to the timer of the socket.
+#[tokio::test]
+async fn a_stream_that_a_forced_switch_ended_does_not_keep_its_connection() {
+    let mut silent = silent_client(Duration::from_secs(60), Duration::from_secs(2)).await;
+    // until the socket takes no more; nothing tells from outside when that is
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(silent.flight.cancel_all(), 1);
+    silent.is_cut_off().await;
+    silent.finds_no_complete_answer().await;
+    let aborts = silent.aborts();
+    assert_eq!(aborts.len(), 1, "{aborts:?}");
+    assert!(
+        aborts[0].ends_with(" cancelled by a forced runtime switch"),
+        "{aborts:?}"
     );
-    let mut got = Vec::new();
-    // a reset is a close as well
-    let _ = tokio::time::timeout(Duration::from_secs(30), client.read_to_end(&mut got))
-        .await
-        .expect("the connection stays open");
-    assert!(got.starts_with(b"HTTP/1.1 200"));
-    assert!(!got.ends_with(b"0\r\n\r\n"), "the answer looks complete");
 }

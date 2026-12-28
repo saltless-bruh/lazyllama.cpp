@@ -20,7 +20,7 @@ pub mod auth;
 mod availability;
 mod body_budget;
 mod body_guard;
-pub(crate) use body_guard::ClientCut;
+pub(crate) use body_guard::{ClientCut, ConnectionSignals};
 mod catalog;
 mod ensure;
 mod envelope;

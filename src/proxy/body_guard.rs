@@ -4,6 +4,7 @@
 use super::inflight::InFlightGuard;
 use axum::body::Bytes;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -28,23 +29,37 @@ pub(super) struct AbortOnError {
     cut: ClientCut,
 }
 
-/// How an answer asks for the connection of its client to be closed. A client that reads nothing
-/// never lets the server poll the body, so an error on the body alone would not reach it. It
-/// travels as an extension of the response; the server that holds the connection gives the
-/// signal to `wire`.
+/// What an answer and the connection that carries it tell each other.
+#[derive(Debug, Default)]
+pub(crate) struct ConnectionSignals {
+    /// The answer asks for the close: a client that reads nothing never lets the server poll the
+    /// body, so an error on the body alone would not reach it.
+    pub(crate) cut: Notify,
+    /// The socket gave the client up. That drops the body, and the relay must still say why.
+    pub(crate) write_stalled: AtomicBool,
+}
+
+/// The way from an answer to its connection. It travels as an extension of the response; the
+/// server that holds the connection gives its signals to `wire`.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ClientCut(Arc<OnceLock<Arc<Notify>>>);
+pub(crate) struct ClientCut(Arc<OnceLock<Arc<ConnectionSignals>>>);
 
 impl ClientCut {
-    pub(crate) fn wire(&self, connection: Arc<Notify>) {
+    pub(crate) fn wire(&self, connection: Arc<ConnectionSignals>) {
         // ignored: an answer goes out on one connection, so it is wired once
         let _ = self.0.set(connection);
     }
 
     fn cut(&self) {
         if let Some(connection) = self.0.get() {
-            connection.notify_one();
+            connection.cut.notify_one();
         }
+    }
+
+    fn write_stalled(&self) -> bool {
+        self.0
+            .get()
+            .is_some_and(|c| c.write_stalled.load(Ordering::SeqCst))
     }
 }
 
@@ -122,6 +137,11 @@ impl AbortOnError {
                 biased;
                 _ = cancelled => Err("cancelled by a forced runtime switch"),
                 ended = pump.relay() => ended,
+            };
+            // the socket timer may have been first: the relay then only saw its body dropped
+            let ended = match ended {
+                Ok(()) if client.write_stalled() => Err(CLIENT_STALLED),
+                ended => ended,
             };
             match ended {
                 // ignored: a client that went away reads no ending
@@ -244,8 +264,8 @@ mod tests {
             STALL,
             Some(flight.enter()),
         );
-        let closed = Arc::new(Notify::new());
-        body.cut().wire(closed.clone());
+        let connection = Arc::new(ConnectionSignals::default());
+        body.cut().wire(connection.clone());
         let began = tokio::time::Instant::now();
         tokio::time::timeout(2 * STALL, flight.wait_idle())
             .await
@@ -256,7 +276,7 @@ mod tests {
             log.recv().await.unwrap(),
             "UPSTREAM_STREAM_ABORTED request_id=r client stopped reading"
         );
-        closed.notified().await;
+        connection.cut.notified().await;
         let rest: Vec<_> = body.collect().await;
         assert!(rest.last().unwrap().is_err(), "{rest:?}");
     }

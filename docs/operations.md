@@ -231,10 +231,11 @@ The Unix socket has neither of those two, so an operator can reach `/admin` when
 | Open TCP connections | 256 | A further connection is not accepted: it waits in the kernel backlog until one closes. |
 | Time to receive a request head | 10 s | The connection is closed, without an answer. |
 | Request bodies in memory, all requests together | 256 MiB | 503 `MODEL_BUSY` with `Retry-After`, for chat, embeddings and rerank. |
-| A client that takes no data of a streaming answer | 300 s | The answer ends unfinished and the connection is closed. |
+| A client that takes no data of an answer | 300 s | The connection is reset: the answer is visibly unfinished. |
 
 The head time also closes a kept-alive connection on which no next request starts within 10 s of
-the last answer. A client with a connection pool then opens a new connection. It does not limit
+the last answer. A client with a connection pool then opens a new connection; a request that it
+sends at the moment of the close is lost, and it has to send it again. It does not limit
 an answer: a stream or a long load is not cut.
 
 The TCP listener speaks HTTP/1 only. Earlier builds also answered HTTP/2 without TLS
@@ -245,12 +246,17 @@ it go: after the runtime or helper answered, or when the request ends in any oth
 body is read to its end and thrown away, so that the client sees the answer. If `max_body_bytes`
 is set above 256 MiB, a single request larger than 256 MiB gets this 503, not a 413.
 
-The 300 s start again with each piece of the answer that the daemon can hand on, so a slow client
-that still reads is not cut. It applies to what chat, embeddings and rerank relay while the runtime
-or helper still sends. The daemon then frees the request's slot, closes its upstream connection and
-logs `UPSTREAM_STREAM_ABORTED request_id=... client stopped reading`; nothing is added to the
-answer. On the Unix socket the slot is freed the same way, and the connection ends when the client
-reads again.
+The 300 s run only while the daemon has data that the client does not take, and start again with
+each piece that it takes: a slow client that still reads is not cut, and an event stream with
+nothing to send (`/admin/events`, a long load on `/v1/ensure/stream`) stays open. On TCP the limit
+covers every answer. While the runtime or helper still sends an answer to chat, embeddings or
+rerank, the daemon also frees the request's slot, closes its upstream connection and logs
+`UPSTREAM_STREAM_ABORTED request_id=... client stopped reading`; nothing is added to the answer.
+The Unix socket has no timer on its connections: the slot of such a relayed answer is freed the
+same way, and the connection ends when the client reads again.
+
+The 256 MiB count the bytes of the request bodies. A buffer that grows while a body arrives can
+hold up to about twice that, so the daemon's memory use can be higher than the limit.
 
 ## Reloading the config
 

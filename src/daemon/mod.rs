@@ -21,7 +21,7 @@ pub mod token;
 pub mod wire;
 
 use crate::cli::{Cli, Exit};
-use crate::config::{MAX_CONNECTIONS, REQUEST_HEAD_MS};
+use crate::config::{CLIENT_STALL_MS, MAX_CONNECTIONS, REQUEST_HEAD_MS};
 use crate::events::Event;
 use crate::proxy::keys::KeyStore;
 use crate::runtime;
@@ -236,7 +236,16 @@ async fn serve(
     let (rx1, d1) = (stop_rx.clone(), done_tx.clone());
     let proxy = tokio::spawn(async move {
         let head_time = Duration::from_millis(REQUEST_HEAD_MS);
-        tcp_server::serve(listener, tcp_app, MAX_CONNECTIONS, head_time, rx1).await;
+        let stall_time = Duration::from_millis(CLIENT_STALL_MS);
+        tcp_server::serve(
+            listener,
+            tcp_app,
+            MAX_CONNECTIONS,
+            head_time,
+            stall_time,
+            rx1,
+        )
+        .await;
         let _ = d1.send(()).await;
     });
     tasks::watch_once(shared.tasks.clone(), "proxy", tx.clone(), proxy);

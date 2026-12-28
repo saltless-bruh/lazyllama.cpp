@@ -30,8 +30,9 @@ All notable changes to this project are documented here. The format follows
 - The daemon holds at most 256 MiB of request bodies at once, all requests together; above that a
   chat, embeddings or rerank request gets 503 `MODEL_BUSY` with `Retry-After`. Before, a client
   with a key could use all memory with requests that waited for a model load.
-- A client that takes no data of a streaming answer for 300 s is disconnected, and its request
-  frees its slot and its upstream connection. Before, the next change without `--force` waited
+- A client that takes no data of an answer for 300 s is disconnected (on TCP; the Unix socket has
+  no such timer on its connections), and a request that still streams frees its slot and its
+  upstream connection. Before, the next change without `--force` waited
   for it without end and held back all model requests.
 - CI refuses an `unsafe` block without a `SAFETY:` comment.
 - Router presets and the promotion note are written off the daemon's async workers, so a slow
