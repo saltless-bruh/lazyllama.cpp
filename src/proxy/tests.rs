@@ -1115,3 +1115,109 @@ async fn a_stream_that_a_forced_switch_ended_does_not_keep_its_connection() {
         "{aborts:?}"
     );
 }
+
+// ── a request body that stops (CR-21) ───────────────────────────────────────────────────
+
+/// A rig that ends a body after `idle` without data and holds at most `room` bytes of bodies.
+async fn idle_rig(idle: Duration, room: u64) -> (Rig, Arc<BodyBudget>) {
+    let budget = BodyBudget::new(room);
+    let used = budget.clone();
+    let rig = rig_adjusted(
+        scenario("bd02-slow-stream.toml"),
+        &[("A", fits())],
+        None,
+        |mut api| {
+            api.bodies = budget;
+            api.body_idle = idle;
+            api
+        },
+    )
+    .await;
+    (rig, used)
+}
+
+/// A client that has sent the head of a POST of `declared` bytes, and `sent` of them.
+async fn upload(rig: &Rig, path: &str, declared: usize, sent: &[u8]) -> tokio::net::TcpStream {
+    use tokio::io::AsyncWriteExt;
+    let mut client = tokio::net::TcpStream::connect(rig.base.trim_start_matches("http://"))
+        .await
+        .unwrap();
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+         Content-Length: {declared}\r\n\r\n"
+    );
+    client.write_all(head.as_bytes()).await.unwrap();
+    client.write_all(sent).await.unwrap();
+    client
+}
+
+/// All that the server says before it closes.
+async fn said(client: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt;
+    let mut got = String::new();
+    tokio::time::timeout(Duration::from_secs(20), client.read_to_string(&mut got))
+        .await
+        .expect("the connection stays open")
+        .unwrap();
+    got
+}
+
+fn assert_stopped(got: &str) {
+    assert!(got.starts_with("HTTP/1.1 400 "), "{got}");
+    assert!(got.contains("REQUEST_INVALID"), "{got}");
+    assert!(got.contains("stopped arriving"), "{got}");
+}
+
+#[test]
+fn the_daemons_body_idle_time_is_the_fixed_limit() {
+    let (tx, _rx) = mpsc::channel(1);
+    let api = ControlApi::new(Default::default(), String::new(), None, None, 0.0, 0.0, tx);
+    let fixed = Duration::from_millis(crate::config::REQUEST_BODY_IDLE_MS);
+    assert_eq!(api.unwrap().body_idle, fixed);
+}
+
+#[tokio::test]
+async fn stalled_uploads_give_the_budget_back_after_the_idle_time() {
+    let (rig, used) = idle_rig(Duration::from_secs(2), 80).await;
+    let url = rig.url("/v1/chat/completions");
+    let mut stalled = Vec::new();
+    for _ in 0..8 {
+        stalled.push(upload(&rig, "/v1/chat/completions", 100, &[b' '; 10]).await);
+    }
+    until(|| used.used() == 80).await;
+    let full = chat(rig.http.clone(), url.clone(), chat_body(40)).await;
+    assert_eq!(full.status(), 503);
+    for client in &mut stalled {
+        assert_stopped(&said(client).await);
+    }
+    assert_eq!(used.used(), 0);
+    let after = chat(rig.http.clone(), url, chat_body(40)).await;
+    assert_eq!(after.status(), 200);
+}
+
+/// The other routes that read a body: the helper routes and a JSON route.
+#[tokio::test]
+async fn a_stalled_body_is_ended_on_every_route_that_reads_one() {
+    let (rig, used) = idle_rig(Duration::from_millis(300), 1 << 20).await;
+    for path in ["/v1/embeddings", "/v1/rerank", "/v1/ensure"] {
+        let mut client = upload(&rig, path, 100, b"{").await;
+        assert_stopped(&said(&mut client).await);
+    }
+    assert_eq!(used.used(), 0);
+}
+
+#[tokio::test]
+async fn a_slow_upload_that_still_sends_is_not_ended() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (rig, _used) = idle_rig(Duration::from_millis(600), 1 << 20).await;
+    let body = chat_body(60);
+    let mut client = upload(&rig, "/v1/chat/completions", body.len(), b"").await;
+    // ten pieces 100 ms apart: longer than the idle time in all
+    for piece in body.as_bytes().chunks(6) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        client.write_all(piece).await.unwrap();
+    }
+    let mut status = [0u8; 12];
+    client.read_exact(&mut status).await.unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200");
+}

@@ -230,6 +230,7 @@ The Unix socket has neither of those two, so an operator can reach `/admin` when
 |---|---|---|
 | Open TCP connections | 256 | A further connection is not accepted: it waits in the kernel backlog until one closes. |
 | Time to receive a request head | 10 s | The connection is closed, without an answer. |
+| A request body that sends no data | 30 s | 400 `REQUEST_INVALID` ("the request body stopped arriving"), then the connection closes. On TCP and on the Unix socket. |
 | Request bodies in memory, all requests together | 256 MiB | 503 `MODEL_BUSY` with `Retry-After`, for chat, embeddings and rerank. |
 | A client that takes no data of an answer | 300 s | The connection is reset: the answer is visibly unfinished. |
 
@@ -240,6 +241,10 @@ an answer: a stream or a long load is not cut.
 
 The TCP listener speaks HTTP/1 only. Earlier builds also answered HTTP/2 without TLS
 ("prior knowledge"), which the head time would not limit.
+
+The 30 s of a request body start again with each piece that arrives, and there is no limit on the
+whole upload: a slow upload that still sends is not ended. The time runs only while the daemon
+reads the body. What an ended body had counted is free again at once.
 
 A body counts as it arrives, not by its declared `Content-Length`, and until the daemon has let
 it go: after the runtime or helper answered, or when the request ends in any other way. A refused

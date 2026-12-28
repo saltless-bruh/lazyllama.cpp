@@ -34,6 +34,9 @@ All notable changes to this project are documented here. The format follows
   no such timer on its connections), and a request that still streams frees its slot and its
   upstream connection. Before, the next change without `--force` waited
   for it without end and held back all model requests.
+- A request body that sends no data for 30 s is ended with 400 `REQUEST_INVALID` and its
+  connection closes, on TCP and on the Unix socket. Before, stalled uploads could hold the whole
+  body budget and every other request got 503.
 - CI refuses an `unsafe` block without a `SAFETY:` comment.
 - Router presets and the promotion note are written off the daemon's async workers, so a slow
   disk does not stall proxied streams. A change that is stopped still waits for its write before

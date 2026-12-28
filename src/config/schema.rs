@@ -25,6 +25,10 @@ pub const SHUTDOWN_GRACE_MS: u64 = 30_000;
 pub const MAX_CONNECTIONS: usize = 256;
 /// §6 `listener.request_head_ms`: time to receive a request head on the TCP listener.
 pub const REQUEST_HEAD_MS: u64 = 10_000;
+/// §6 `listener.idle_connection_ms`: a kept-alive connection with no next request is closed.
+pub const IDLE_CONNECTION_MS: u64 = 120_000;
+/// §6 `listener.request_body_idle_ms`: a request body that sends no data for this long is ended.
+pub const REQUEST_BODY_IDLE_MS: u64 = 30_000;
 /// §6 `proxy.max_buffered_bytes`: request bodies in memory, all requests together.
 pub const MAX_BUFFERED_BYTES: u64 = 268_435_456;
 /// §6 `proxy.client_stall_ms`: a client that takes no response data for this long is given up.

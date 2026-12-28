@@ -20,6 +20,7 @@ pub mod auth;
 mod availability;
 mod body_budget;
 mod body_guard;
+mod body_idle;
 pub(crate) use body_guard::{ClientCut, ConnectionSignals};
 mod catalog;
 mod ensure;
@@ -101,6 +102,8 @@ pub struct ControlApi {
     bodies: std::sync::Arc<body_budget::BodyBudget>,
     /// How long a relayed answer waits for its client to take data.
     client_stall: std::time::Duration,
+    /// How long a request body may send nothing.
+    body_idle: std::time::Duration,
     ensure_lock: std::sync::Arc<Mutex<()>>, // serialize ensures (don't fire two loads at once)
     /// Main-runtime requests streaming now; a runtime switch waits for it to reach 0.
     in_flight: std::sync::Arc<InFlight>,
@@ -171,6 +174,7 @@ impl ControlApi {
             limits: ProxyLimits::default(),
             bodies: body_budget::BodyBudget::new(crate::config::MAX_BUFFERED_BYTES),
             client_stall: std::time::Duration::from_millis(crate::config::CLIENT_STALL_MS),
+            body_idle: std::time::Duration::from_millis(crate::config::REQUEST_BODY_IDLE_MS),
             ensure_lock: std::sync::Arc::new(Mutex::new(())),
             in_flight: InFlight::new(),
             status_source: None,

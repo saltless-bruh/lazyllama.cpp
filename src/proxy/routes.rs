@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
 use super::ControlApi;
+use super::body_idle;
 use super::ensure::{EnsureOutcome, EnsureRequest, EnsureResponse, ProgressSink, Stage};
 use super::envelope::{EnvelopeJson, EnvelopeQuery, oracle_rejected};
 use super::health::{h_health, h_status};
@@ -151,18 +152,24 @@ pub fn router_with_admin(
             handler_for(p.path).ok_or_else(|| format!("policy entry {} has no handler", p.path))?;
         r = r.route(p.path, h);
     }
+    let body_idle = api.body_idle;
     let mut r = r.fallback(h_not_supported).with_state(api);
     if let Some(admin) = admin {
         r = r.merge(admin);
     }
     // inside the auth layer: only the body of an accepted request is read on
-    Ok(r.layer(axum::middleware::from_fn(refused_body::middleware))
-        .layer(axum::middleware::from_fn_with_state(
-            auth,
-            crate::auth::middleware,
-        ))
-        // Outermost (added last): the id exists before auth runs, so every envelope carries it.
-        .layer(axum::middleware::from_fn(streaming::request_id_middleware)))
+    // the idle limit is inside the refusal drain, which reads with bounds of its own
+    Ok(r.layer(axum::middleware::from_fn_with_state(
+        body_idle,
+        body_idle::middleware,
+    ))
+    .layer(axum::middleware::from_fn(refused_body::middleware))
+    .layer(axum::middleware::from_fn_with_state(
+        auth,
+        crate::auth::middleware,
+    ))
+    // Outermost (added last): the id exists before auth runs, so every envelope carries it.
+    .layer(axum::middleware::from_fn(streaming::request_id_middleware)))
 }
 
 /// The full app (auth, request ids, routes) over `api`, logging auth decisions to its event channel.
