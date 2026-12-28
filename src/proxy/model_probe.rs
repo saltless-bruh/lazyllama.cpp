@@ -1,6 +1,8 @@
 //! The one field of a request body that the proxy reads: the top-level `model` of a JSON
-//! *object*. It is kept only when it is a string. Any other value is read and dropped as it goes,
-//! so that a large array or object costs no memory (REQ-PRX-018/AC1).
+//! *object* (REQ-PRX-018/AC1). It is kept only when it is a string. An array or object is walked
+//! and never built: the strings in it are allocated one at a time and dropped, so the check takes
+//! memory in proportion to the longest single string of the body (at most `max_body_bytes`), not
+//! to the number of values.
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::fmt;

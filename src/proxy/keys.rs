@@ -95,8 +95,6 @@ mod tests {
 
     /// A reload from "keys, auth optional" to "no key, auth required": each configuration needs a
     /// credential, so no request may see the empty table of one with the flag of the other.
-    ///
-    /// Verifies: REQ-SEC-002/AC1
     #[test]
     fn a_snapshot_holds_the_keys_and_require_auth_of_one_configuration() {
         let s = KeyStore::new(vec![key("a", KeyScope::Inference, "sa")]);

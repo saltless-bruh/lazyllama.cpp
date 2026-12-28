@@ -604,8 +604,6 @@ fn an_estimate_that_is_not_a_number_of_zero_or_more_is_refused_where_it_stands()
 
 /// A secret with a value of the wrong type is named by its key and type only, whatever the case
 /// of the name (INV-16).
-///
-/// Verifies: REQ-CFG-003/AC2
 #[test]
 fn a_secret_named_value_is_not_echoed_in_any_case() {
     for name in [
@@ -627,8 +625,6 @@ fn a_secret_named_value_is_not_echoed_in_any_case() {
 }
 
 /// A FIFO with no writer is refused at once: the open does not wait for one.
-///
-/// Verifies: REQ-SEC-003/AC2
 #[test]
 fn a_fifo_as_a_key_file_is_refused_without_waiting() {
     let d = tempfile::tempdir().unwrap();
