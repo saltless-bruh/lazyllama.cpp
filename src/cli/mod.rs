@@ -27,7 +27,7 @@ pub async fn run(mut cli: Cli) -> Exit {
             config_check::run(cli.config.as_deref(), cli.json).await
         }
         Command::Config(ConfigCmd::Migrate(a)) => {
-            config_migrate::run(cli.config.as_deref(), a.router_ini.as_deref(), cli.json)
+            config_migrate::run(cli.config.as_deref(), a.router_ini.as_deref(), cli.json).await
         }
         Command::Config(ConfigCmd::Reload) => {
             control::config_reload(cli.config.as_deref(), cli.json).await

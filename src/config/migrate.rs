@@ -254,6 +254,13 @@ fn add_router_profiles(
         Err(e) => return Err(e),
     };
     check_section_ids(ri.path, &ini, v1)?;
+    let globals = if strict {
+        preset_globals(&ini.globals, notes)
+    } else {
+        // the router reads its own INI, which stays in charge: nothing is written from these,
+        // so they are not judged and a v1 install keeps starting (REQ-MIG-007)
+        BTreeMap::new()
+    };
     let global_set = global_params(&ini.globals);
     for s in &ini.sections {
         let sp = match check_section_id(ri.path, s)
@@ -297,11 +304,7 @@ fn add_router_profiles(
     }
     match cfg.runtimes.get_mut(V1_RUNTIME_ID) {
         Some(rt) => {
-            rt.preset_globals = ini
-                .globals
-                .iter()
-                .map(|g| (g.key.clone(), g.value.clone()))
-                .collect();
+            rt.preset_globals = globals;
         }
         None if !ini.globals.is_empty() => notes.push(
             "router_ini [*]: llama_server is not set, so there is no runtime to carry the \
@@ -311,6 +314,24 @@ fn add_router_profiles(
         None => {}
     }
     Ok(())
+}
+
+/// The `[*]` keys that become the runtime's `preset_globals`: a sampler key is left out with a
+/// note, as in a section.
+fn preset_globals(keys: &[ini::IniKey], notes: &mut Vec<String>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for g in keys {
+        if crate::model::params::is_sampler_key(&g.key) {
+            notes.push(format!(
+                "[*] {}: a sampler setting, which a router preset ignores (each request carries \
+                 its own); `config migrate` drops it",
+                g.key
+            ));
+            continue;
+        }
+        out.insert(g.key.clone(), g.value.clone());
+    }
+    out
 }
 
 /// Convert a v1 config. `config_file` names the file in diagnostics; `router_ini` is the

@@ -886,3 +886,53 @@ async fn a_reload_that_flips_serve_or_the_model_path_changes_models_at_once() {
         .unwrap();
     assert_eq!(st["unavailable"][0]["code"], "MODEL_NOT_FOUND", "{st}");
 }
+
+// ---------------------------------------------------------------- preset globals (I-4)
+
+/// Verifies: REQ-RT-008/AC1, REQ-RT-008/AC2, REQ-RT-008/AC3
+#[test]
+fn preset_global_keys_are_judged_as_flags() {
+    let caps = upstream_caps();
+    let dir = tempfile::tempdir().unwrap();
+    let server = dir.path().join("llama-server");
+    let globals = "{ moe-cache-slots = \"8\", treads = \"4\", temp = \"0.7\", \
+                   LLAMA_ARG_TOP_K = \"3\", ngl = \"99\", stop-timeout = \"5\", \
+                   LLAMA_ARG_CACHE_REUSE = \"256\", no-mmap = \"true\" }";
+    let text = format!(
+        "schema_version = 2\n\n[runtimes.r]\ntype = \"llama.cpp\"\nserver = {}\n\
+         preset_globals = {globals}\n",
+        q(&server)
+    );
+    let cfg = parse_v2(&text, Path::new("/cfg/c.toml"), &|_| None).unwrap();
+    let def = cfg.runtimes.get("r");
+    let e = validate::runtime_settings(def, BTreeMap::new(), &caps, ServeMode::Router).unwrap_err();
+    assert_eq!(
+        e.params,
+        [
+            "preset_globals.LLAMA_ARG_TOP_K",
+            "preset_globals.moe-cache-slots",
+            "preset_globals.temp",
+            "preset_globals.treads",
+        ],
+        "{e}"
+    );
+    assert!(e.to_string().contains("sampler settings"), "{e}");
+    // no preset is written for a single-model server: the globals reach nothing
+    validate::runtime_settings(def, BTreeMap::new(), &caps, ServeMode::Single).unwrap();
+}
+
+/// Verifies: REQ-RT-008/AC2
+#[tokio::test]
+async fn an_unsupported_preset_global_stops_the_start_and_is_not_written() {
+    let r = rig(&fixture("upstream/8cef8201a/help.txt"), "ctx_size = 4096\n");
+    let mut cfg = (*r.inst.config()).clone();
+    let globals = &mut cfg.runtimes.get_mut("r1").unwrap().preset_globals;
+    globals.insert("moe-cache-slots".into(), "8".into());
+    r.inst.set_config(Arc::new(cfg));
+    let unit = r.inst.unit_for("r1", Some("A")).unwrap();
+    let err = r.inst.start_main(unit).await.unwrap_err();
+    assert!(err.to_string().contains("moe-cache-slots"), "{err}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(argv_lines(&r), 0, "{:?}", records(&r));
+    assert!(!r.dir.0.join("state").exists(), "a preset was written");
+}

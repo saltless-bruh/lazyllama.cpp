@@ -161,7 +161,9 @@ curl -H 'Authorization: Bearer <key>' -H 'Content-Type: application/json' \
 `lazyllama [--config FILE] config migrate [--router-ini PATH]` converts a v1 config to schema v2
 in place. Every section of the router INI (`--router-ini`, else the config's `router_ini`)
 becomes `[profiles.<section>]`: keys the parameter registry knows become typed params, other
-keys go to `extra_args`, and `[*]` becomes `[runtimes.default.preset_globals]`. The v1
+keys go to `extra_args`, and `[*]` becomes `[runtimes.default.preset_globals]`. A sampler key
+(`temp`, `top-p`, ...) is dropped with a note. A note also names each `[*]` key that the help of
+`llama_server` does not list: that key stays, and the daemon refuses to start with it. The v1
 `[profiles.X]` entry with the same ID supplies `est_vram_gb`/`est_ram_gb`. The old file is copied
 to `config.toml.v1.bak` (then `.v1.bak.1`, …), the INI is copied beside it, and the new file is
 written atomically with the old file's mode. The INI itself is only read. Keys v2 has no place for

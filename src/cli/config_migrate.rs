@@ -1,16 +1,18 @@
 //! `lazyllama config migrate` (REQ-CFG-010): convert the v1 config file to v2 in place.
 use super::output::{Exit, outln};
 use crate::config::{self, migrate};
+use crate::runtime::validate;
 use serde_json::json;
 use std::path::Path;
 
 /// Migrate the config at `flag` (or the default path). Exit 0 on success, 2 when the file
 /// cannot be migrated; a refusal writes nothing.
-pub fn run(flag: Option<&Path>, router_ini: Option<&Path>, json_out: bool) -> Exit {
+pub async fn run(flag: Option<&Path>, router_ini: Option<&Path>, json_out: bool) -> Exit {
     let env = |k: &str| std::env::var(k).ok();
     let (path, _) = config::resolve_path(flag, &env);
     match migrate::write(&path, router_ini, &env) {
-        Ok(r) => {
+        Ok(mut r) => {
+            r.notes.extend(refused_globals(&path, &env).await);
             if json_out {
                 outln(json!({
                     "migrated": path.display().to_string(),
@@ -39,4 +41,32 @@ pub fn run(flag: Option<&Path>, router_ini: Option<&Path>, json_out: bool) -> Ex
             Exit::Usage
         }
     }
+}
+
+/// The `[*]` keys of the migrated file that the daemon would refuse at start, judged by the
+/// runtime's own `--help`. They stay in the file: the operator decides.
+async fn refused_globals(path: &Path, env: config::Env<'_>) -> Vec<String> {
+    let cfg = match config::load(Some(path), env) {
+        Ok(l) => l.config,
+        Err(e) => return vec![format!("[*] keys not checked: {e}")],
+    };
+    let mut notes = Vec::new();
+    for (id, def) in cfg
+        .runtimes
+        .iter()
+        .filter(|(_, d)| !d.preset_globals.is_empty())
+    {
+        match super::config_check::probed(&cfg, id).await {
+            Ok(caps) if !caps.has("native_router") => {}
+            Ok(caps) => notes.extend(def.preset_globals.keys().filter_map(|key| {
+                validate::refused_key(key, &caps).map(|why| {
+                    format!("[*] {key}: {why}; the daemon refuses to start with it, remove it")
+                })
+            })),
+            Err(e) => notes.push(format!(
+                "[*] keys not checked against the help of runtime {id:?}: {e}"
+            )),
+        }
+    }
+    notes
 }

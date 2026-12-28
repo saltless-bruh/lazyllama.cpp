@@ -2,7 +2,8 @@
 //! redacted, start nothing.
 use super::output::{Exit, outln};
 use crate::config::{self, ConfigV1, ConfigV2, SchemaVersion};
-use crate::runtime::{capability, resolved, validate};
+use crate::runtime::capability::{self, CapabilitySet};
+use crate::runtime::{resolved, validate};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -98,19 +99,23 @@ async fn check_samplers(cfg: &ConfigV2, path: &Path) -> Result<(), Box<config::C
 }
 
 async fn has_router(cfg: &ConfigV2, runtime: &str) -> bool {
-    let Some(def) = cfg.runtimes.get(runtime) else {
-        return true;
-    };
+    probed(cfg, runtime)
+        .await
+        .map_or(true, |caps| caps.has("native_router"))
+}
+
+/// What `--help` and `--version` of `runtime`'s server say, with its overrides.
+pub(super) async fn probed(cfg: &ConfigV2, runtime: &str) -> Result<CapabilitySet, String> {
+    let def = cfg.runtimes.get(runtime).ok_or("no such runtime")?;
     let daemon_env = crate::runtime::env::daemon_env();
-    let Ok((env, _)) = resolved::effective_env(cfg, &daemon_env, runtime, None) else {
-        return true;
-    };
-    let Ok(mut caps) = capability::probe(&def.server, &env, None, None).await else {
-        return true;
-    };
-    // an unknown override name is a validation error that the loader has already made
-    let _ = caps.apply_overrides(&def.capability_overrides);
-    caps.has("native_router")
+    let (env, _) =
+        resolved::effective_env(cfg, &daemon_env, runtime, None).map_err(|e| e.to_string())?;
+    let mut caps = capability::probe(&def.server, &env, None, None)
+        .await
+        .map_err(|e| e.to_string())?;
+    caps.apply_overrides(&def.capability_overrides)
+        .map_err(|e| e.to_string())?;
+    Ok(caps)
 }
 
 /// External mode: one source for the router's key, and a private key file. A variable is read

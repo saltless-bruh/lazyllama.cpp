@@ -1340,3 +1340,61 @@ fn config_check_accepts_a_sampler_flag_without_a_router() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{said}");
 }
+
+// ------------------------------------------------------------------ [*] keys (I-4)
+
+const GLOBALS: &str = "[*]\ntemp = 0.7\nmoe-cache-slots = 8\nthreads = 7\n\n\
+                       [S]\nmodel = @DIR@/s.gguf\nctx-size = 2048\n";
+
+/// A v1 site with real files: the fake runtime with the captured upstream help, and a model.
+fn globals_site() -> (Site, tempfile::TempDir) {
+    let files = tempfile::tempdir().unwrap();
+    let server = files.path().join("llama-server");
+    std::fs::copy(common::runtime_rig::fake_bin(), &server).unwrap();
+    let help = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/runtimes/upstream/8cef8201a/help.txt"
+    );
+    std::fs::copy(help, files.path().join("llama-server.help.txt")).unwrap();
+    std::fs::write(files.path().join("s.gguf"), b"GGUF").unwrap();
+    let ini = GLOBALS.replace("@DIR@", &files.path().display().to_string());
+    let server = server.display().to_string();
+    let site = Site::new(
+        move |ini| v1_text(ini).replace("/opt/rt/llama-server", &server),
+        &ini,
+    );
+    (site, files)
+}
+
+#[test]
+fn migrate_reports_the_global_keys_that_would_be_refused() {
+    let (site, _files) = globals_site();
+    let out = cli(&site, &["config", "migrate"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    let note = |key: &str| {
+        said.lines()
+            .find(|l| l.starts_with(&format!("note: [*] {key}:")))
+            .unwrap_or_else(|| panic!("no note for {key}: {said}"))
+            .to_string()
+    };
+    assert!(note("temp").contains("sampler"), "{said}");
+    assert!(note("moe-cache-slots").contains("not listed"), "{said}");
+    assert!(!said.contains("[*] threads"), "{said}");
+    let cfg = config::load(Some(&site.config), ENV).unwrap().config;
+    let globals = &cfg.runtimes["default"].preset_globals;
+    assert!(!globals.contains_key("temp"), "{globals:?}");
+    assert_eq!(globals["threads"], "7");
+    assert_eq!(globals["moe-cache-slots"], "8", "reported, not dropped");
+}
+
+/// Verifies: REQ-MIG-007/AC7
+#[test]
+fn a_v1_config_with_such_global_keys_still_loads_and_its_profile_is_usable() {
+    let (site, _files) = globals_site();
+    let cfg = config::load(Some(&site.config), ENV).unwrap().config;
+    let caps = upstream_caps();
+    let def = cfg.runtimes.get("default");
+    lazyllama::runtime::validate::availability(&cfg.profiles["S"], def, &caps)
+        .unwrap_or_else(|e| panic!("the router reads its own INI: {}", e.reason));
+}

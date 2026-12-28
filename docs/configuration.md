@@ -117,7 +117,7 @@ to a runtime that does not run applies when you switch to it. In managed mode a 
 | `runtimes.<id>.env` | table of strings | empty | any variables | runtime restart | Added to the runtime's environment |
 | `runtimes.<id>.capability_overrides` | table of booleans | empty | capability names, below | runtime restart | Sets a capability by hand, recorded as `override` |
 | `runtimes.<id>.channel` | string | `stable` | `stable`, `testing` | no effect | A label for you. No behavior depends on it |
-| `runtimes.<id>.preset_globals` | table of strings | empty | router preset keys | runtime restart | The `[*]` section of the generated router preset. A model section wins |
+| `runtimes.<id>.preset_globals` | table of strings | empty | keys that the help lists (long, short or env name), or `load-on-startup`, `stop-timeout`; no sampler key | runtime restart | The `[*]` section of the generated router preset. A model section wins. Another key stops the start with its name |
 | `runtimes.<id>.previous.server` | path | required | an executable | no effect | The build that the last promotion replaced, for a rollback by hand |
 | `runtimes.<id>.previous.bench` | path | unset | a path | no effect | As above |
 | `runtimes.<id>.previous.moe_trace` | path | unset | a path | no effect | As above |
