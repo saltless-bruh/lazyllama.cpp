@@ -303,7 +303,8 @@ async fn params_route(
     Path(id): Path<String>,
     Json(body): Json<ParamsBody>,
 ) -> Response {
-    crate::daemon::detached::to_the_end(async move {
+    let shared = ctx.shared.clone();
+    crate::daemon::detached::to_the_end(shared, async move {
         match change_params(ctx, id, body).await {
             Ok(v) => Json(v).into_response(),
             Err(e) => e.into_response(),

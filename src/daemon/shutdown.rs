@@ -78,6 +78,13 @@ pub async fn drain_and_stop(
             "lazyllama: the process tree of helper {id} (pid {pid}) did not stop"
         ));
     }
+    // after the stop, which cancels the waits: what is left is a config write or a step that ends
+    let changes = tokio::time::timeout(grace, shared.changes.done()).await;
+    if changes.is_err() {
+        shared.log(format!(
+            "lazyllama: a change still under way after {SHUTDOWN_GRACE_MS} ms is aborted"
+        ));
+    }
     for f in [&paths.socket, &paths.token, &paths.dir.join("runtime.key")] {
         // ignored: the file may already be gone; nothing else can be done at exit
         let _ = std::fs::remove_file(f);

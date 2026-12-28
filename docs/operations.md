@@ -194,9 +194,12 @@ A forced switch frees each stream's slot and upstream connection at once, also w
 stopped reading. A switch without `--force` waits for such a client. `service stop` or Ctrl+K
 cancels the waiting switch.
 
-Ctrl-C during that wait cancels the change. Once a change has begun (a restart, a switch, a
-promotion, a `derive-baseline`, an emergency stop) it runs to its end, also when the client goes
-away. A model load for a request runs to its end too, under the load lock; `service stop` ends it.
+Ctrl-C during that wait cancels the change, except for an apply from the tuner, which runs to its
+end from the start. Once a change has begun (a restart, a switch, a promotion, a
+`derive-baseline`, an emergency stop) it runs to its end, also when the client goes away. A daemon
+that is stopping waits up to `shutdown_grace_ms` for such a change, and starts no runtime. A model
+load for a request runs to its end too, under the load lock. In managed mode `service stop` ends
+it; in external mode only the load's own time limits do.
 
 ## Changing a profile from the tuner
 

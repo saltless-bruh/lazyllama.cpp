@@ -14,6 +14,7 @@ use crate::proxy::UpstreamState;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use tokio::sync::{mpsc, watch};
 
 pub struct ManagedCfg {
@@ -240,6 +241,9 @@ impl Runtime {
         let Mode::External { unit } = &self.mode else {
             return Ok(());
         };
+        if verb != "stop" && self.shared.stopping.load(Ordering::SeqCst) {
+            return Err(format!("the daemon is stopping: the unit is not {verb}ed"));
+        }
         let r = crate::service::systemd::run_scoped(self.scope, "sudo", verb, unit).await;
         self.shared.log(format!(
             "runtime: systemctl {verb} {unit}: {}",

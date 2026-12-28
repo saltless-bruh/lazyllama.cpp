@@ -53,14 +53,15 @@ All notable changes to this project are documented here. The format follows
   until the daemon ended. That guard is now ended.
 - A client that closed its connection during a model load released the load lock while the
   router still loaded, so a second load or a runtime switch could start beside it. The load now
-  keeps the lock until it ends, or until the runtime is stopped or goes down.
+  keeps the lock until it ends, or, in managed mode, until the runtime is stopped or goes down.
 - A request whose client left while it waited for the load lock, on `GET /v1/ensure/stream`,
   still loaded its model later. It now leaves the queue.
 - An admin client that disconnected (Ctrl-C, a TUI quit, a client time limit) could leave a
   runtime stopped in the middle of a restart, skip an emergency stop, release the config lock
   during a promotion or a `derive-baseline`, or leave the status on the previous model after a
-  switch. These changes now run to their end. The wait for streams to end before a switch is
-  still cancelled by a disconnect.
+  switch. These changes now run to their end, and a daemon that is stopping waits for them and
+  starts no runtime. The wait for streams to end before a switch is still cancelled by a
+  disconnect, except for an apply from the tuner.
 - A process that took the runtime's port could be taken for the runtime and be sent the upstream
   key: between the start's port check and the runtime's bind, or after a stop. The daemon now
   shows that the listener is in the runtime's own process tree before the runtime counts as

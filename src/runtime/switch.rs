@@ -173,14 +173,33 @@ where
     let i2 = i.clone();
     let done = tokio::spawn(async move {
         let _held = lock; // the lock lives as long as the change
-        let done = apply(&i2, now.change, &now.target, stop).await;
-        after(done.as_ref().err().map(ToString::to_string)).await;
-        done
+        let _change = i2.shared.changes.begin();
+        let i3 = i2.clone();
+        let work = async move { apply(&i3, now.change, &now.target, stop).await };
+        run_then(work, after).await
     });
     report.pid_after = done
         .await
         .map_err(|e| failed("the switch task ended early", e))??;
     Ok(report)
+}
+
+/// Run `work`, then `after` with why it failed, if it did. A panic in `work` is a failure like
+/// any other: it runs in a task of its own, so `after` still runs.
+async fn run_then<T, A, F>(
+    work: impl Future<Output = Result<T, SwitchError>> + Send + 'static,
+    after: A,
+) -> Result<T, SwitchError>
+where
+    T: Send + 'static,
+    A: FnOnce(Option<String>) -> F,
+    F: Future<Output = ()>,
+{
+    let done = tokio::spawn(work)
+        .await
+        .unwrap_or_else(|e| Err(failed("the switch task ended early", e)));
+    after(done.as_ref().err().map(ToString::to_string)).await;
+    done
 }
 
 /// The part of a switch that changes nothing: the caller may drop it.
@@ -259,4 +278,23 @@ async fn reload(i: &Arc<Instances>, target: &Target) -> Result<(), SwitchError> 
         i.reread_preset(&target.unit, id).await?;
     }
     i.load_target(target).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SwitchError, run_then};
+
+    /// A change that panics is still reported to `after`, which writes the SWITCH ERROR line.
+    #[tokio::test]
+    async fn a_change_that_panics_is_reported() {
+        let (said, hear) = tokio::sync::oneshot::channel();
+        let after = |why: Option<String>| async move {
+            let _ = said.send(why);
+        };
+        let work = async { panic!("boom") as Result<(), SwitchError> };
+        let done = run_then(work, after).await;
+        assert!(done.is_err());
+        let why = hear.await.unwrap().expect("a reason");
+        assert!(why.contains("ended early"), "{why}");
+    }
 }

@@ -2341,13 +2341,9 @@ async fn a_switch_logs_its_failure_when_the_client_leaves() {
     .await;
 }
 
-/// Verifies: REQ-PROF-006/AC1
-///
-/// The client leaves while the runtime is probed for the derive: the profile is written anyway,
-/// and nothing releases the edit lock before that.
-#[tokio::test]
-async fn a_derive_finishes_when_the_client_leaves() {
-    let w = world(Q_PROFILE).await;
+/// `derive-baseline` of `Q`, held in the runtime probe until `go` exists in the returned
+/// directory; the client has not left yet.
+async fn a_derive_held_in_its_probe(w: &World) -> (PathBuf, common::daemon_proc::AdminCall) {
     // the server file changes, so the next facts are probed; this probe waits for the test
     let dir = w.server1.parent().unwrap().to_path_buf();
     let d = dir.display();
@@ -2378,6 +2374,17 @@ async fn a_derive_finishes_when_the_client_leaves() {
         .await;
     w.until("the probe runs", async || dir.join("probing").exists())
         .await;
+    (dir, call)
+}
+
+/// Verifies: REQ-PROF-006/AC1
+///
+/// The client leaves while the runtime is probed for the derive: the profile is written anyway,
+/// and nothing releases the edit lock before that.
+#[tokio::test]
+async fn a_derive_finishes_when_the_client_leaves() {
+    let w = world(Q_PROFILE).await;
+    let (dir, call) = a_derive_held_in_its_probe(&w).await;
     call.leave().await;
     std::fs::write(dir.join("go"), "").unwrap();
     w.until("the baseline is written and logged", async || {
@@ -2386,4 +2393,45 @@ async fn a_derive_finishes_when_the_client_leaves() {
     .await;
     let config = std::fs::read_to_string(w.d.config_path()).unwrap();
     assert!(config.contains("[profiles.Q_BASE]"), "{config}");
+}
+
+/// Verifies: REQ-DMN-009/AC1
+///
+/// The daemon is told to stop while a change that no client waits for is still under way: its
+/// config write is finished before the daemon ends.
+#[tokio::test]
+async fn a_shutdown_waits_for_the_config_write_of_a_change() {
+    let mut w = world(Q_PROFILE).await;
+    let (dir, call) = a_derive_held_in_its_probe(&w).await;
+    call.leave().await;
+    let pid = rustix::process::Pid::from_raw(w.d.child.id() as i32).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+    w.until("the runtime is stopped", async || {
+        w.d.log().contains("Ready -> Degraded")
+    })
+    .await;
+    // short: the held probe has its own time limit (`STARTUP_MS`)
+    let early = common::daemon_proc::wait_exit(&mut w.d.child, Duration::from_millis(500));
+    std::fs::write(dir.join("go"), "").unwrap();
+    assert!(early.is_none(), "ended before the change: {}", w.d.log());
+    let status = common::daemon_proc::wait_exit(&mut w.d.child, Duration::from_secs(20));
+    assert!(status.is_some(), "never ended: {}", w.d.log());
+    let config = std::fs::read_to_string(w.d.config_path()).unwrap();
+    assert!(config.contains("[profiles.Q_BASE]"), "{config}");
+}
+
+/// Verifies: REQ-DMN-009/AC1
+#[tokio::test]
+async fn no_runtime_is_started_once_the_daemon_is_stopping() {
+    let r = rig();
+    r.apply("M1").await;
+    let unit = r.inst.current_unit().await.unwrap();
+    r.stop().await;
+    let before = r.starts("r1");
+    r.shared
+        .stopping
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let started = r.inst.start_main(unit).await;
+    assert!(started.is_err(), "{started:?}");
+    assert_eq!(r.starts("r1"), before);
 }

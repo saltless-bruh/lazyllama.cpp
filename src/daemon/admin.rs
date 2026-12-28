@@ -197,7 +197,7 @@ async fn runtime_verb(
         )
         .into_response();
     };
-    super::detached::to_the_end(run_verb(rt.clone(), verb)).await
+    super::detached::to_the_end(ctx.shared.clone(), run_verb(rt.clone(), verb)).await
 }
 
 async fn run_verb(rt: Arc<crate::runtime::Runtime>, verb: String) -> axum::response::Response {

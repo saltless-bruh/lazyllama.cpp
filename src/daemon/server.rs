@@ -66,6 +66,7 @@ pub struct Shared {
     startup_residency_reason: RwLock<Option<String>>,
     /// Set when shutdown begins: listener ends are expected then, not failures.
     pub stopping: std::sync::atomic::AtomicBool,
+    pub changes: super::detached::Changes,
     /// Config revision, pending restarts and the last reload error (REQ-CFG-011).
     pub config: super::reload::ConfigStatus,
     /// What each probed runtime can do, for the availability of its profiles.
@@ -97,6 +98,7 @@ impl Shared {
             startup_residency: RwLock::new("on_first_request"),
             startup_residency_reason: RwLock::new(None),
             stopping: std::sync::atomic::AtomicBool::new(false),
+            changes: Default::default(),
             config: super::reload::ConfigStatus::default(),
             capabilities: crate::runtime::board::CapabilityBoard::default(),
             external: std::sync::OnceLock::new(),

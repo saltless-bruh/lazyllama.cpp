@@ -42,6 +42,9 @@ impl Instances {
         cfg: &ConfigV2,
         pin: Option<&Pinned>,
     ) -> Result<u32, StartError> {
+        if self.shared.stopping.load(Ordering::SeqCst) {
+            return Err(StartError::Unit("the daemon is stopping".into()));
+        }
         let backend = self
             .backend_at(&unit.runtime, pin.map(|p| p.executable.as_path()))
             .ok_or_else(|| StartError::Unit(format!("unknown runtime {:?}", unit.runtime)))?;
