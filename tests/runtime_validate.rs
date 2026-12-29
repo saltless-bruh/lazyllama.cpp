@@ -967,7 +967,7 @@ fn a_flag_after_a_credential_flag_is_refused_in_both_modes() {
             assert_eq!(e.params, [extra[0]], "{extra:?}: {e}");
             assert_eq!(e.code, "CONFIG_INVALID", "{e}");
             let said = format!("{e} {e:?}");
-            assert!(said.contains("`env`"), "{said}");
+            assert!(said.contains("its own API key"), "{said}");
             for hidden in ["n-cpu-ffn", "s3cret", "--temp"] {
                 assert!(!said.contains(hidden), "{said}");
             }
@@ -990,7 +990,12 @@ async fn a_start_with_a_flag_after_a_credential_flag_spawns_nothing() {
     let help = fixture("upstream/8cef8201a/help.txt");
     let single: Vec<&str> = help.lines().filter(|l| !l.contains("--models-")).collect();
     for help in [help.clone(), single.join("\n")] {
-        let r = rig(&help, "extra_args = [\"--hf-token\", \"--n-cpu-ffn=4\"]\n");
+        let r = rig(&help, "");
+        // past the loader, which refuses the literal (REQ-SEC-003/AC3): the start refuses too
+        let mut cfg = (*r.inst.config()).clone();
+        let extra = ["--hf-token", "--n-cpu-ffn=4"].map(String::from);
+        cfg.profiles.get_mut("A").unwrap().extra_args = extra.into();
+        r.inst.set_config(Arc::new(cfg));
         let unit = r.inst.unit_for("r1", Some("A")).unwrap();
         let e = r.inst.start_main(unit).await.unwrap_err().to_string();
         assert!(e.contains("--hf-token"), "{e}");

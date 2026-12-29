@@ -364,7 +364,8 @@ async fn the_smoke_chat_has_a_total_deadline() {
 
 /// Verifies: REQ-SEC-004/AC1
 ///
-/// A secret value from `extra_args` is in no log line, record or output.
+/// A secret-named value from `extra_args` is in no log line, record or output. It names a file:
+/// a literal credential makes the config invalid (REQ-SEC-003/AC3).
 #[tokio::test]
 async fn a_secret_extra_arg_is_redacted_from_logs_and_records() {
     let token = "hf-extra-t0ken-77qq";
@@ -375,7 +376,7 @@ async fn a_secret_extra_arg_is_redacted_from_logs_and_records() {
     let keys_and_tables = fault.as_str();
     let p2 = format!(
         "[profiles.P2]\nruntime = \"cand\"\nmodel = \"MODEL\"\nest_vram_gb = 1.0\n\
-         est_ram_gb = 1.0\nextra_args = [\"--hf-token\", \"{token}\"]\n"
+         est_ram_gb = 1.0\nextra_args = [\"--hf-token-file\", \"{token}\"]\n"
     );
     let dir = ShortDir::new("cs");
     let gguf = dir.0.join("p2.gguf");
@@ -383,7 +384,7 @@ async fn a_secret_extra_arg_is_redacted_from_logs_and_records() {
     let p2 = p2.replace("MODEL", &gguf.display().to_string());
     let w = World::up(Opts {
         cand_faults: keys_and_tables,
-        cand_help: "       --hf-token TOKEN                a token\n",
+        cand_help: "       --hf-token-file FNAME           a file with a token\n",
         extra: &p2,
         ..Opts::default()
     })

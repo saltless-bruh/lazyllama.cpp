@@ -383,5 +383,6 @@ pub fn validate_v2(cfg: &ConfigV2, file: &Path) -> Result<(), ConfigError> {
     validate_security(cfg, file)?;
     validate_tables(cfg, file)?;
     validate_runtimes_and_profiles(cfg, file)?;
-    validate_helpers(cfg, file)
+    validate_helpers(cfg, file)?;
+    super::secret_literal::check(cfg, file)
 }

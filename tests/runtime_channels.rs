@@ -135,7 +135,7 @@ impl World {
              [storage]\ndata_dir = {data}\n\n\
              # the build in use\n[runtimes.main]\ntype = \"llama.cpp\" # trailing note\n\
              server = {ms} # where it lives\nenv = {{ {me} }}\nchannel = \"stable\"\n\n\
-             [runtimes.cand]\ntype = \"llama.cpp\"\nserver = {cs}\nenv = {{ {ce}, HF_TOKEN = \"{SECRET}\" }}\n\
+             [runtimes.cand]\ntype = \"llama.cpp\"\nserver = {cs}\nenv = {{ {ce}, HF_TOKEN_FILE = \"{SECRET}\" }}\n\
              channel = \"testing\"\n\n\
              # my profile\n[profiles.P1]\nruntime = \"main\"\nmodel = {m}\nctx_size = 4096\n\
              est_vram_gb = 1.0\nest_ram_gb = 1.0\n\n{extra}",
@@ -483,7 +483,7 @@ async fn the_record_holds_no_secret() {
     assert!(!text.contains(SECRET), "{text}");
     assert!(!text.contains(key.trim()), "{text}");
     assert!(
-        text.contains("HF_TOKEN"),
+        text.contains("HF_TOKEN_FILE"),
         "the name stays, the value does not"
     );
 }

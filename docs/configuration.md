@@ -76,6 +76,17 @@ says what the program does then.
 A secret is never written in the file. Name an environment variable (`env`) or a private file
 (`file`: a regular file, no group or other permission, owned by the daemon's user).
 
+This also holds for the tables that reach a runtime:
+`profiles.<id>.extra_args` and `.process_env`, `runtimes.<id>.env` and `.preset_globals`, and
+`helpers.<id>.process_env`. A literal value there makes the config invalid (`CONFIG_INVALID`):
+of a credential option in any spelling (`--api-key`, `--hf-token`, `-hft`), of a variable whose
+name carries a credential (`HF_TOKEN`, `LLAMA_API_KEY`), a URL with a password, or a header
+with `Authorization` or `Bearer`. A file can be named (`--api-key-file`, `--ssl-key-file`,
+`*_FILE`, `*_PATH`), and a number or a switch is no secret. LazyLlama gives the runtime its own
+API key. There is no key for a reference to a variable or a file for the other values: a
+runtime cannot get such a value through LazyLlama at this time.
+
+
 | Key | Type | Default | Allowed | Applies by | Meaning |
 |---|---|---|---|---|---|
 | `security.require_auth` | boolean | `true` | `true`, `false` | reload | `true`: a protected route needs a valid credential. `false`: with no key and no control token, the `/v1` routes are open on loopback. Admin routes always need admin rights |
@@ -153,7 +164,7 @@ client's `model` is the profile ID. Examples are in `examples/profiles/`.
 | `profiles.<id>.tags` | string array | empty | any | no effect | Your labels |
 | `profiles.<id>.est_vram_gb` | number | unset | a number of 0 or more | reload | With `est_ram_gb`, replaces the oracle's estimate from the file name. One of the two alone does nothing |
 | `profiles.<id>.est_ram_gb` | number | unset | a number of 0 or more | reload | As above |
-| `profiles.<id>.extra_args` | string array | empty | flags the runtime's help lists, not a flag of a param below | model reload | Passed on as written. In router mode no sampler flag. A credential flag (its name holds `key`, `token`, `secret`, `password` or `bearer`, or it is another spelling of such a flag, for example `-hft` for `--hf-token`) has its value hidden in `profile show`, `config check`, validation records and the log. The flag and its value are two entries (or `flag=value`): an entry with white space in which any word is a credential flag is refused, and only that flag is named. A value with no flag before it is named by its place in the list. `profile show` and `config check` print only the plain flags of a list that is refused. A credential flag must not be followed by a token that starts like a flag: a start and `config check` refuse it. Give a credential through the runtime's `env` |
+| `profiles.<id>.extra_args` | string array | empty | flags the runtime's help lists, not a flag of a param below | model reload | Passed on as written. In router mode no sampler flag. A credential flag (its name holds `key`, `token`, `secret`, `password` or `bearer`, or it is another spelling of such a flag, for example `-hft` for `--hf-token`) has its value hidden in `profile show`, `config check`, validation records and the log. The flag and its value are two entries (or `flag=value`): an entry with white space in which any word is a credential flag is refused, and only that flag is named. A value with no flag before it is named by its place in the list. `profile show` and `config check` print only the plain flags of a list that is refused. A literal credential makes the config invalid (see Secrets) |
 | `profiles.<id>.process_env` | table of strings | empty | any variables | runtime restart | Added to the environment. It wins over `env` and over the env params |
 
 ### Profile params

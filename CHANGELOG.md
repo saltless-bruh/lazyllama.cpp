@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **A literal secret in a runtime, profile or helper table makes a v2 config invalid**
+  (`extra_args`, `env`, `process_env`, `preset_globals`). Name a file instead. `config check`
+  hides such values, and they are taken out of runtime output.
+
 ### Fixed
 - The generated router presets, their `.bak`, the validation scratch directory and the console
   history were readable by other users. They can hold a credential: the files are now 0600 and

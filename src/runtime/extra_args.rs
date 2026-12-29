@@ -2,7 +2,7 @@
 //! the config check and the redaction of records all see the same flags and values
 //! (REQ-RT-008/AC1).
 use super::capability::CapabilitySet;
-use crate::config::{ConfigV2, secret_option};
+use crate::config::{ConfigV2, literal_secret, secret_option};
 
 /// What the value of a credential is shown and stored as.
 pub(crate) const REDACTED: &str = "<redacted>";
@@ -20,11 +20,13 @@ pub(crate) struct ExtraArg<'a> {
 /// A credential-named flag followed by a token that starts like a flag: it cannot be told
 /// whether that token is its value.
 pub(crate) const AMBIGUOUS: &str = "is followed by a token that starts like a flag, so it cannot \
-     be told whether that is its value; set the credential through the runtime's `env`";
+     be told whether that is its value; LazyLlama \
+     gives the runtime its own API key, and a key file can be named";
 
 /// A credential and its value in one entry, with white space between them.
 const ONE_ENTRY: &str = "is written with its value in one entry; write the flag and the value \
-     as two entries, or set the credential through the runtime's `env`";
+     as two entries, or LazyLlama \
+     gives the runtime its own API key, and a key file can be named";
 
 /// A token that starts a flag: `-x` or `--long`, not a negative number.
 pub(crate) fn is_flag(t: &str) -> bool {
@@ -73,17 +75,18 @@ pub(crate) fn split<'a>(extra: &'a [String], caps: Option<&CapabilitySet>) -> Ve
             Some((head, v)) if flagged => (head, Some(v)),
             _ => (token.as_str(), None),
         };
-        let hidden = flagged && secret(flag, caps);
+        // a count (`...-tokens`) takes no flag as its value
+        let value_next = flagged && hidden(flag, caps);
         let next = extra
             .get(at + 1)
             .filter(|_| flagged && inline.is_none())
-            .filter(|n| hidden || (!is_flag(n) && one_entry(n, caps).is_none()));
+            .filter(|n| value_next || (!is_flag(n) && one_entry(n, caps).is_none()));
         let len = 1 + usize::from(next.is_some());
         out.push(ExtraArg {
             flag,
             value: inline.or(next.map(String::as_str)),
             tokens: &extra[at..at + len],
-            refused: (hidden && next.is_some_and(|n| is_flag(n))).then_some(AMBIGUOUS),
+            refused: (value_next && next.is_some_and(|n| is_flag(n))).then_some(AMBIGUOUS),
         });
         at += len;
     }
@@ -115,8 +118,11 @@ pub(crate) fn redact(
 ) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     for a in split(args, caps) {
-        let hide = hidden(a.flag, caps) || a.refused == Some(ONE_ENTRY);
-        let Some(value) = a.value.filter(|_| hide) else {
+        let hide = |v: &&str| {
+            // also a header or a proxy URL, whose flag has no credential name
+            hidden(a.flag, caps) || a.refused == Some(ONE_ENTRY) || literal_secret(a.flag, v)
+        };
+        let Some(value) = a.value.filter(hide) else {
             out.extend_from_slice(a.tokens);
             continue;
         };
@@ -157,8 +163,8 @@ pub(crate) fn shown(args: &[String], caps: Option<&CapabilitySet>) -> Vec<String
     tokens.collect()
 }
 
-/// Every credential value that the config hands to a runtime: in `extra_args` and in the
-/// preset globals. None of them belongs in a log line.
+/// Every credential value that the config hands to a runtime: in `extra_args`, the preset
+/// globals and the env tables. None of them belongs in a log line.
 pub(crate) fn config_secrets(cfg: &ConfigV2, caps: Option<&CapabilitySet>) -> Vec<String> {
     let mut out = Vec::new();
     for p in cfg.profiles.values() {
@@ -167,11 +173,36 @@ pub(crate) fn config_secrets(cfg: &ConfigV2, caps: Option<&CapabilitySet>) -> Ve
     let globals = cfg.runtimes.values().flat_map(|r| &r.preset_globals);
     out.extend(
         globals
-            .filter(|(k, _)| hidden(k, caps))
+            .filter(|(k, v)| hidden(k, caps) || literal_secret(k, v))
+            .map(|(_, v)| v.clone()),
+    );
+    let envs = cfg.runtimes.values().map(|r| &r.env);
+    let envs = envs.chain(cfg.profiles.values().map(|p| &p.process_env));
+    let envs = envs.chain(cfg.helpers.values().map(|h| &h.process_env));
+    out.extend(
+        envs.flatten()
+            .filter(|(k, v)| literal_secret(k, v))
             .map(|(_, v)| v.clone()),
     );
     out.retain(|v| !v.is_empty());
     // the longest first: a value that begins another must not leave the rest of it
     out.sort_by_key(|v| std::cmp::Reverse(v.len()));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact;
+
+    /// Verifies: REQ-SEC-006/AC1
+    ///
+    /// The second line behind the config's refusal of a literal credential.
+    #[test]
+    fn the_short_form_of_a_credential_is_redacted() {
+        let args = ["-hft", "hf_1", "--alias", "a"].map(String::from);
+        let mut secrets = Vec::new();
+        let shown = redact(&args, None, &mut secrets);
+        assert_eq!(shown, ["-hft", "<redacted>", "--alias", "a"]);
+        assert_eq!(secrets, ["hf_1"]);
+    }
 }

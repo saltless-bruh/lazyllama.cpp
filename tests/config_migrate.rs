@@ -1395,7 +1395,7 @@ fn config_check_refuses_a_flag_after_a_credential_flag() {
         let out = cli(&check_site_with(&help, "", keys), &["config", "check"]);
         let said = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{said}");
-        for part in ["profiles.S.extra_args", "--api-key", "`env`"] {
+        for part in ["profiles.S.extra_args", "--api-key", "its own API key"] {
             assert!(said.contains(part), "{part}: {said}");
         }
         assert!(!said.contains("s3cret"), "{said}");

@@ -654,3 +654,162 @@ fn a_fifo_as_a_key_file_is_refused_without_waiting() {
         .unwrap_err();
     assert!(e.found.contains("not a regular file"), "{e}");
 }
+
+// ───────────────────── literal secrets ─────────────────────
+
+const PLANTED: &str = "sk-PLANTED9";
+
+/// A config whose `table` (of the runtime, of the profile or of a helper) is `line`.
+fn with_table(table: &str, line: &str) -> String {
+    match table {
+        "extra_args" => format!("{BASE}extra_args = {line}\n"),
+        "process_env" => format!("{BASE}process_env = {line}\n"),
+        "env" | "preset_globals" => BASE.replace(
+            "llama-server\"\n",
+            &format!("llama-server\"\n{table} = {line}\n"),
+        ),
+        _ => format!(
+            "{BASE}\n[helpers.h]\nrole = \"embedding\"\nruntime = \"rt\"\nmodel = \"/m/e.gguf\"\n\
+             port = 8090\nprocess_env = {line}\n"
+        ),
+    }
+}
+
+/// Verifies: REQ-SEC-003/AC3
+#[test]
+fn a_literal_secret_of_a_runtime_table_is_invalid() {
+    let arg = |a: &str| a.replace('#', PLANTED);
+    for (table, line, key, named) in [
+        (
+            "extra_args",
+            r##"["--api-key", "#"]"##,
+            "extra_args",
+            "--api-key",
+        ),
+        (
+            "extra_args",
+            r##"["--hf-token=#"]"##,
+            "extra_args",
+            "--hf-token",
+        ),
+        ("extra_args", r##"["-hft", "#"]"##, "extra_args", "-hft"),
+        ("extra_args", r##"["-hft#"]"##, "extra_args", "entry 1"),
+        (
+            "extra_args",
+            r##"["--verbose", "--hf-token:#"]"##,
+            "extra_args",
+            "entry 2",
+        ),
+        (
+            "extra_args",
+            r##"['--api-key"#']"##,
+            "extra_args",
+            "entry 1",
+        ),
+        (
+            "extra_args",
+            r##"["--api-key=", "#"]"##,
+            "extra_args",
+            "entry 2",
+        ),
+        (
+            "extra_args",
+            r##"["--alias=x --api-key #"]"##,
+            "extra_args",
+            "--api-key",
+        ),
+        (
+            "extra_args",
+            r##"["--ui-mcp-proxy-header", "Authorization: Bearer #"]"##,
+            "extra_args",
+            "--ui-mcp-proxy-header",
+        ),
+        (
+            "env",
+            r##"{ HF_TOKEN = "#" }"##,
+            "runtimes.rt.env.HF_TOKEN",
+            "HF_TOKEN",
+        ),
+        (
+            "env",
+            r##"{ https_proxy = "http://u:#@h:3128" }"##,
+            "runtimes.rt.env.https_proxy",
+            "https_proxy",
+        ),
+        (
+            "process_env",
+            r##"{ LLAMA_API_KEY = "#" }"##,
+            "profiles.A_STD.process_env.LLAMA_API_KEY",
+            "LLAMA_API_KEY",
+        ),
+        (
+            "preset_globals",
+            r##"{ api-key = "#" }"##,
+            "runtimes.rt.preset_globals.api-key",
+            "api-key",
+        ),
+        (
+            "helper",
+            r##"{ HF_TOKEN = "#" }"##,
+            "helpers.h.process_env.HF_TOKEN",
+            "HF_TOKEN",
+        ),
+    ] {
+        let e = parse(&with_table(table, &arg(line)));
+        let e = e.map(drop).expect_err(line);
+        assert!(e.key.contains(key), "{line}: {e}");
+        let said = e.to_string();
+        assert!(
+            said.contains(named) && !said.contains(PLANTED),
+            "{line}: {said}"
+        );
+        assert!(
+            said.contains("its own API key") && said.contains("key file"),
+            "{said}"
+        );
+    }
+}
+
+/// Verifies: REQ-SEC-003/AC3
+///
+/// Files, counts, switches, numbers and lists of header names are no secret. The options are
+/// those of the two captured helps whose name only looks like one.
+#[test]
+fn a_name_that_only_looks_like_a_secret_stays_valid() {
+    for (table, line) in [
+        ("extra_args", r#"["--api-key-file", "/k/key"]"#),
+        ("extra_args", r#"["--ssl-key-file=/k/tls.pem"]"#),
+        (
+            "extra_args",
+            r#"["--image-max-tokens", "1024", "--image-min-tokens", "8"]"#,
+        ),
+        (
+            "extra_args",
+            r#"["--checkpoint-every-n-tokens", "-1", "--mtmd-batch-max-tokens=2"]"#,
+        ),
+        ("extra_args", r#"["--tts-use-guide-tokens", "--verbose"]"#),
+        (
+            "extra_args",
+            r#"["--cors-headers", "Authorization,Content-Type"]"#,
+        ),
+        ("extra_args", r#"["--api-key", ""]"#),
+        (
+            "env",
+            r#"{ HF_TOKEN_PATH = "/k/t", LLAMA_ARG_API_KEY_FILE = "/k/a" }"#,
+        ),
+        (
+            "env",
+            r#"{ LLAMA_ARG_SSL_KEY_FILE = "/k/s", LLAMA_ARG_IMAGE_MAX_TOKENS = "9" }"#,
+        ),
+        (
+            "env",
+            r#"{ TOKENIZERS_PARALLELISM = "false", https_proxy = "http://u@h:1" }"#,
+        ),
+        (
+            "preset_globals",
+            r#"{ image-max-tokens = "1024", api-key-file = "/k" }"#,
+        ),
+    ] {
+        parse(&with_table(table, line)).unwrap_or_else(|e| panic!("{line}: {e}"));
+    }
+}

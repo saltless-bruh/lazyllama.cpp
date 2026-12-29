@@ -31,6 +31,19 @@ struct World {
 /// A daemon with one profile `M1` whose `extra_args` are `extra` (a TOML array). The fake
 /// runtime writes `said` to its stderr at each chat request.
 async fn world(help: &str, extra: &str, said: &str) -> World {
+    let (dir, control, cfg) = site(help, extra, said);
+    let d = DaemonProc::start_config(control, &cfg, &[]);
+    assert_eq!(
+        d.wait_healthz(Duration::from_secs(15)).await,
+        200,
+        "{}",
+        d.log()
+    );
+    World { d, dir }
+}
+
+/// The files of that world, its control port and its config.
+fn site(help: &str, extra: &str, said: &str) -> (ShortDir, u16, String) {
     let dir = ShortDir::new("sf");
     std::fs::write(dir.0.join("help.txt"), help).unwrap();
     std::fs::write(dir.0.join("m.gguf"), b"GGUF\0\0\0\0").unwrap();
@@ -56,14 +69,7 @@ async fn world(help: &str, extra: &str, said: &str) -> World {
         q(fake_bin()),
         q(&dir.0.join("m.gguf")),
     );
-    let d = DaemonProc::start_config(control, &cfg, &[]);
-    assert_eq!(
-        d.wait_healthz(Duration::from_secs(15)).await,
-        200,
-        "{}",
-        d.log()
-    );
-    World { d, dir }
+    (dir, control, cfg)
 }
 
 fn upstream_help() -> String {
@@ -173,8 +179,10 @@ fn assert_hidden(all: &[(String, String)], secret: &str) {
 
 /// Verifies: REQ-SEC-006/AC1, REQ-PROF-009/AC1
 #[tokio::test(flavor = "multi_thread")]
-async fn the_short_form_of_a_credential_is_never_shown_or_stored() {
-    let extra = format!("[\"-hft\", \"{SECRET}\"]");
+async fn a_credential_named_value_is_never_shown_or_stored() {
+    // a literal `-hft` value makes the config invalid (REQ-SEC-003/AC3); a secret-named file
+    // option is the value that can still reach a runtime
+    let extra = format!("[\"--ssl-key-file\", \"{SECRET}\"]");
     let w = world(&upstream_help(), &extra, &format!("token is {SECRET}")).await;
     w.settled().await;
     let (code, body) = w.chat().await;
@@ -259,15 +267,24 @@ async fn a_refused_credential_is_refused_without_its_text() {
         // a token that belongs to no flag is named by its place, never echoed
         ("[\"--api-key=\", \"sk-6SECRET\"]", "sk-6SECRET", "entry 2"),
     ] {
-        let w = world(&upstream_help(), extra, "ready").await;
-        w.settled().await;
-        let (code, body) = w.chat().await;
-        assert_ne!(code, 200, "{extra}: {body}");
-        let mut all = everything(&w).await;
-        all.push(("chat".into(), body));
+        let (dir, control, cfg) = site(&upstream_help(), extra, "ready");
+        let d = DaemonProc::start_config(control, &cfg, &[]);
+        assert_ne!(d.wait_healthz(Duration::from_secs(3)).await, 200, "{extra}");
+        let w = World { d, dir };
+        let all = vec![
+            ("daemon log".to_string(), w.d.log()),
+            ("config check".to_string(), w.cli(&["config", "check"])),
+            (
+                "config check --json".to_string(),
+                w.cli(&["config", "check", "--json"]),
+            ),
+        ];
         assert_hidden(&all, secret);
-        let log = w.d.log();
-        assert!(log.contains(why), "{extra}: the flag is named:\n{log}");
+        for (what, text) in &all[1..] {
+            let refused = text.contains("CONFIG_INVALID") || text.contains("\"valid\":false");
+            assert!(refused, "{extra} {what}: {text}");
+            assert!(text.contains(why), "{extra} {what}: {text}");
+        }
     }
 }
 
@@ -276,8 +293,9 @@ async fn a_refused_credential_is_refused_without_its_text() {
 /// One value begins another: nothing of the longer one stays in a log line.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_value_that_begins_another_leaves_nothing_of_it() {
-    let extra = "[\"--hf-token\", \"sk-Zpre\", \"--ssl-key-file\", \"sk-ZpreTAILSECRET\"]";
-    let w = world(&upstream_help(), extra, "it says sk-ZpreTAILSECRET").await;
+    let extra = "[\"--hf-token-file\", \"sk-Zpre\", \"--ssl-key-file\", \"sk-ZpreTAILSECRET\"]";
+    let help = upstream_help() + "\n       --hf-token-file FNAME           a file with a token\n";
+    let w = world(&help, extra, "it says sk-ZpreTAILSECRET").await;
     w.settled().await;
     let (code, body) = w.chat().await;
     assert_eq!(code, 200, "{body}\n{}", w.d.log());

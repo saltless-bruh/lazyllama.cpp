@@ -24,6 +24,7 @@ pub mod reload;
 mod schema;
 mod schema_v2;
 mod schema_v2_defs;
+mod secret_literal;
 mod secret_source;
 mod toml_comments;
 mod validation;
@@ -53,6 +54,7 @@ pub use schema::{
     SCHEMA_VERSION_V2, SCRATCH_HEALTH_POLL_MS, SCRATCH_PORT_ATTEMPTS, SHUTDOWN_GRACE_MS,
     SMOKE_MAX_TOKENS, STARTUP_MS, SchemaVersion, Source, TUI_INPUT_LATENCY_MS, Timeouts,
 };
+pub(crate) use secret_literal::literal as literal_secret;
 pub use secret_source::{resolve_control_token, resolve_control_token_v2, resolve_upstream_key};
 pub use v2::{
     Channel, ConfigV2, DaemonCfg, HelperDef, HelperRole, KeyDef, KeyScope, LegacyV1, OracleCfg,

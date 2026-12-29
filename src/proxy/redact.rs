@@ -32,3 +32,18 @@ impl Redactor {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Redactor;
+
+    /// Verifies: REQ-SEC-006/AC1
+    #[test]
+    fn a_value_that_begins_another_leaves_nothing_of_it() {
+        let r = Redactor::new(vec!["sk-pre".into(), "sk-preTAIL".into()]);
+        assert_eq!(
+            r.redact("a sk-preTAIL b sk-pre"),
+            "a <redacted> b <redacted>"
+        );
+    }
+}

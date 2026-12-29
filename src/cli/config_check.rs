@@ -1,7 +1,7 @@
 //! `lazyllama config check` (REQ-CFG-013): validate, print the effective config with secrets
 //! redacted, start nothing.
 use super::output::{Exit, outln};
-use crate::config::{self, ConfigV1, ConfigV2, SchemaVersion};
+use crate::config::{self, ConfigV1, ConfigV2, SchemaVersion, literal_secret};
 use crate::runtime::capability::{self, CapabilitySet};
 use crate::runtime::{extra_args, resolved, validate};
 use serde_json::{Map, Value, json};
@@ -208,12 +208,27 @@ fn redacted(cfg: &ConfigV2) -> Value {
     for p in clean.profiles.values_mut() {
         p.extra_args = extra_args::shown(&p.extra_args, None);
     }
+    let hide = |table: &mut std::collections::BTreeMap<String, String>| {
+        for (key, value) in table {
+            if literal_secret(key, value) {
+                *value = REDACTED.to_string();
+            }
+        }
+    };
     for r in clean.runtimes.values_mut() {
+        hide(&mut r.env);
+        hide(&mut r.preset_globals);
         for (key, value) in &mut r.preset_globals {
             if extra_args::hidden(key, None) {
                 *value = REDACTED.to_string();
             }
         }
+    }
+    for p in clean.profiles.values_mut() {
+        hide(&mut p.process_env);
+    }
+    for h in clean.helpers.values_mut() {
+        hide(&mut h.process_env);
     }
     for secret in [
         &mut clean.legacy.control_token,
@@ -268,5 +283,51 @@ mod tests {
         assert_eq!(v["infer_bearer"], REDACTED);
         assert_eq!(v["port"], 8081);
         assert!(v.get("host").is_none());
+    }
+
+    /// Verifies: REQ-SEC-006/AC1, REQ-CFG-013/AC1
+    ///
+    /// The second line behind the refusal: no config that loads holds these.
+    #[test]
+    fn a_secret_of_an_env_table_is_redacted() {
+        let text = "schema_version = 2\n[runtimes.r]\ntype = \"llama.cpp\"\nserver = \"/x\"\n\
+             [profiles.p]\nruntime = \"r\"\nmodel = \"/m\"\n\
+             [helpers.h]\nrole = \"embedding\"\nruntime = \"r\"\nmodel = \"/e\"\nport = 8090\n";
+        let mut cfg = crate::config::parse_v2(text, Path::new("c.toml"), &|_| None).unwrap();
+        let set = |m: &mut std::collections::BTreeMap<String, String>, k: &str, v: &str| {
+            m.insert(k.into(), v.into());
+        };
+        for r in cfg.runtimes.values_mut() {
+            set(&mut r.env, "HF_TOKEN", "s-env");
+            set(&mut r.env, "https_proxy", "http://u:s-proxy@h");
+            set(&mut r.env, "HF_TOKEN_PATH", "/kept");
+        }
+        for p in cfg.profiles.values_mut() {
+            set(&mut p.process_env, "LLAMA_API_KEY", "s-process");
+            p.extra_args = vec![
+                "--ui-mcp-proxy-header".into(),
+                "Authorization: Bearer s-header".into(),
+            ];
+        }
+        for h in cfg.helpers.values_mut() {
+            set(&mut h.process_env, "HF_TOKEN", "s-helper");
+        }
+        let shown = redacted(&cfg).to_string();
+        for s in ["s-env", "s-proxy", "s-process", "s-header", "s-helper"] {
+            assert!(!shown.contains(s), "{s}: {shown}");
+        }
+        assert!(shown.contains("/kept"), "{shown}");
+        // the same values are taken out of the runtime's output
+        let secrets = crate::runtime::extra_args::config_secrets(&cfg, None);
+        for s in [
+            "s-env",
+            "http://u:s-proxy@h",
+            "s-process",
+            "Authorization: Bearer s-header",
+            "s-helper",
+        ] {
+            assert!(secrets.iter().any(|x| x == s), "{s}: {secrets:?}");
+        }
+        assert!(!secrets.iter().any(|x| x == "/kept"), "{secrets:?}");
     }
 }

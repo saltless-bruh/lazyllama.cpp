@@ -643,7 +643,11 @@ fn a_turbo_draft_kv_type_in_extra_args_needs_the_capability() {
 /// Verifies: REQ-RT-008/AC2
 #[test]
 fn the_value_of_a_credential_flag_is_not_read_as_a_kv_type() {
-    let p = profile("extra_args = [\"--api-key\", \"turbo-s3cret\", \"-ctkd\", \"turbo3\"]\n");
+    // set on the parsed profile: a config file with a literal key is invalid (REQ-SEC-003/AC3)
+    let mut p = profile("");
+    p.extra_args = ["--api-key", "turbo-s3cret", "-ctkd", "turbo3"]
+        .map(String::from)
+        .into();
     let e = validate::profile(&p, &upstream(), ServeMode::Router).unwrap_err();
     assert_eq!(e.params, ["-ctkd"], "{e}");
     assert!(!format!("{e:?}").contains("s3cret"), "{e:?}");
