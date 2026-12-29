@@ -790,3 +790,19 @@ async fn the_fingerprint_belongs_to_the_unit_that_ran() {
         "after the stop, the dump still describes the unit that ran"
     );
 }
+
+/// Verifies: REQ-PROF-009/AC1
+///
+/// A build that was not probed is said to be unknown, with the reason, never left out.
+#[test]
+fn an_unprobed_build_is_null_with_a_reason_in_the_resolved_profile() {
+    let text = "schema_version = 2\n[runtimes.r]\ntype = \"llama.cpp\"\nserver = \"/x\"\n\
+                [profiles.A]\nruntime = \"r\"\nmodel = \"/m.gguf\"\n";
+    let cfg =
+        lazyllama::config::parse_v2(text, std::path::Path::new("/c.toml"), &|_| None).unwrap();
+    let (r, _) = resolve_profile(&cfg, &[], "A").unwrap();
+    for part in [r.fingerprint.commit, r.fingerprint.server_sha256] {
+        assert_eq!(part.value, None);
+        assert!(!part.source.is_empty());
+    }
+}

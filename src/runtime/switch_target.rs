@@ -3,6 +3,8 @@
 //! (REQ-PROF-005/AC1, REQ-RT-010/AC1). A refusal here leaves the running process untouched.
 use super::backend::StartError;
 use super::capability::CapabilitySet;
+use super::facts::RuntimeFacts;
+use super::fingerprint::Fingerprint;
 use super::instances::Instances;
 use super::on_request::start_profile;
 use super::switch::{Change, SwitchError, Target, plan};
@@ -81,6 +83,29 @@ pub(super) async fn caps_for(
     }
 }
 
+/// What `id` of `runtime` resolves against: the capabilities and the build of the process that
+/// would hold it, the live one when there is one.
+async fn holder_of(
+    i: &Arc<Instances>,
+    runtime: &str,
+    id: &str,
+) -> Result<(CapabilitySet, Option<Fingerprint>), SwitchError> {
+    let caps = caps_for(i, runtime, id).await?;
+    let build = match i.live(runtime) {
+        Some(l) => l.fingerprint.clone(),
+        None => i.runtime_facts(runtime).await.ok().map(|f| f.fingerprint),
+    };
+    Ok((caps, build))
+}
+
+/// The configured build of `runtime`, when it is another one than the live process's.
+async fn rebuilt(i: &Arc<Instances>, runtime: &str) -> Option<RuntimeFacts> {
+    i.live(runtime)?;
+    // cached while the server file is unchanged: no probe of its own then
+    let now = i.runtime_facts(runtime).await.ok()?;
+    i.build_moved(runtime, &now).then_some(now)
+}
+
 /// Plan `profile apply <id>`: validate against the profile's runtime, resolve it, compare it
 /// with what the process holds.
 pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, SwitchError> {
@@ -91,7 +116,7 @@ pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, S
         .get(id)
         .ok_or_else(|| SwitchError::UnknownProfile(id.to_string()))?;
     let current = i.current_unit().await;
-    let caps = caps_for(i, &p.runtime, id).await?;
+    let (caps, build) = holder_of(i, &p.runtime, id).await?;
     let router = caps.has("native_router");
     if router && i.main_cfg.router_ini.is_some() {
         return Err(SwitchError::OperatorPreset);
@@ -100,7 +125,7 @@ pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, S
     backend.validate_profile(p, cfg.runtimes.get(&p.runtime), &caps, mode(router))?;
     let unit = i.unit_for(&p.runtime, Some(id)).map_err(refuse)?;
     i.preflight_unit(&unit, &caps).map_err(refuse)?;
-    let resolved = i.resolve_with(id, &caps)?;
+    let mut resolved = i.resolve_with(id, &caps, build.as_ref())?;
     let applied = i.applied().await;
     let mut change = match &current {
         None => Change::RestartProcess,
@@ -112,6 +137,17 @@ pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, S
             plan(c, &resolved, hash)
         }
     };
+    // Nothing but the build differs (REQ-PROF-009/AC1): only a new process can hold that, and it
+    // is judged as the new build. A change of the profile itself reloads the model in the live
+    // process, as before (REQ-PROF-003/AC1).
+    if change == Change::None
+        && let Some(now) = rebuilt(i, &p.runtime).await
+    {
+        let mode = mode(now.caps.has("native_router"));
+        backend.validate_profile(p, cfg.runtimes.get(&p.runtime), &now.caps, mode)?;
+        resolved = i.resolve_with(id, &now.caps, Some(&now.fingerprint))?;
+        change = Change::RestartProcess;
+    }
     // applied, but the router may hold another model by now (a proxy request loads one)
     if change == Change::None && router && !i.model_ready(id).await {
         change = Change::ReloadModel;

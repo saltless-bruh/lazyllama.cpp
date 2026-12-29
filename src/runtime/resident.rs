@@ -130,17 +130,20 @@ impl Instances {
         }
     }
 
-    /// The profile `id` resolved against `caps`, with the env it would run with.
+    /// The profile `id` resolved against `caps` and the build of `fingerprint`, with the env it
+    /// would run with.
     pub fn resolve_with(
         &self,
         id: &str,
         caps: &super::capability::CapabilitySet,
+        fingerprint: Option<&super::fingerprint::Fingerprint>,
     ) -> Result<super::resolved::ResolvedProfile, super::resolved::ResolveError> {
         let (r, _) = super::resolved::resolve_profile_with(
             &self.config(),
             &self.daemon_env,
             id,
             Some(caps),
+            fingerprint,
         )?;
         Ok(r)
     }

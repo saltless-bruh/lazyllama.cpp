@@ -92,7 +92,10 @@ impl Instances {
         let Some(current) = self.current_unit().await else {
             return Ok(Change::RestartProcess);
         };
-        let (resolved, _) = resolve_profile_with(next, &self.daemon_env, id, Some(caps))?;
+        // the hash that is compared was made with the build of the process that holds the model
+        let build = self.ran_build(&current.runtime);
+        let (resolved, _) =
+            resolve_profile_with(next, &self.daemon_env, id, Some(caps), build.as_ref())?;
         let applied = self.applied().await;
         let hash = applied
             .as_ref()

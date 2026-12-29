@@ -178,7 +178,7 @@ async fn show(State(ctx): State<Arc<AdminCtx>>, Path(id): Path<String>) -> Respo
         ),
         Some(i) => match i.runtime_facts(&p.runtime).await {
             Err(e) => (Value::Null, Some(e.to_string())),
-            Ok(f) => match i.resolve_with(&id, &f.caps) {
+            Ok(f) => match i.resolve_with(&id, &f.caps, Some(&f.fingerprint)) {
                 Ok(r) => (
                     {
                         let caps = Some(&f.caps);
@@ -188,7 +188,7 @@ async fn show(State(ctx): State<Arc<AdminCtx>>, Path(id): Path<String>) -> Respo
                         let mut args = redact(&r.args[..typed], caps, &mut Vec::new());
                         args.extend(extra_args.iter().cloned());
                         json!({ "args": args, "env_hash": crate::runtime::env::hex(&r.env.hash()),
-                            "resolved_hash": r.resolved_hash })
+                            "resolved_hash": r.resolved_hash, "fingerprint": r.fingerprint })
                     },
                     None,
                 ),

@@ -152,7 +152,8 @@ pub fn snapshot(
     if let Some(p) = cfg.profiles.get_mut(&chosen.profile) {
         p.runtime = runtime.to_string();
     }
-    let (r, _) = resolve_profile_with(&cfg, &i.daemon_env, &chosen.profile, Some(&chosen.caps))?;
+    let (caps, build) = (Some(&chosen.caps), Some(&chosen.fingerprint));
+    let (r, _) = resolve_profile_with(&cfg, &i.daemon_env, &chosen.profile, caps, build)?;
     let mut secrets = Vec::new();
     let env: serde_json::Map<String, Value> = r
         .env
@@ -188,6 +189,7 @@ pub fn snapshot(
         "env": env,
         "model_path": r.model_path,
         "model_sha256": model_sha256,
+        "fingerprint": r.fingerprint,
         "resolved_hash": r.resolved_hash,
     });
     Ok((value, secrets))

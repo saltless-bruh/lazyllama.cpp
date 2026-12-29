@@ -95,6 +95,12 @@ impl Instances {
         self.ran.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
+    /// The fingerprint of the last start of `runtime`.
+    pub(super) fn ran_build(&self, runtime: &str) -> Option<Fingerprint> {
+        let ran = self.ran().filter(|p| p.runtime == runtime);
+        ran.and_then(|p| p.fingerprint.clone())
+    }
+
     /// What the process of `runtime` runs with, while it is alive.
     pub fn live(&self, runtime: &str) -> Option<Arc<Pinned>> {
         self.ran()

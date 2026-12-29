@@ -5,6 +5,7 @@
 use super::capability::CapabilitySet;
 use super::env::{self, EffectiveEnv};
 use super::extra_args;
+use super::fingerprint::{Fingerprint, Sourced};
 use crate::config::{ConfigV2, Profile};
 use crate::model::params::{self, FlagSpec, Kind, OffValue, ParamSpec};
 use serde::Serialize;
@@ -49,6 +50,24 @@ pub struct ResolvedArgs {
     pub preset: Vec<(String, String)>,
 }
 
+/// The build of the runtime that a profile resolves against, as the fingerprint record has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuntimeBuild {
+    pub commit: Sourced<String>,
+    pub server_sha256: Sourced<String>,
+}
+
+impl RuntimeBuild {
+    /// Of `fingerprint`; with none, both are `null` with the reason (INV-18).
+    pub fn of(fingerprint: Option<&Fingerprint>) -> Self {
+        let unknown = || Sourced::unknown("the runtime is not probed");
+        Self {
+            commit: fingerprint.map_or_else(unknown, |f| f.commit.clone()),
+            server_sha256: fingerprint.map_or_else(unknown, |f| f.server_sha256.clone()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedProfile {
     pub profile: String,
@@ -60,6 +79,7 @@ pub struct ResolvedProfile {
     /// `None` until models are hashed: never a made-up value (INV-18).
     pub model_sha256: Option<String>,
     pub model_sha256_note: Option<String>,
+    pub fingerprint: RuntimeBuild,
     pub resolved_hash: String,
 }
 
@@ -259,6 +279,9 @@ struct Snapshot<'a> {
     env: &'a BTreeMap<String, String>,
     model_path: &'a PathBuf,
     model_sha256: &'a Option<String>,
+    /// The values only: where one came from is no part of the build, `null` says unknown.
+    commit: &'a Option<String>,
+    server_sha256: &'a Option<String>,
 }
 
 pub fn resolve_profile(
@@ -266,16 +289,18 @@ pub fn resolve_profile(
     daemon_env: &[(String, String)],
     id: &str,
 ) -> Result<(ResolvedProfile, Vec<String>), ResolveError> {
-    resolve_profile_with(cfg, daemon_env, id, None)
+    resolve_profile_with(cfg, daemon_env, id, None, None)
 }
 
-/// As `resolve_profile`, with the flag spellings that the probed `caps` list. A switch resolves
-/// this way, so a variant param (the MoE cache) has its flag (REQ-RT-003).
+/// As `resolve_profile`, with the flag spellings that the probed `caps` list and the build that
+/// `fingerprint` names. A switch resolves this way, so a variant param (the MoE cache) has its
+/// flag (REQ-RT-003).
 pub fn resolve_profile_with(
     cfg: &ConfigV2,
     daemon_env: &[(String, String)],
     id: &str,
     caps: Option<&CapabilitySet>,
+    fingerprint: Option<&Fingerprint>,
 ) -> Result<(ResolvedProfile, Vec<String>), ResolveError> {
     let p = cfg
         .profiles
@@ -290,6 +315,7 @@ pub fn resolve_profile_with(
     let (env, warnings) = effective_env(cfg, daemon_env, &p.runtime, Some(p))?;
     let ResolvedArgs { args, preset } = resolve(p, caps)?;
     let model_sha256 = None;
+    let build = RuntimeBuild::of(fingerprint);
     let snap = Snapshot {
         runtime: &p.runtime,
         args: &args,
@@ -297,6 +323,8 @@ pub fn resolve_profile_with(
         env: env.vars(),
         model_path: &p.model,
         model_sha256: &model_sha256,
+        commit: &build.commit.value,
+        server_sha256: &build.server_sha256.value,
     };
     let bytes = serde_json::to_vec(&snap)?;
     let resolved_hash = env::hex(&Sha256::digest(bytes));
@@ -310,6 +338,7 @@ pub fn resolve_profile_with(
             model_path: p.model.clone(),
             model_sha256,
             model_sha256_note: Some("not measured: model files are not hashed yet".to_string()),
+            fingerprint: build,
             resolved_hash,
         },
         warnings,

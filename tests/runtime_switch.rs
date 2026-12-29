@@ -3119,3 +3119,47 @@ async fn a_profile_the_backend_refuses_is_not_started() {
     assert!(e.contains("veto: the backend refuses"), "{e}");
     assert_eq!(r.starts("r1"), 0);
 }
+
+/// Verifies: REQ-PROF-009/AC1, REQ-PROF-003/AC1
+///
+/// The build is part of the resolved profile: another binary under the same profile is another
+/// resolved profile, and applying it starts a new process.
+#[tokio::test]
+async fn another_binary_under_the_same_profile_is_a_change() {
+    let w = world("").await;
+    let apply = || out_json(&w.cli(&["profile", "apply", "M1", "--json"]));
+    let shown = || out_json(&w.cli(&["profile", "show", "M1", "--json"]))["resolved"].clone();
+    apply();
+    w.healthy().await;
+    assert_eq!(apply()["change"], "none");
+    let before = shown();
+    let build = &before["fingerprint"];
+    assert_eq!(build["commit"]["value"], COMMIT, "{before}");
+    assert_eq!(
+        build["server_sha256"]["value"],
+        sha256_hex(&w.server1),
+        "{before}"
+    );
+
+    // a rebuild replaces the file; the running process keeps its own bytes
+    let rebuilt = w.server1.with_extension("new");
+    let mut bytes = std::fs::read(&w.server1).unwrap();
+    bytes.extend_from_slice(b"rebuilt");
+    std::fs::copy(&w.server1, &rebuilt).unwrap();
+    std::fs::write(&rebuilt, bytes).unwrap();
+    std::fs::rename(&rebuilt, &w.server1).unwrap();
+
+    let after = shown();
+    assert_eq!(
+        after["fingerprint"]["server_sha256"]["value"],
+        sha256_hex(&w.server1),
+        "{after}"
+    );
+    assert_ne!(after["resolved_hash"], before["resolved_hash"]);
+    assert_eq!(after["args"], before["args"]);
+    let v = apply();
+    assert_eq!(v["change"], "restart_process", "{v}\n{}", w.d.log());
+    w.healthy().await;
+    assert_eq!(w.starts1(), 2, "{}", w.d.log());
+    assert_eq!(apply()["change"], "none");
+}

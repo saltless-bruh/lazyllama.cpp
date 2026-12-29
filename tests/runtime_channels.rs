@@ -433,6 +433,9 @@ async fn validate_stores_record_with_fingerprint() {
     assert!(r["at"].as_str().unwrap().contains('T'));
     assert_eq!(r["model"]["sha256"], sha(&w.model()));
     assert_eq!(r["resolved"]["profile"], "P1");
+    let build = &r["resolved"]["fingerprint"];
+    assert_eq!(build["server_sha256"]["value"], sha(&w.cand_bin()), "{r}");
+    assert_eq!(build["commit"], r["fingerprint"]["commit"], "{r}");
     assert!(r["resolved"]["env"]["FAKE_SCENARIO"].is_string());
     assert_eq!(r["hardware"]["gpu"]["value"], "Fake GPU");
     assert_eq!(r["hardware"]["driver_version"]["value"], Value::Null);
