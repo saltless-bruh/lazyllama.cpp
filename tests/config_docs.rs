@@ -297,3 +297,25 @@ fn the_capability_names_are_the_known_ones() {
     let named: BTreeSet<&str> = list.split('`').skip(1).step_by(2).collect();
     assert_eq!(named, KNOWN_CAPABILITIES.iter().copied().collect());
 }
+
+/// Verifies: REQ-PRX-015/AC2
+///
+/// `docs/cli.md` names every code that `/v1/status.unavailable` can hold.
+#[test]
+fn the_cli_reference_lists_every_unavailable_code() {
+    use lazyllama::config::{MODEL_NOT_FOUND, RUNTIME_NOT_FOUND};
+    use lazyllama::runtime::validate::{CONFIG_INVALID, RUNTIME_CAPABILITY_MISSING};
+    let doc = include_str!("../docs/cli.md");
+    let row = doc
+        .lines()
+        .find(|l| l.starts_with("Codes of `unavailable`"))
+        .expect("the list of codes");
+    for code in [
+        RUNTIME_NOT_FOUND,
+        MODEL_NOT_FOUND,
+        RUNTIME_CAPABILITY_MISSING,
+        CONFIG_INVALID,
+    ] {
+        assert!(row.contains(&format!("`{code}`")), "{code}: {row}");
+    }
+}

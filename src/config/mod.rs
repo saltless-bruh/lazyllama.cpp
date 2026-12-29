@@ -35,7 +35,10 @@ pub mod v2 {
     pub use super::schema_v2_defs::*;
 }
 
-pub use availability::{Availability, Check, Unavailable, availability, profile_check};
+pub use availability::{
+    Availability, Check, MODEL_NOT_FOUND, RUNTIME_NOT_FOUND, Unavailable, availability,
+    profile_check,
+};
 pub(crate) use ini::{secret_key, secret_option};
 pub use keys::{ResolvedKey, resolve_keys};
 pub use loader::{

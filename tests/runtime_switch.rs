@@ -3069,29 +3069,35 @@ fn counted() -> (Rig, Arc<Calls>) {
 
 /// Verifies: REQ-RT-001/AC1
 ///
-/// Capabilities, fingerprint and profile validation reach the manager through the backend, and
-/// a probe that is still valid is not run again.
+/// Capabilities, fingerprint and profile validation reach the manager through the backend: the
+/// numbers of calls are exact, so a use that goes beside the trait changes one of them.
 #[tokio::test]
 async fn the_manager_probes_and_validates_through_the_backend() {
     let (r, calls) = counted();
-    r.apply("M1").await;
-    assert!(calls.capabilities.load(SeqCst) > 0);
-    assert!(calls.fingerprint.load(SeqCst) > 0);
-    assert!(calls.validate.load(SeqCst) > 0);
-    let probes = (
-        calls.capabilities.load(SeqCst),
-        calls.fingerprint.load(SeqCst),
-    );
-    let facts = r.inst.runtime_facts("r1").await.unwrap();
-    assert!(facts.fingerprint.server_sha256.value.is_some());
-    assert_eq!(
-        probes,
+    // (capabilities, fingerprint, validate_profile)
+    let now = || {
         (
             calls.capabilities.load(SeqCst),
-            calls.fingerprint.load(SeqCst)
-        ),
-        "a cached probe is not run again"
-    );
+            calls.fingerprint.load(SeqCst),
+            calls.validate.load(SeqCst),
+        )
+    };
+    let unit = r.inst.unit_for("r1", Some("M1")).unwrap();
+    // each start: one probe, one fingerprint, and the two profiles of its env group
+    r.inst.start_main(unit.clone()).await.unwrap();
+    assert_eq!(now(), (1, 1, 2), "the first start");
+    r.inst.stop_main().await.unwrap();
+    r.inst.start_main(unit).await.unwrap();
+    assert_eq!(now(), (2, 2, 4), "the second start");
+    let facts = r.inst.runtime_facts("r1").await.unwrap();
+    assert!(facts.fingerprint.server_sha256.value.is_some());
+    assert_eq!(now(), (2, 2, 4), "a cached probe is not run again");
+    // the profile itself, then the preflight of its group
+    prepare_profile(&r.inst, "M2").await.unwrap();
+    assert_eq!(now(), (2, 2, 7), "profile apply");
+    // the three profiles of the runtime, the preflight, and the look at what the process holds
+    prepare_runtime(&r.inst, "r1").await.unwrap();
+    assert_eq!(now(), (2, 2, 14), "runtime use");
     r.stop().await;
 }
 

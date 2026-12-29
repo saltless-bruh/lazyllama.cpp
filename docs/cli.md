@@ -113,6 +113,8 @@ helper, with its state and, when there is one, the reason ([runtimes](runtimes.m
 process screen's terminate and kill refuse every process that the daemon started.
 See [operations](operations.md).
 
+Codes of `unavailable` (in `status` and `profile list`): `RUNTIME_NOT_FOUND` (the server file of the runtime cannot be used), `MODEL_NOT_FOUND` (the model file is missing or is not a GGUF file), `RUNTIME_CAPABILITY_MISSING` (the runtime cannot take a setting of the profile) and `CONFIG_INVALID` (a setting of the profile cannot be written for the runtime).
+
 `change` is `none` (nothing to do), `reload_model` (the same process, the model is reloaded) or
 `restart_process` (a new process: another runtime, another effective env, a process-scope
 setting, or a runtime without a router). The text form first prints what will happen and the
