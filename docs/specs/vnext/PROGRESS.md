@@ -127,3 +127,4 @@ One line per completed task (Appendix A format): `date · task · sha · DONE|BL
 2026-12-29 · P4 · T4.1 · (this commit) · DONE · gate verification G4-fix-1: the crash dump is written to `crash/` under the data dir, owner only, no longer to `$HOME` (REQ-CFG-008/AC2)
 2026-12-29 · P4 · T4.20 · (this commit) · DONE · gate verification G4-fix-1: a TUI test fails if the history were saved into the old state directory (REQ-MIG-008/AC3)
 2026-12-29 · P4 · T4.9 · (this commit) · DONE · gate verification G4-fix-1: `extra_args` are split by one function; a flag after a credential-named flag is refused at start and by `config check`, so no flag reaches a router unchecked (REQ-RT-008/AC1, AC2)
+2026-12-29 · P4 · T4.9 · (this commit) · DONE · gate verification G4-fix-1: a value that the help does not list for its option is refused for typed params, `extra_args` and `preset_globals`, with the list (INV-03, REQ-RT-008/AC1); one test now gives a listed value to each string param

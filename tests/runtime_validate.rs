@@ -348,7 +348,15 @@ fn every_registry_flag_without_a_capability_is_listed_by_the_captured_upstream_h
             Kind::Int { min, .. } => int(min.max(1)),
             Kind::Float => toml::Value::Float(1.5),
             Kind::Bool => toml::Value::Boolean(true),
-            Kind::Enum | Kind::Path => text("x"),
+            // a listed value where the help gives a list: another one is refused
+            Kind::Enum | Kind::Path => match spec.flag {
+                FlagSpec::Flag(f) => text(
+                    caps.choices(f)
+                        .and_then(|v| v.first())
+                        .map_or("x", String::as_str),
+                ),
+                _ => text("x"),
+            },
             Kind::List => toml::Value::Array(vec![text("x")]),
         };
         let p = profile(&[(spec.name, value)], &[]);

@@ -64,6 +64,8 @@ pub struct CapabilitySet {
     keys: BTreeMap<String, PresetKey>,
     /// The values the help gives for an option, by flag spelling.
     choices: BTreeMap<String, Vec<String>>,
+    /// Flag spellings whose help says that the value is a comma-separated list.
+    list_values: BTreeSet<String>,
     /// Flag spellings whose help says what the value `none` does.
     takes_none: BTreeSet<String>,
     /// The build line of `--version`, for example `9105 (8cef8201a)`.
@@ -151,6 +153,15 @@ impl CapabilitySet {
     /// The values the help lists for `flag`; `None` when it gives no list.
     pub fn choices(&self, flag: &str) -> Option<&[String]> {
         self.choices.get(flag).map(Vec::as_slice)
+    }
+
+    /// Does the help say that `flag` takes a comma-separated list?
+    pub fn takes_list(&self, flag: &str) -> bool {
+        self.list_values.contains(flag)
+    }
+
+    pub(super) fn set_list_values(&mut self, flags: BTreeSet<String>) {
+        self.list_values = flags;
     }
 
     /// Does the help offer the value `none` for `flag`?

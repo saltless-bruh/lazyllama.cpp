@@ -30,6 +30,47 @@ pub fn refused_key(key: &str, caps: &CapabilitySet) -> Option<String> {
     (!allowed).then(|| not_listed(&flag, caps))
 }
 
+/// Why `value` may not be given to the option of `key` on this runtime: what
+/// `value_refused` says, else what the help's list of values says. `key` is a flag without its
+/// dashes (any spelling) or a preset key. The reason never holds the value.
+pub(super) fn refused_setting(caps: &CapabilitySet, key: &str, value: &str) -> Option<String> {
+    refused_value(caps, key, value).or_else(|| unlisted(caps, key, value))
+}
+
+/// The help lists the values of the option, and `value` is none of them (INV-03). Without a
+/// list that reads as value names there is no judgement.
+fn unlisted(caps: &CapabilitySet, key: &str, value: &str) -> Option<String> {
+    let option = caps.preset_key(key).map_or(key, |k| k.listed.as_str());
+    let flag = format!("--{option}");
+    let listed = caps.choices(&flag)?;
+    // `N0,N1` or `FNAME|URL` are placeholders, and `...` says that the list goes on
+    let names = listed
+        .iter()
+        .all(|v| !v.starts_with('.') && !v.bytes().any(|b| b.is_ascii_uppercase()));
+    if !names || fork_caps::override_takes(caps, option, value) {
+        return None;
+    }
+    let has = |v: &str| listed.iter().any(|l| l == v);
+    // the other words llama.cpp reads as on, off and auto (`common_arg_utils`)
+    let on_off = has("on") && has("off");
+    let taken = |v: &str| {
+        has(v)
+            || on_off && ["true", "false", "1", "0", "enabled", "disabled"].contains(&v)
+            || on_off && has("auto") && v == "-1"
+    };
+    let ok = if caps.takes_list(&flag) {
+        value.split(',').all(taken)
+    } else {
+        taken(value)
+    };
+    (!ok).then(|| {
+        format!(
+            "the runtime's help lists no such value for this option (listed: {})",
+            listed.join(", ")
+        )
+    })
+}
+
 /// The reason that `value_refused` gives, as text.
 pub(super) fn refused_value(caps: &CapabilitySet, key: &str, value: &str) -> Option<String> {
     fork_caps::value_refused(caps, key, value).map(|(capability, why)| match why {
@@ -52,14 +93,15 @@ pub(super) fn check_values(
     out: &mut Problems,
 ) {
     for (flag, value) in extra_pairs(extra_args) {
-        if let Some(why) = value.and_then(|v| refused_value(caps, flag.trim_start_matches('-'), v))
+        if let Some(why) =
+            value.and_then(|v| refused_setting(caps, flag.trim_start_matches('-'), v))
         {
             out.capability(false, flag, why);
         }
     }
     let globals = def.filter(|_| mode == ServeMode::Router);
     for (key, value) in globals.iter().flat_map(|d| &d.preset_globals) {
-        if let Some(why) = refused_key(key, caps).or_else(|| refused_value(caps, key, value)) {
+        if let Some(why) = refused_key(key, caps).or_else(|| refused_setting(caps, key, value)) {
             out.capability(false, &format!("preset_globals.{key}"), why);
         }
     }

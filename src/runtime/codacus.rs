@@ -136,6 +136,18 @@ pub(crate) fn value_refused(
         .then_some((capability, ValueProblem::NotListed))
 }
 
+/// Whether an operator's override, not the help, is what says that this build takes `value`
+/// for the option `option` (its listed spelling, without dashes). The help's list does not
+/// judge such a value.
+pub(crate) fn override_takes(caps: &CapabilitySet, option: &str, value: &str) -> bool {
+    let overridden = |capability: &str| {
+        caps.get(capability)
+            .is_some_and(|c| c.present && c.provenance == Provenance::Override)
+    };
+    (option.starts_with(KV_TYPE_PREFIX) && value.starts_with(TURBO) && overridden("turboquant_kv"))
+        || (option == "spec-type" && value == MTP_TYPE && overridden("mtp"))
+}
+
 /// Which of the two reasons refused a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ValueProblem {

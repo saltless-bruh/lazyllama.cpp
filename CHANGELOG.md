@@ -43,6 +43,8 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- A value that the runtime's help does not list for an option (`cache_type_k = "x"`) was
+  passed on. It is now refused before anything starts, with the list in the error.
 - A flag in `extra_args` after a credential flag without a value (`--hf-token --x`) reached a
   router unchecked. A start and `config check` now refuse it.
 - A request for a profile with another env (`env`, `process_env`) now restarts the runtime for

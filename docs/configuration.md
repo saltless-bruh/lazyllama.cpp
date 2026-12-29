@@ -163,6 +163,13 @@ with the spelling that the runtime's `--help` lists. A param that needs a capabi
 a runtime that does not have it, and so is a flag that the help does not list: the runtime is then
 not started, and the error names every such param (`RUNTIME_CAPABILITY_MISSING`).
 
+Where the help lists the values of an option (`allowed values: a, b`, `[a|b]` or `{a,b}`),
+another value is refused in the same way, for a typed param, a flag in `extra_args` and a key of
+`preset_globals`. The error gives the list. Where the list holds `on` and `off`, `true`, `false`,
+`1`, `0`, `enabled` and `disabled` are taken too, as llama.cpp reads them. A value of an option
+that takes a comma-separated list is judged part by part. An option whose help gives no list is
+not judged, and neither is an env variable (except for the `turbo*` types below).
+
 A switch whose `false` writes no flag (`mlock`, `no_mmap`, `jinja`, `cont_batching`, `ctx_shift`)
 cannot turn off a feature that the runtime has on by default. The tuner cannot turn these off.
 

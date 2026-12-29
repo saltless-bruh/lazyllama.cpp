@@ -326,6 +326,11 @@ pub fn from_help(help: &str, version: &str) -> CapabilitySet {
     set.set_takes_none(offers_none.flat_map(|o| o.flags.iter().cloned()).collect());
     set.set_keys(preset_keys(&opts));
     set.set_choices(flag_choices(&opts));
+    let lists = opts.iter().filter(|o| {
+        let words = o.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        !o.removed() && words.contains("comma-separated list")
+    });
+    set.set_list_values(lists.flat_map(|o| o.flags.iter().cloned()).collect());
     set.set_build(build_line(version));
     set.set_version_text(version);
     set
