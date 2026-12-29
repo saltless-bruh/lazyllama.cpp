@@ -12,7 +12,7 @@ use super::{EmergencyReport, Mode, env};
 use crate::config::ConfigV2;
 use crate::daemon::server::Shared;
 use crate::events::Event;
-use crate::proxy::{KeyGate, UpstreamState};
+use crate::proxy::UpstreamState;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -116,14 +116,6 @@ impl Runtime {
     /// request that arrives while the runtime starts waits instead of failing.
     pub fn ready_rx(&self) -> Option<watch::Receiver<UpstreamState>> {
         self.managed.as_ref().map(|(i, _)| i.ready_rx())
-    }
-
-    /// The gate of a wait that sends the upstream key; always open in external mode.
-    pub fn key_gate(&self) -> KeyGate {
-        self.managed
-            .as_ref()
-            .map(|(i, _)| i.key_gate())
-            .unwrap_or_default()
     }
 
     /// Managed mode: the models the daemon loaded (shared with the proxy and the hot-swap).

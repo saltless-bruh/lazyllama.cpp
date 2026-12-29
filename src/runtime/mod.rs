@@ -56,6 +56,7 @@ mod unit_env;
 pub mod validate;
 mod validation_prepare;
 pub mod validation_run;
+mod worker_watch;
 
 pub use launch::router_args;
 pub use lifecycle::{ManagedCfg, Runtime};

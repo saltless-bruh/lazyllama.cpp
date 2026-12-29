@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
 - The resolved profile, `profile show` and the validation record name the build of the runtime
   (commit and binary hash), and it is part of `resolved_hash`. When only the build differs from
   the running process, `profile apply` restarts the runtime.
+- A model load whose worker process ended, while the router still lists the model as loading, is
+  unloaded and reported after about one second, not after `model_load_ms` (managed mode and
+  `runtime validate`).
 - The daemon answers sooner after its start: the scan of the host before it listens no longer
   reads every process.
 - An unknown key of a profile no longer shows its value, and an unreadable line of the router INI

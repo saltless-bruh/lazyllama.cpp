@@ -2,6 +2,7 @@
 //! The status format is the one in the captures under `tests/fixtures/captures`: every entry of
 //! `GET /models` has `"status": {"value": "<state>", ...}`. Older builds, and the legacy form of
 //! the fake runtime, send `"status": "<state>"`; both are read (fixes BD-32).
+use super::worker_watch::{Verdict, WorkerWatch};
 use crate::proxy::KeyGate;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -10,6 +11,8 @@ use std::time::Duration;
 
 /// How often a model that the router was told to load is checked for READY.
 const LOAD_POLL: Duration = Duration::from_millis(250);
+
+const WORKER_ENDED: &str = "the worker process ended during the load";
 
 /// The models the daemon itself loaded (REQ-RT-022/AC3). Every load path (ensure, preload,
 /// hot-swap, `Instances::load_model`) records its model here, so the reconcile never treats the
@@ -73,7 +76,8 @@ pub fn refuses_autoload(status: reqwest::StatusCode) -> bool {
 
 /// Load `id` through the router: `POST /models/load {"model": id}`, then wait until the router
 /// lists it as READY. A load that is not READY at `budget`, or that the router reports as
-/// failed, is an error: no waiting for ever.
+/// failed, is an error: no waiting for ever. A load whose worker process is dead while the
+/// router still lists it (`worker_watch`) is unloaded and reported at once.
 pub async fn load_via_router(
     http: &reqwest::Client,
     base: &str,
@@ -97,6 +101,7 @@ pub async fn load_via_router(
     if !r.status().is_success() {
         return Err(format!("POST /models/load returned {}", r.status()));
     }
+    let mut worker = WorkerWatch::default();
     loop {
         gate.open_by(deadline).await?;
         let listing = match auth(http.get(format!("{base}/models")))
@@ -127,12 +132,40 @@ pub async fn load_via_router(
         match state {
             Some(Ok(UnitState::Ready)) => return Ok(()),
             Some(Ok(UnitState::Failed)) => return Err("the router reports the load failed".into()),
-            _ => {}
+            Some(Ok(UnitState::Loading)) => match worker.loading(gate.guard_pid()).await {
+                Verdict::Wait => {}
+                Verdict::GiveUp => return Err(WORKER_ENDED.into()),
+                Verdict::Unload => {
+                    let unload = http.post(format!("{base}/models/unload"));
+                    unload_dead(auth(unload), id).await;
+                }
+            },
+            Some(Ok(UnitState::Unloaded)) if worker.unload_was_sent() => {
+                return Err(WORKER_ENDED.into());
+            }
+            _ => worker.not_loading(),
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(format!("{id} was not loaded in time"));
         }
         tokio::time::sleep(LOAD_POLL).await;
+    }
+}
+
+/// Tell the router to unload `id`, whose worker is dead: that makes it see the exit. A refusal
+/// is only logged: the watch ends the load then.
+async fn unload_dead(request: reqwest::RequestBuilder, id: &str) {
+    tracing::warn!(
+        "runtime: the worker process of {id} ended while the router still lists the load; \
+         unloading it"
+    );
+    let sent = request
+        .json(&serde_json::json!({ "model": id }))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await;
+    if let Err(e) = sent.and_then(reqwest::Response::error_for_status) {
+        tracing::warn!("runtime: POST /models/unload of {id}: {e}");
     }
 }
 

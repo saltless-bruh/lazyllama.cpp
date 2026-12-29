@@ -201,11 +201,10 @@ async fn hot_swap(State(ctx): State<Arc<AdminCtx>>, Json(h): Json<HotSwap>) -> R
         return accepted();
     }
     let (host, port, tx) = (u.host.clone(), u.port, ctx.events_tx.clone());
-    let gate = ctx
-        .runtime
-        .as_ref()
-        .map(|r| r.key_gate())
-        .unwrap_or_default();
+    let gate = match ctx.runtime.as_ref().and_then(|r| r.instances()) {
+        Some(i) => i.load_gate().await,
+        None => Default::default(), // external: always open, no PID known
+    };
     // The model is the daemon's own from the start of the load (REQ-RT-022/AC3).
     let loaded = ctx.runtime.as_ref().and_then(|r| r.loaded_models());
     let resident = ctx.shared.resident.clone();

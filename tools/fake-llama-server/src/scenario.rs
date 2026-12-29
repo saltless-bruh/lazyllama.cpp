@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::worker::WorkerLoad;
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scenario {
@@ -61,6 +63,9 @@ pub struct Scenario {
     /// `POST /models/load` of these is accepted and the child then dies: `failed` in the listing.
     #[serde(default)]
     pub fail_loads: Vec<String>,
+    /// What the worker process of `POST /models/load` of each of these does.
+    #[serde(default)]
+    pub worker_loads: BTreeMap<String, WorkerLoad>,
     /// A server that does not check keys, although it is given one. Off by default.
     #[serde(default)]
     pub ignore_api_key: bool,

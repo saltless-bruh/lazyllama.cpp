@@ -9,6 +9,7 @@ use super::launch::{LaunchSpec, LineSink};
 use super::logs::{LOG_RING_LINES, LogRing};
 use super::router::load_via_router;
 use super::smoke::{self, Limits};
+use crate::proxy::KeyGate;
 use crate::proxy::auth::Redactor;
 use serde::Serialize;
 use std::ffi::OsString;
@@ -120,7 +121,8 @@ fn check(id: &'static str, result: Result<String, String>) -> Check {
 }
 
 /// Model READY, then the chat. A check that fails ends the list.
-async fn exercise(http: &reqwest::Client, s: &Scratch, port: u16) -> Vec<Check> {
+async fn exercise(http: &reqwest::Client, s: &Scratch, r: &Running) -> Vec<Check> {
+    let port = r.port();
     let ours = check("smoke:identity", identity(http, &s.model_id, port).await);
     if !ours.ok {
         return vec![ours];
@@ -134,7 +136,7 @@ async fn exercise(http: &reqwest::Client, s: &Scratch, port: u16) -> Vec<Check> 
             Some(&s.key),
             &s.model_id,
             budget,
-            &Default::default(),
+            &KeyGate::default().guarded_by(Some(r.pid())),
         )
         .await
         .map(|()| "the router lists the model READY".to_string())
@@ -252,7 +254,7 @@ pub async fn run(
         }
         let mut checks = vec![check("smoke:health", Ok(format!("healthy on port {port}")))];
         let mut checks = vec![alive(checks.remove(0), &running)];
-        let rest = abort.guard(exercise(&i.http, s, port)).await;
+        let rest = abort.guard(exercise(&i.http, s, &running)).await;
         let rest = rest.map(|r| {
             r.into_iter()
                 .map(|c| alive(c, &running))

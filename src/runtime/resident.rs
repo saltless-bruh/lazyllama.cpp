@@ -84,6 +84,11 @@ impl Instances {
         slot.as_ref().is_some_and(|m| m.running.exited().is_none())
     }
 
+    /// `key_gate`, with the recorded PID of the instance: what a load through the router takes.
+    pub async fn load_gate(&self) -> crate::proxy::KeyGate {
+        self.key_gate().guarded_by(self.main_pid().await)
+    }
+
     pub async fn main_pid(&self) -> Option<u32> {
         self.main.lock().await.as_ref().map(|m| m.running.pid())
     }

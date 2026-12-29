@@ -3,6 +3,8 @@
 //! real daemon, the real guard and `fake-llama-server`. No test touches a GPU, a real runtime
 //! or a path outside its own directory.
 mod common;
+#[path = "runtime_channels/dead_worker.rs"]
+mod dead_worker;
 #[path = "runtime_channels/hardening.rs"]
 mod hardening;
 

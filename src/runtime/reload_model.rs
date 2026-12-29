@@ -92,7 +92,7 @@ impl Instances {
     pub(super) async fn load_again(&self, id: &str) -> Result<(), String> {
         // the gate, not `keyed_port`, decides when the key is sent: the load is waited out
         let base = format!("http://127.0.0.1:{}", self.main_cfg.port);
-        let gate = self.key_gate();
+        let gate = self.load_gate().await;
         let epoch = self.shared.resident.epoch();
         let was_ours = self.loaded_by_us.begin(id);
         let key = Some(self.main_cfg.api_key.as_str());
@@ -113,7 +113,7 @@ impl Instances {
         };
         self.unload_all().await?;
         let base = format!("http://127.0.0.1:{}", self.main_cfg.port);
-        let gate = self.key_gate();
+        let gate = self.load_gate().await;
         let epoch = self.shared.resident.epoch();
         let was_ours = self.loaded_by_us.begin(id);
         let key = Some(self.main_cfg.api_key.as_str());

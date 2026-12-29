@@ -16,6 +16,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::recorder::Recorder;
 use crate::router_preset::Presets;
 use crate::scenario::{Fault, ModelsShape, Scenario};
+use crate::worker::{self, WorkerLoad, Workers};
 
 /// How long a signalled model stays resident.
 const UNLOAD_DELAY: Duration = Duration::from_millis(300);
@@ -39,6 +40,8 @@ pub(crate) struct Shared {
     presets: Presets,
     /// Models whose load ended in failure (`Scenario::fail_loads`).
     failed: Mutex<Vec<String>>,
+    /// The child processes of `Scenario::worker_loads`.
+    workers: Workers,
     pub(crate) recorder: Recorder,
     pub(crate) crash: CrashMode,
     /// Raw-chunk streams currently open (decremented when the body is dropped or finishes).
@@ -56,6 +59,7 @@ impl Shared {
         Arc::new(Self {
             unloading: Mutex::new(Vec::new()),
             failed: Mutex::new(Vec::new()),
+            workers: Workers::default(),
             presets: Presets::new(
                 scenario.models_preset.clone(),
                 scenario.help.as_deref(),
@@ -80,6 +84,49 @@ impl Shared {
             while l.len() > max {
                 l.remove(0);
             }
+        }
+    }
+
+    /// A load of a `worker_loads` model: it is listed `loading` while its worker says so.
+    fn load_with_worker(self: &Arc<Self>, id: &str, how: WorkerLoad) {
+        self.loading
+            .lock()
+            .expect("loading lock")
+            .push(id.to_string());
+        self.workers.dead(id);
+        if how != WorkerLoad::Slow {
+            return;
+        }
+        self.workers.live(id);
+        let (st, id) = (self.clone(), id.to_string());
+        tokio::spawn(async move {
+            worker::slow_load().await;
+            st.loading
+                .lock()
+                .expect("loading lock")
+                .retain(|m| *m != id);
+            st.workers.reap(&id);
+            st.load(&id);
+        });
+    }
+
+    /// An unload of a model whose worker is dead: `true` when it was one.
+    fn unload_worker(&self, id: &str) -> bool {
+        match self.scenario.worker_loads.get(id) {
+            Some(WorkerLoad::Dies) => {
+                self.workers.reap(id);
+                self.loading
+                    .lock()
+                    .expect("loading lock")
+                    .retain(|m| m != id);
+                self.failed
+                    .lock()
+                    .expect("failed lock")
+                    .push(id.to_string());
+                true
+            }
+            Some(WorkerLoad::DiesStuck) => true,
+            _ => false,
         }
     }
 
@@ -583,10 +630,12 @@ fn release_held_loads(st: &Shared) {
     let ended: Vec<String> = {
         let mut loading = st.loading.lock().expect("loading lock");
         let hung = |id: &String| {
-            st.scenario
-                .models
-                .iter()
-                .any(|m| &m.id == id && m.never_loads)
+            st.scenario.worker_loads.contains_key(id)
+                || st
+                    .scenario
+                    .models
+                    .iter()
+                    .any(|m| &m.id == id && m.never_loads)
         };
         let (keep, ended) = loading.drain(..).partition(hung);
         *loading = keep;
@@ -662,7 +711,11 @@ fn load_unload(st: &Arc<Shared>, body: &Value, load: bool) -> Response {
             error_body(400, "model is already running", "invalid_request_error"),
         );
     }
-    if load && st.scenario.fail_loads.iter().any(|m| m == id) {
+    if let Some(how) = st.scenario.worker_loads.get(id).filter(|_| load) {
+        st.load_with_worker(id, *how);
+    } else if !load && st.unload_worker(id) {
+        // the worker's own end was all there was to do
+    } else if load && st.scenario.fail_loads.iter().any(|m| m == id) {
         st.failed.lock().expect("failed lock").push(id.to_string());
     } else if load && (hung || !held_loads_ended(st)) {
         st.loading

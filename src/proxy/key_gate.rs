@@ -16,6 +16,8 @@ pub struct KeyGate {
     ready: Option<watch::Receiver<UpstreamState>>,
     /// Changes when the instance that the gate was made for has ended.
     ended: Option<watch::Receiver<u64>>,
+    /// The guard of that instance, when it is known: a load looks at its process tree.
+    guard: Option<u32>,
 }
 
 impl KeyGate {
@@ -28,7 +30,22 @@ impl KeyGate {
         if let Some(rx) = &mut ended {
             rx.mark_unchanged();
         }
-        KeyGate { ready, ended }
+        KeyGate {
+            ready,
+            ended,
+            guard: None,
+        }
+    }
+
+    /// The gate of the instance whose recorded PID is `guard`. Take the PID after the gate was
+    /// made: a PID of a newer instance then comes with a gate that is already closed.
+    pub fn guarded_by(mut self, guard: Option<u32>) -> Self {
+        self.guard = guard;
+        self
+    }
+
+    pub fn guard_pid(&self) -> Option<u32> {
+        self.guard
     }
 
     /// Returns when a request with the key may be sent now. `Err`: the instance is gone.

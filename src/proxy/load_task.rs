@@ -20,6 +20,8 @@ struct Loader {
     tx: mpsc::Sender<Event>,
     loaded: Option<crate::runtime::router::LoadedModels>,
     gate: KeyGate,
+    /// Managed mode: asked for the runtime's recorded PID.
+    instances: Option<Arc<crate::runtime::instances::Instances>>,
     stops: Option<watch::Receiver<u64>>,
     resident: Option<Arc<ResidentSlot>>,
     /// Asked after a failed load: what the router lists as READY.
@@ -42,6 +44,7 @@ impl ControlApi {
             tx: self.tx.clone(),
             loaded: self.loaded.clone(),
             gate: KeyGate::new(self.upstream_ready.clone(), self.ends.clone()),
+            instances: self.instances.clone(),
             resident: self.status_source.as_ref().and_then(|s| s.resident()),
             router: self.router_list(),
             stops: self.stops.clone().map(|mut s| {
@@ -145,13 +148,18 @@ impl Loader {
             // The refusal of a router started with `--no-models-autoload` has no pinned status:
             // see `refuses_autoload`: that answer sends the load to the router's load endpoint.
             Ok(r) if crate::runtime::router::refuses_autoload(r.status()) => {
+                let gate = self.gate.clone();
+                let gate = match &self.instances {
+                    Some(i) => gate.guarded_by(i.main_pid().await),
+                    None => gate,
+                };
                 crate::runtime::router::load_via_router(
                     &self.http,
                     &self.router_base,
                     self.bearer.as_deref(),
                     preset,
                     self.load_budget,
-                    &self.gate,
+                    &gate,
                 )
                 .await
                 .map_err(|e| format!("router returned {} and {e}", r.status()))
