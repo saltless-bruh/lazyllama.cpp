@@ -156,3 +156,9 @@ CR-22 · 2026-12-28 · affects: §6 parameters, REQ-PRX-010 · found in: review 
 - **Proposal:** a separate constant of 120 s for a connection that is idle between requests. The 10 s stay for a new connection and for a request that has started.
 - **Impact:** an idle connection can hold one of the 256 places for 120 s, not 10 s. The race stays possible, but much less likely.
 Status: APPROVED (operator, 2026-12-28 — in session; applied as r2.14, implementation follows)
+
+CR-23 · 2026-12-29 · affects: REQ-DMN-012/AC1 · found in: G4 gate verification (G4-fix-1 item 8)
+- **Problem:** a default runtime without `native_router` does not start with the daemon (0 starts, chat 502, `DEGRADED`), also with `daemon.preload_profile` set: a single-model server needs a profile to start. The proposed rule "without `preload_profile`, start it with its profile when it has exactly one served profile" contradicts AC1 ("otherwise models load on the first request"), because a start of such a runtime loads the model. A request does not start it either, so AC1 does not hold for this kind of runtime today.
+- **Proposal:** amend AC1: a default runtime without `native_router` starts with the `preload_profile` of that runtime, else with its only served profile, else not; `runtime use <id>` and `service start` pick the profile in the same way. The other choice is to keep AC1 and make a request start the runtime.
+- **Impact:** with the amendment, one model is loaded at daemon start without `preload_profile`, and `startup_residency` must say which happened (AC2). Until the decision, `profile apply <id>` after each daemon start is needed.
+Status: OPEN
