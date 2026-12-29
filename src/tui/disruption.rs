@@ -54,6 +54,7 @@ pub fn hold(app: &mut App, action: Action) -> Action {
         return action;
     }
     app.requests = None;
+    app.prompt_stopped = false;
     app.pending_disruption = Some(action);
     app.prompt += 1;
     Action::AskRequests(app.prompt)
@@ -87,12 +88,17 @@ pub fn render(f: &mut Frame, app: &App) {
     };
     // a count the daemon has not reported is `n/a`, never 0 (INV-18)
     let count = |n: Option<usize>| n.map_or("n/a".to_string(), |n| n.to_string());
+    let (stopped, extra) = if app.prompt_stopped {
+        ("\nthe runtime is stopped", 1)
+    } else {
+        ("", 0)
+    };
     let text = format!(
-        "\n{what}?\nrequests: {} active, {} queued\n\nProceed? [y/N]",
+        "\n{what}?\nrequests: {} active, {} queued{stopped}\n\nProceed? [y/N]",
         count(app.requests.flatten().map(|r| r.active)),
         count(app.requests.flatten().map(|r| r.queued)),
     );
-    let area = centered_rect_absolute(WIDTH, HEIGHT, f.area());
+    let area = centered_rect_absolute(WIDTH, HEIGHT + extra, f.area());
     f.render_widget(Clear, area);
     f.render_widget(
         Paragraph::new(text)

@@ -4,7 +4,7 @@ mod channel_cmd;
 
 use super::args::RuntimeCmd;
 use super::catalog::lines;
-use super::output::{Exit, outln};
+use super::output::{Exit, outln, report};
 use super::session;
 use crate::client::Client;
 use serde_json::{Value, json};
@@ -108,6 +108,8 @@ fn row(r: &Value) -> String {
     )
 }
 
+const STOPPED_MEANWHILE: &str = "the runtime was stopped in the meantime; nothing was changed";
+
 /// POST `path` as a change of the resident unit: first ask what the change is (`dry_run`), say
 /// it and the request counts, and only then make it (REQ-PROF-003/AC2). With `--json` the
 /// statement goes to stderr, so stdout stays one JSON value.
@@ -134,6 +136,12 @@ pub(super) async fn announce(c: &Client, path: &str, body: &Value, json: bool) -
             outln(line);
         }
     };
+    let stopped = async || {
+        c.runtime_stopped()
+            .await
+            .map_err(|e| session::fail(&e, json))
+    };
+    let ran = !stopped().await?;
     let mut ask = body.clone();
     ask["dry_run"] = json!(true);
     let plan = c
@@ -153,6 +161,11 @@ pub(super) async fn announce(c: &Client, path: &str, body: &Value, json: bool) -
         } else {
             "waiting for the active streams to end (Ctrl-C gives up; --force cancels them)".into()
         });
+    }
+    // the change is a request of its own: the daemon cannot know of a stop that came between
+    if ran && stopped().await? {
+        report(json, "REJECTED", STOPPED_MEANWHILE);
+        return Err(Exit::Rejected);
     }
     Ok(())
 }

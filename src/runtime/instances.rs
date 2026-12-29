@@ -165,7 +165,9 @@ impl Instances {
 
     /// The operator stops the runtime: every pending switch gives up.
     pub fn cancel_switches(&self) {
-        // the signal first: a wait that is being set up sees it, or is ended here
+        // the wait ends before the signal: a request that sees the signal sees no wait. And
+        // once more after it, for a wait that was set up in between
+        self.end_wait();
         self.stops.send_modify(|n| *n += 1);
         self.end_wait();
     }

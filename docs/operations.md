@@ -66,6 +66,9 @@ A default runtime with no router (single-model mode) serves one profile per proc
 - `runtime use <id>` and `service start` take `preload_profile` when it is a served profile of
   that runtime, else its only served profile. With more than one and no `preload_profile` they
   are refused.
+- A stop also wins while a command shows what it would do: `runtime use`, `profile apply` and
+  `runtime validate` then change nothing and exit 5. In the TUI, a restart that you confirm
+  after a stop does nothing, unless the prompt said that the runtime is stopped.
 - A stop or an emergency stop wins at any time, also during the daemon's first look at the
   runtime: status says `stopped`, and no request starts it.
 - One request-driven start that fails ends the wait. Later requests get an error until you

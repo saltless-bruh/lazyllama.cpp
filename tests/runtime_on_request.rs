@@ -6,6 +6,14 @@ mod common;
 
 use common::daemon_proc::{DaemonProc, ShortDir, free_port};
 use common::runtime_rig::fake_bin;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use lazyllama::daemon::paths::RuntimePaths;
+use lazyllama::events::Event;
+use lazyllama::tui::dispatch::{DispatchCtx, dispatch};
+use lazyllama::tui::events::apply_event;
+use lazyllama::tui::keys::route_key;
+use lazyllama::tui::state::App;
+use ratatui::{Terminal, backend::TestBackend};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -63,6 +71,8 @@ enum Build {
     SlowRouter,
     /// A router that records what it is asked.
     CountedRouter,
+    /// No router; `r2`, the runtime to switch to, takes a while for its `--help`.
+    SlowTarget,
 }
 
 /// The server that writes its first argument to `asked`, then is the fake.
@@ -87,7 +97,7 @@ fn script(dir: &Path, name: &str, first: &str) -> PathBuf {
 /// The server of a slow build: it says that the probe runs, takes its time, then is the fake.
 fn slow_server(dir: &Path) -> PathBuf {
     let first = format!(
-        "case \"$1\" in --help) : > {}; sleep 2 ;; esac",
+        "case \"$1\" in --help) : > {}; sleep 1.5 ;; esac",
         q(&dir.join("probing"))
     );
     script(dir, "slow-llama-server", &first)
@@ -111,6 +121,11 @@ async fn world_of(daemon: &str, profiles: &str, scenario_text: &str, build: Buil
         Build::Single => fake_bin().to_path_buf(),
         Build::SlowSingle | Build::SlowRouter => slow_server(&dir.0),
         Build::CountedRouter => counted_server(&dir.0),
+        Build::SlowTarget => fake_bin().to_path_buf(),
+    };
+    let second = match build {
+        Build::SlowTarget => slow_server(&dir.0),
+        _ => fake_bin().to_path_buf(),
     };
     std::fs::write(dir.0.join("m.gguf"), b"GGUF\0\0\0\0").unwrap();
     let scenario = dir.0.join("scenario.toml");
@@ -132,10 +147,11 @@ async fn world_of(daemon: &str, profiles: &str, scenario_text: &str, build: Buil
          [security]\nrequire_auth = false\n\n[upstream]\nport = {upstream}\n\n\
          [oracle]\nreserve_vram_gb = 0.0\nreserve_ram_gb = 0.0\n\n\
          [runtimes.r1]\ntype = \"llama.cpp\"\nserver = {server}\nenv = {e1}\n\n\
-         [runtimes.r2]\ntype = \"llama.cpp\"\nserver = {server}\nenv = {e2}\n\n\
+         [runtimes.r2]\ntype = \"llama.cpp\"\nserver = {second}\nenv = {e2}\n\n\
          [profiles.X1]\nruntime = \"r2\"\nmodel = \"@DIR@/m.gguf\"\nctx_size = 1024\n\
          est_vram_gb = 0.1\nest_ram_gb = 0.1\n\n{profiles}",
         server = q(&server),
+        second = q(&second),
         e1 = env("r1", dir.0.join("help.txt")),
         e2 = env("r2", fixture("fake-a/help.txt")),
     )
@@ -678,4 +694,127 @@ async fn the_start_of_the_daemon_probes_a_router_runtime_once() {
     let asked = std::fs::read_to_string(w.dir.0.join("asked")).unwrap();
     let help = asked.lines().filter(|a| *a == "--help").count();
     assert_eq!(help, 1, "{asked}");
+}
+
+// ───────────────────── a stop during the preview of a change ─────────────────────
+
+/// Verifies: REQ-DMN-012/AC1, REQ-RT-010/AC1
+///
+/// The command asks what it would do, then does it: a stop between the two wins.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_during_the_preview_of_a_change_wins() {
+    for (command, stop) in [
+        (["runtime", "use", "r2"], "stop"),
+        (["profile", "apply", "X1"], "emergency-stop"),
+        (["runtime", "validate", "r2"], "stop"),
+    ] {
+        let w = std::sync::Arc::new(world_of("", &two_served(), MODELS, Build::SlowTarget).await);
+        w.waiting().await;
+        assert_eq!(w.chat("S1").await.0, 200, "{}", w.d.log());
+        let starts = w.starts();
+        std::fs::remove_file(w.dir.0.join("probing")).ok();
+        let run = w.clone();
+        let cli = tokio::task::spawn_blocking(move || run.cli(&command));
+        w.probing().await;
+        let code = w
+            .admin(&format!("/admin/runtime/{stop}"), Value::Null)
+            .await;
+        assert_eq!(code, 200, "{}", w.d.log());
+        let o = cli.await.unwrap();
+        assert_eq!(o.status.code(), Some(5), "{command:?}: {}", both(&o));
+        assert!(
+            both(&o).contains("stopped in the meantime"),
+            "{command:?}: {}",
+            both(&o)
+        );
+        assert_eq!(w.starts(), starts, "{command:?}: {}", w.d.log());
+        assert_eq!(w.status().await["runtime"]["health"], "stopped");
+    }
+}
+
+/// The TUI's own path: the key, the prompt, `y`.
+struct Screen {
+    app: App,
+    ctx: DispatchCtx,
+    rx: tokio::sync::mpsc::Receiver<Event>,
+}
+
+impl Screen {
+    async fn of(w: &World) -> Screen {
+        let dir = w.d.runtime_dir().to_string_lossy().into_owned();
+        let env = |k: &str| (k == "XDG_RUNTIME_DIR").then(|| dir.clone());
+        let paths = RuntimePaths::from_env(&env).unwrap();
+        let port =
+            w.d.url("/")
+                .split(':')
+                .next_back()
+                .unwrap()
+                .trim_end_matches('/')
+                .parse();
+        let (client, _) = lazyllama::client::connect(Some(&paths), port.unwrap())
+            .await
+            .unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        let ctx = DispatchCtx {
+            tx,
+            client: Default::default(),
+        };
+        *ctx.client.write().unwrap() = Some(client);
+        Screen {
+            app: App::default(),
+            ctx,
+            rx,
+        }
+    }
+
+    fn press(&mut self, key: char) {
+        let key = KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE);
+        if let Some(a) = route_key(&mut self.app, &key) {
+            dispatch(a, &mut self.app, &self.ctx);
+        }
+    }
+
+    /// Take what arrives for a while.
+    async fn settle(&mut self) {
+        let wait = Duration::from_millis(700);
+        while let Ok(Some(e)) = tokio::time::timeout(wait, self.rx.recv()).await {
+            apply_event(&mut self.app, e);
+        }
+    }
+
+    fn drawn(&mut self) -> String {
+        let mut t = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        t.draw(|f| lazyllama::tui::draw(f, &mut self.app)).unwrap();
+        format!("{}", t.backend())
+    }
+}
+
+/// Verifies: REQ-DMN-012/AC1, REQ-TUI-013/AC1
+///
+/// A restart that was confirmed for a runtime that ran does not start one that was stopped in
+/// the meantime. With the stop on the screen, the confirmation is a new request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_confirmed_after_a_stop_needs_the_stop_on_the_screen() {
+    let w = world("", &served("S1")).await;
+    w.waiting().await;
+    assert_eq!(w.chat("S1").await.0, 200, "{}", w.d.log());
+    let mut tui = Screen::of(&w).await;
+    tui.press('R');
+    tui.settle().await;
+    let screen = tui.drawn();
+    assert!(!screen.contains("is stopped"), "{screen}");
+    assert!(w.cli(&["service", "stop", "--yes"]).status.success());
+    tui.press('y');
+    tui.settle().await;
+    assert_eq!(w.starts(), 1, "{}", w.d.log());
+    let log = format!("{:?}", tui.app.logs);
+    assert!(log.contains("stopped in the meantime"), "{log}");
+    tui.press('R');
+    tui.settle().await;
+    let screen = tui.drawn();
+    assert!(screen.contains("the runtime is stopped"), "{screen}");
+    tui.press('y');
+    w.until("healthy", |s| s["runtime"]["health"] == "healthy")
+        .await;
+    assert_eq!(w.starts(), 2, "{}", w.d.log());
 }

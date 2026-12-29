@@ -78,7 +78,13 @@ pub fn dispatch(action: Action, app: &mut App, ctx: &DispatchCtx) {
                 ServiceVerb::Restart => "restart",
             };
             app.add_log(format!(">>> RUNTIME: {v} requested"));
-            post(ctx, format!("/admin/runtime/{v}"), Value::Null);
+            let path = format!("/admin/runtime/{v}");
+            // a restart that was confirmed for a runtime that ran starts no stopped one
+            if verb == ServiceVerb::Restart && !app.prompt_stopped {
+                post_unless_stopped(ctx, path);
+            } else {
+                post(ctx, path, Value::Null);
+            }
         }
         Action::KillSwitch => {
             app.add_log(">>> TACTICAL KILL-SWITCH: emergency stop requested".to_string());
@@ -167,6 +173,13 @@ fn ask_requests(ctx: &DispatchCtx, prompt: u64) {
     let client = ctx.client.read().ok().and_then(|c| c.clone());
     let tx = ctx.tx.clone();
     tokio::spawn(async move {
+        // before the counts: `y` is taken only once they are on screen
+        if let Some(c) = &client
+            && c.runtime_stopped().await.is_ok_and(|s| s)
+        {
+            // ignored: send fails only when the UI is gone
+            let _ = tx.send(Event::PromptStopped { prompt }).await;
+        }
         let result = match client {
             Some(c) => c
                 .get("/admin/requests")
@@ -190,6 +203,33 @@ fn ask_requests(ctx: &DispatchCtx, prompt: u64) {
         let event = Event::Requests { prompt, counts };
         // ignored: send fails only when the UI is gone, so there is no one left to tell
         let _ = tx.send(event).await;
+    });
+}
+
+/// `post`, but nothing when the runtime is stopped by now: the screen did not show it.
+fn post_unless_stopped(ctx: &DispatchCtx, path: String) {
+    let client = ctx.client.read().ok().and_then(|c| c.clone());
+    let tx = ctx.tx.clone();
+    tokio::spawn(async move {
+        let result = match client {
+            Some(c) => match c.runtime_stopped().await {
+                Ok(true) => {
+                    Err("the runtime was stopped in the meantime; nothing was changed".into())
+                }
+                Ok(false) => c
+                    .post(&path, &Value::Null)
+                    .await
+                    .map(drop)
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            },
+            None => Err("OFFLINE: not sent".to_string()),
+        };
+        if let Err(message) = result {
+            let source = "daemon".into();
+            // ignored: send fails only when the UI is gone, so there is no one left to tell
+            let _ = tx.send(Event::Error { source, message }).await;
+        }
     });
 }
 

@@ -39,6 +39,10 @@ pub enum Event {
 
     /// The daemon's request counts, asked when a disruptive key is pressed (REQ-TUI-013).
     /// `prompt` says which confirmation asked; `None` counts: they could not be fetched.
+    /// The daemon showed the runtime as stopped when the prompt `prompt` was opened.
+    PromptStopped {
+        prompt: u64,
+    },
     Requests {
         prompt: u64,
         counts: Option<crate::proxy::RequestCounts>,

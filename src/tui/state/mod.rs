@@ -75,6 +75,8 @@ pub struct App {
     pub requests: Option<Option<crate::proxy::RequestCounts>>,
     /// Numbers the confirmation prompts, so a late reply never fills another prompt.
     pub prompt: u64,
+    /// Whether that prompt says that the runtime is stopped.
+    pub prompt_stopped: bool,
     /// `process.term_grace_ms`: how long SIGTERM is awaited before offering SIGKILL.
     pub term_grace_ms: u64,
 

@@ -179,6 +179,12 @@ fn builder() -> reqwest::ClientBuilder {
 }
 
 impl Client {
+    /// Whether status shows the runtime as stopped: what an operator's stop leaves behind.
+    pub async fn runtime_stopped(&self) -> Result<bool, ClientError> {
+        let status = self.get("/v1/status").await?;
+        Ok(status["runtime"]["health"] == "stopped")
+    }
+
     pub async fn session(&self) -> Result<SessionInfo, ClientError> {
         let v = self.get("/admin/session").await?;
         serde_json::from_value(v).map_err(|e| ClientError::Decode(e.to_string()))
