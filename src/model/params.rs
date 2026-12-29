@@ -123,6 +123,13 @@ impl ParamSpec {
     }
 }
 
+/// Is `flag` a spelling of a typed param?
+pub fn is_registry_flag(flag: &str) -> bool {
+    PARAMS
+        .iter()
+        .any(|s| matches!(s.flag, FlagSpec::Flag(f) if f == flag) || s.aliases.contains(&flag))
+}
+
 /// Is `flag` a key that only a router preset section takes (not a command-line option)?
 pub fn is_preset_only_flag(flag: &str) -> bool {
     PRESET_ONLY_FLAGS.contains(&flag)

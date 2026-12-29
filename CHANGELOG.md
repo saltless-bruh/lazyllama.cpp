@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows
   hides such values, and they are taken out of runtime output.
 
 ### Fixed
+- A migration that is refused for a secret in the router INI names that file, the section and the
+  key. `TIKTOKEN_CACHE_DIR` and `SSLKEYLOGFILE` are no longer refused as secrets. A flag that
+  LazyLlama cannot confirm is named by its place only, and the place of a refused `extra_args`
+  entry is its own.
 - A `LLAMA_ARG_*` env variable that the help names for an option is judged like the flag of that
   option. Before this change, a value that the help does not list reached the runtime.
 - A stop or an emergency stop while `runtime use`, `profile apply` or `runtime validate` showed

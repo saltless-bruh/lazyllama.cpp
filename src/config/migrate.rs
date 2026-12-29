@@ -254,6 +254,9 @@ fn add_router_profiles(
         Err(e) => return Err(e),
     };
     check_section_ids(ri.path, &ini, v1)?;
+    if strict {
+        super::secret_literal::check_ini(&ini, ri.path)?;
+    }
     let globals = if strict {
         preset_globals(&ini.globals, notes)
     } else {

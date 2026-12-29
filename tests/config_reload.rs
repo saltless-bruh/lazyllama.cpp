@@ -580,3 +580,22 @@ async fn external_mode_lists_no_runtime_start_setting() {
         body["pending_restart"]
     );
 }
+
+/// Verifies: REQ-CFG-011/AC2, REQ-SEC-003/AC3
+///
+/// A reload that brings a literal secret is refused whole: the running config stays, and the
+/// log, the answer and status say which key, never the value.
+#[tokio::test]
+async fn a_reload_with_a_literal_secret_keeps_the_running_config() {
+    let r = rig(&["alpha"]).await;
+    let secret = "[runtimes.x]\ntype = \"llama.cpp\"\nserver = \"/s\"\nenv = { HF_TOKEN = \"hf_PLANTED\" }\n";
+    r.rewrite(&["alpha"], secret, r.upstream);
+    let (code, body) = r.reload().await;
+    assert_eq!(code, 422, "{body}");
+    let c = r.config_status().await;
+    assert_eq!(c["revision"], 0, "{c}");
+    for said in [body.to_string(), c.to_string(), r.d.log()] {
+        assert!(said.contains("runtimes.x.env.HF_TOKEN"), "{said}");
+        assert!(!said.contains("hf_PLANTED"), "{said}");
+    }
+}

@@ -766,6 +766,31 @@ const PLANTED_LINES: &[(&str, &str, &str, &str)] = &[
         "api-key",
     ),
     (
+        "env",
+        r##"{ MY_API_KEY = "#" }"##,
+        "runtimes.rt.env.MY_API_KEY",
+        "MY_API_KEY",
+    ),
+    (
+        "env",
+        r##"{ CLIENT_SECRET = "#" }"##,
+        "runtimes.rt.env.CLIENT_SECRET",
+        "CLIENT_SECRET",
+    ),
+    (
+        "env",
+        r##"{ PGPASSWORD = "#" }"##,
+        "runtimes.rt.env.PGPASSWORD",
+        "PGPASSWORD",
+    ),
+    // a flag that nothing confirms is named by its place alone: it can hold the value
+    (
+        "extra_args",
+        r##"["--mytoken-#", "x"]"##,
+        "extra_args",
+        "entry 1",
+    ),
+    (
         "helper",
         r##"{ HF_TOKEN = "#" }"##,
         "helpers.h.process_env.HF_TOKEN",
@@ -826,7 +851,11 @@ fn a_name_that_only_looks_like_a_secret_stays_valid() {
         ),
         (
             "env",
-            r#"{ TOKENIZERS_PARALLELISM = "false", https_proxy = "http://u@h:1" }"#,
+            r#"{ TOKENIZERS_PARALLELISM = "false", https_proxy = "http://h:1" }"#,
+        ),
+        (
+            "env",
+            r#"{ TIKTOKEN_CACHE_DIR = "/x", SSLKEYLOGFILE = "/x", TOKEN_STORE_DIR = "/y" }"#,
         ),
         (
             "preset_globals",

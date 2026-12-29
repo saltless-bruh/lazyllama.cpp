@@ -112,7 +112,9 @@ fn extra_preset(
     caps: Option<&CapabilitySet>,
 ) -> Result<Vec<(String, String)>, ResolveError> {
     if let Some((flag, why)) = extra_args::refused(extra, caps) {
-        let at = extra.iter().position(|t| t.contains(flag)).unwrap_or(0) + 1;
+        let split = extra_args::split(extra, caps);
+        let before = split.iter().take_while(|a| a.refused.is_none());
+        let at = before.map(|a| a.tokens.len()).sum::<usize>() + 1;
         let flag = match caps {
             Some(c) => extra_args::listed_name(flag, c)
                 .map_or_else(|| extra_args::place(at), str::to_string),

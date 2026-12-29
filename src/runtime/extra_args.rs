@@ -48,6 +48,27 @@ pub(crate) fn flag_name(word: &str) -> &str {
 }
 
 /// The listed flag that `flag` begins with, the only part of a refused entry that is said.
+/// The credential options of the captured helps.
+const CREDENTIAL_FLAGS: &[&str] = &[
+    "--api-key",
+    "--api-key-file",
+    "--hf-token",
+    "-hft",
+    "--ssl-key-file",
+    "--model-url",
+    "-mu",
+    "--ui-mcp-proxy-header",
+];
+
+/// Is `flag` a flag that LazyLlama knows with no help at hand: of the parameter registry or of
+/// its fixed lists?
+pub(crate) fn known_flag(flag: &str) -> bool {
+    params::is_registry_flag(flag)
+        || params::is_preset_only_flag(flag)
+        || params::is_switch_flag(flag)
+        || CREDENTIAL_FLAGS.contains(&flag)
+}
+
 pub(crate) fn listed_name<'a>(flag: &'a str, caps: &CapabilitySet) -> Option<&'a str> {
     let name = flag_name(flag);
     (caps.is_live(name) || caps.is_removed(name)).then_some(name)

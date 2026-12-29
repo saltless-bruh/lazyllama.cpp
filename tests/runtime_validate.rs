@@ -16,6 +16,7 @@ use lazyllama::runtime::capability::{CapabilitySet, from_help};
 use lazyllama::runtime::instances::{Instances, MainCfg};
 use lazyllama::runtime::llama_cpp::LlamaCpp;
 use lazyllama::runtime::process::Spawner;
+use lazyllama::runtime::resolved::resolve_args_with;
 use lazyllama::runtime::validate::{self, ServeMode, runtime_settings};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -1105,4 +1106,24 @@ fn a_refused_entry_is_named_by_its_place_and_never_echoed() {
     let e = validate::profile(&p, &upstream_caps(), ServeMode::Single).unwrap_err();
     assert_eq!(e.params, ["--verbose"], "{e}");
     assert!(!format!("{e:?}").contains(HIDDEN_VALUE), "{e:?}");
+}
+
+/// Verifies: REQ-RT-008/AC2
+///
+/// The place is that of the refused entry, not of an earlier one that holds its text.
+#[test]
+fn the_place_of_a_refused_credential_flag_is_its_own() {
+    let mut p = profile(&[], &[]);
+    p.extra_args = ["--hf-token-file", "/f", "--hf-token", "--x"]
+        .map(String::from)
+        .into();
+    let help = fixture("upstream/8cef8201a/help.txt");
+    let help: String = help
+        .lines()
+        .filter(|l| !l.contains("--hf-token TOKEN"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let caps = from_help(&help, "version: 1 (abc)");
+    let said = resolve_args_with(&p, &caps).unwrap_err().to_string();
+    assert!(said.contains("extra_args entry 3"), "{said}");
 }

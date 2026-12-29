@@ -144,3 +144,4 @@ One line per completed task (Appendix A format): `date · task · sha · DONE|BL
 2026-12-29 · P4 · T4.10 · (this commit) · DONE · gate verification G4-fix-1 item 19: a stop between a preview and its change wins in the CLI and in the TUI restart confirmation; the wait ends before and after the stop signal
 2026-12-29 · P4 · T4.1 · (this commit) · DONE · gate verification G4-fix-1 item 20: a LLAMA_ARG_* variable that the help names is judged by the listed values of its option, for the main runtime, helpers and runtime validate (INV-03)
 2026-12-29 · P4 · T4.10 · (this commit) · DONE · gate verification G4-fix-1 item 21 (CR-24): a stop mark from the preview or the TUI prompt closes the window between preview and change; review 4 finding 1 gone with it
+2026-12-29 · P4 · T4.1 · (this commit) · DONE · gate verification G4-fix-1 item 22: review 4 findings 2, 3, 4 and 6 corrected, tests of a reload and of the profile writers for finding 5

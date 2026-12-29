@@ -79,10 +79,12 @@ A secret is never written in the file. Name an environment variable (`env`) or a
 This also holds for the tables that reach a runtime:
 `profiles.<id>.extra_args` and `.process_env`, `runtimes.<id>.env` and `.preset_globals`, and
 `helpers.<id>.process_env`. A literal value there makes the config invalid (`CONFIG_INVALID`):
-of a credential option in any spelling (`--api-key`, `--hf-token`, `-hft`), of a variable whose
-name carries a credential (`HF_TOKEN`, `LLAMA_API_KEY`), a URL with a password, or a header
-with `Authorization` or `Bearer`. A file can be named (`--api-key-file`, `--ssl-key-file`,
-`*_FILE`, `*_PATH`), and a number or a switch is no secret. LazyLlama gives the runtime its own
+of a credential option in any spelling (`--api-key`, `--hf-token`, `-hft`), of a variable or a
+preset key with a word of a credential in its name (`key`, or a word that ends in `token`,
+`secret`, `password`, `bearer` or `apikey`: `HF_TOKEN`, `LLAMA_API_KEY`), a URL with a password,
+or a header with `Authorization` or `Bearer`. A file or a directory can be named
+(`--api-key-file`, `--ssl-key-file`, `*_FILE`, `*_PATH`, `*_DIR`), and a number or a switch is no
+secret. LazyLlama gives the runtime its own
 API key. There is no key for a reference to a variable or a file for the other values: a
 runtime cannot get such a value through LazyLlama at this time.
 

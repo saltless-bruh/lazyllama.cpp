@@ -1460,3 +1460,33 @@ fn a_v1_config_with_such_global_keys_still_loads_and_its_profile_is_usable() {
     lazyllama::runtime::validate::availability(&cfg.profiles["S"], def, &caps)
         .unwrap_or_else(|e| panic!("the router reads its own INI: {}", e.reason));
 }
+
+/// Verifies: REQ-SEC-003/AC3, REQ-CFG-012/AC1
+///
+/// A secret of the router INI is refused where it stands: the file, the line, the section and
+/// the key. Nothing is written.
+#[test]
+fn a_secret_in_the_router_ini_is_named_where_it_stands() {
+    for (ini, at) in [
+        (
+            "[B]\nmodel = /m/b.gguf\nhf-token = hf_PLANTED\n",
+            "[B] hf-token",
+        ),
+        (
+            "[*]\napi-key = hf_PLANTED\n[B]\nmodel = /m/b.gguf\n",
+            "[*] api-key",
+        ),
+    ] {
+        let site = Site::new(v1_text, ini);
+        let snap = site.snapshot();
+        let e = site.migrate().unwrap_err();
+        let said = e.to_string();
+        assert!(
+            said.starts_with(&format!("{}:", site.ini.display())),
+            "{said}"
+        );
+        assert_eq!(e.key, at, "{said}");
+        assert!(e.line.is_some() && !said.contains("PLANTED"), "{said}");
+        assert_eq!(site.snapshot(), snap, "{said}");
+    }
+}

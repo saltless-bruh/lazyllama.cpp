@@ -1,10 +1,11 @@
 //! A literal secret in the tables that reach a runtime makes a v2 config invalid
 //! (REQ-SEC-003/AC3, INV-16). The same judgement says what `config check` hides and what is
 //! taken out of runtime output.
+use super::ini::{Ini, ini_error};
 use super::schema_v2::ConfigV2;
 use super::validation::ConfigError;
 use super::{secret_key, secret_option};
-use crate::runtime::extra_args::{flag_name, is_flag, split};
+use crate::runtime::extra_args::{flag_name, is_flag, known_flag, split};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -55,16 +56,47 @@ fn header_credential(name: &str, value: &str) -> bool {
     bearer || named
 }
 
+/// Words of an env variable or a preset key that name a credential.
+const CREDENTIAL_WORDS: &[&str] = &[
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "bearer",
+    "apikey",
+    "privatekey",
+    "accesskey",
+    "secretkey",
+];
+
+/// Is `name` a credential's? A flag is judged by `secret_option`. An env variable or a preset
+/// key is judged by its words, so that `TIKTOKEN_CACHE_DIR` or `SSLKEYLOGFILE` are none.
+fn credential_name(name: &str) -> bool {
+    if name.starts_with('-') {
+        return secret_option(name);
+    }
+    let lower = name.to_ascii_lowercase();
+    secret_option(&lower) && lower.split(['-', '_']).any(credential_word)
+}
+
+fn credential_word(word: &str) -> bool {
+    let word = word.strip_suffix('s').unwrap_or(word);
+    matches!(word, "key" | "hft") || CREDENTIAL_WORDS.iter().any(|w| word.ends_with(w))
+}
+
 /// Does a value of `name`, a flag, a preset key or an env variable, carry a secret?
 pub(crate) fn literal(name: &str, value: &str) -> bool {
     if url_with_password(value) || header_credential(name, value) {
         return true;
     }
     let lower = name.to_ascii_lowercase().replace('_', "-");
-    // a file is named, not its content; a `...tokens` option or variable is a count
-    let names_a_file = lower.ends_with("-file") || lower.ends_with("-path");
+    // a file or a directory is named, not its content; a `...tokens` option or variable is a
+    // count
+    let names_a_file = ["-file", "-path", "-dir"]
+        .iter()
+        .any(|end| lower.ends_with(end));
     let count = lower.ends_with("tokens") && (name.starts_with('-') || lower.starts_with("llama"));
-    !names_a_file && !count && secret_option(name) && !harmless(value)
+    !names_a_file && !count && credential_name(name) && !harmless(value)
 }
 
 /// The place of the first literal secret of `extra_args`: what to call it, never its text.
@@ -97,11 +129,12 @@ fn in_extra_args(extra: &[String]) -> Option<String> {
         if (secret_option(plain) && literal(plain, attached)) || short || stuck {
             return Some(format!("a credential option at {at}"));
         }
-        if let Some(value) = a.value.filter(|v| literal(plain, v)) {
-            let clean = plain == a.flag;
-            let what = if clean && secret_option(plain) {
+        if a.value.is_some_and(|v| literal(plain, v)) {
+            // only a flag that is known to be one is said: a typed one can hold a value
+            let known = plain == a.flag && known_flag(plain);
+            let what = if known && secret_option(plain) {
                 format!("`{plain}`")
-            } else if value.contains("://") || clean {
+            } else if known {
                 format!("`{plain}` at {at}")
             } else {
                 at
@@ -131,6 +164,30 @@ fn check_table(
             file,
             format!("{table}.{name}"),
             &format!("`{name}`"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// A secret of the router INI that a migration reads, named where it stands.
+pub(super) fn check_ini(ini: &Ini, file: &Path) -> Result<(), ConfigError> {
+    let globals = ini.globals.iter().map(|k| ("*", k.key.clone(), k));
+    let sections = ini.sections.iter().flat_map(|s| {
+        let flag = |k: &str| format!("--{k}");
+        s.keys
+            .iter()
+            .map(move |k| (s.name.as_str(), flag(&k.key), k))
+    });
+    match globals
+        .chain(sections)
+        .find(|(_, n, k)| literal(n, &k.value))
+    {
+        Some((section, _, k)) => Err(ini_error(
+            file,
+            k.line,
+            &format!("[{section}] {}", k.key),
+            EXPECTED,
+            "a secret (value not shown)",
         )),
         None => Ok(()),
     }

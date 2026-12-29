@@ -947,3 +947,32 @@ async fn a_failed_reload_after_the_write_is_logged_with_the_backup() {
         assert!(line.contains(part), "{part}: {line}");
     }
 }
+
+/// Verifies: REQ-SEC-003/AC3, REQ-PROF-006/AC1
+///
+/// No writer of a profile writes into, or from, a file that holds a literal secret.
+#[tokio::test]
+async fn no_profile_writer_takes_a_file_with_a_literal_secret() {
+    let w = World::new(Opts::default()).await;
+    let edited = format!(
+        "{}\n[profiles.S]\nruntime = \"main\"\nmodel = \"/nope/s.gguf\"\nprocess_env = {{ HF_TOKEN = \"hf_PLANTED\" }}\n",
+        w.config()
+    );
+    std::fs::write(w.d.config_path(), &edited).unwrap();
+    for (path, body) in [
+        (
+            "/admin/profile/A/params",
+            json!({ "params": { "ctx_size": 2048 } }),
+        ),
+        (
+            "/admin/profile/derive-baseline",
+            json!({ "profile": "A", "as": "A-base" }),
+        ),
+    ] {
+        let (code, v) = w.post(path, body).await;
+        assert!(code >= 400, "{path}: {v}");
+        assert!(!v.to_string().contains("hf_PLANTED"), "{v}");
+        assert!(v.to_string().contains("HF_TOKEN"), "{v}");
+        assert_eq!(w.config(), edited, "{path}");
+    }
+}
