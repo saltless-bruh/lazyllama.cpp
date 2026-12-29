@@ -842,7 +842,33 @@ fn a_credential_word_inside_a_name_counts() {
 
 /// Verifies: REQ-SEC-003/AC3
 ///
-/// Files, counts, switches, numbers and lists of header names are no secret. The options are
+/// A credential made of digits is a credential.
+#[test]
+fn a_number_as_a_credential_is_a_literal_secret() {
+    for (table, line) in [
+        ("env", r#"{ LLAMA_API_KEY = "12345678" }"#),
+        ("process_env", r#"{ HF_TOKEN = "42" }"#),
+        ("preset_globals", r#"{ api-key = "12345678" }"#),
+        ("extra_args", r#"["--api-key", "12345678"]"#),
+        ("extra_args", r#"["--hf-token=1.5e3"]"#),
+        ("env", r#"{ API_TOKENS = "12345678" }"#),
+        (
+            "extra_args",
+            r#"["--model-url", "https://h/m.gguf?token=12345678"]"#,
+        ),
+    ] {
+        let e = parse(&with_table(table, line)).map(drop).expect_err(line);
+        let said = format!("{e} {e:?}");
+        assert!(
+            !said.contains("12345678") && !said.contains("1.5e3"),
+            "{line}: {said}"
+        );
+    }
+}
+
+/// Verifies: REQ-SEC-003/AC3
+///
+/// Files, counts, switches and lists of header names are no secret. The options are
 /// those of the two captured helps whose name only looks like one.
 #[test]
 fn a_name_that_only_looks_like_a_secret_stays_valid() {
@@ -881,8 +907,10 @@ fn a_name_that_only_looks_like_a_secret_stays_valid() {
         ),
         (
             "preset_globals",
-            r#"{ image-max-tokens = "1024", api-key-file = "/k" }"#,
+            r#"{ image-max-tokens = "1024", api-key-file = "/k", api-key = "" }"#,
         ),
+        ("preset_globals", r#"{ checkpoint-every-n-tokens = "-1" }"#),
+        ("env", r#"{ MAX_TOKENS = "64", HF_TOKEN = "" }"#),
     ] {
         parse(&with_table(table, line)).unwrap_or_else(|e| panic!("{line}: {e}"));
     }

@@ -17,6 +17,7 @@ All notable changes to this project are documented here. The format follows
 - A credential word at the end of a name part counts too (`TS_AUTHKEY`, `OPENAIKEY`,
   `API_KEY2`). `config check` printed again a mistyped flag that held its value. The writer of a
   derived profile now judges a name as the loader does.
+- A number as the value of a credential option or variable is a literal secret too.
 - More forms of a literal secret are refused: a proxy `user:password@host`, `AUTHORIZATION`, a
   preset key with white space, and a URL with a user part or a `token=` or `key=` query value.
   `config check` hides the value after an `extra_args` flag that it cannot confirm.

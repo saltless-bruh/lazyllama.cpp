@@ -1370,7 +1370,7 @@ fn config_check_refuses_a_sampler_preset_global_as_a_start_does() {
             assert!(said.contains(part), "{part}: {said}");
         }
     }
-    for key in ["ngl", "no-such-key"] {
+    for key in ["ngl", "no-such-option"] {
         let (code, said) = check(key);
         assert_eq!(code, Some(0), "{key}: {said}");
     }

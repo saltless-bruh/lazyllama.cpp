@@ -16,14 +16,23 @@ const EXPECTED: &str = "no literal secret: LazyLlama gives the runtime its own A
 /// The short spelling that a value can be written against (`-hftVALUE`).
 const HF_SHORT: &str = "-hft";
 
-/// Nothing, a number or a switch is no secret.
+/// Nothing or a switch is no secret. A number can be one: a key of digits is a key.
 fn harmless(value: &str) -> bool {
     let v = value.trim();
     v.is_empty()
-        || v.parse::<f64>().is_ok()
         || ["true", "false", "on", "off", "yes", "no", "auto"]
             .iter()
             .any(|w| v.eq_ignore_ascii_case(w))
+}
+
+/// Is `name` a count of tokens and no credential: a flag, a llama.cpp variable, a preset key,
+/// or a name with `max` or `min`? `lower` is `name` in lower case with `-` for `_`.
+fn token_count(name: &str, lower: &str) -> bool {
+    lower.ends_with("tokens")
+        && (name.starts_with('-')
+            || name.contains('-')
+            || lower.starts_with("llama")
+            || lower.split('-').any(|w| matches!(w, "max" | "min")))
 }
 
 /// A URL anywhere in `value` with a credential: a user part (`http://token@host`,
@@ -135,13 +144,11 @@ pub(crate) fn literal(name: &str, value: &str) -> bool {
         return true;
     }
     let lower = name.to_ascii_lowercase().replace('_', "-");
-    // a file or a directory is named, not its content; a `...tokens` option or variable is a
-    // count
+    // a file or a directory is named, not its content
     let names_a_file = ["-file", "-path", "-dir"]
         .iter()
         .any(|end| lower.ends_with(end));
-    let count = lower.ends_with("tokens") && (name.starts_with('-') || lower.starts_with("llama"));
-    !names_a_file && !count && credential_name(name) && !harmless(value)
+    !names_a_file && !token_count(name, &lower) && credential_name(name) && !harmless(value)
 }
 
 /// The place of the first literal secret of `extra_args`: what to call it, never its text.

@@ -101,8 +101,8 @@ preset key with a credential word in its name (a word that, without digits behin
 `secretkey`: `HF_TOKEN`, `LLAMA_API_KEY`, `TS_AUTHKEY`, `API_KEY2`), a
 URL with a user part or with a `token=` or `key=` query value, `user:password@host` of a proxy,
 or a header with `Authorization` or `Bearer`. A file or a directory can be named
-(`--api-key-file`, `--ssl-key-file`, `*_FILE`, `*_PATH`, `*_DIR`), and a number or a switch is no
-secret. LazyLlama gives the runtime its own
+(`--api-key-file`, `--ssl-key-file`, `*_FILE`, `*_PATH`, `*_DIR`), and an empty value or a switch is
+no secret. A number is one: a key can be made of digits. LazyLlama gives the runtime its own
 API key. There is no key for a reference to a variable or a file for the other values: a
 runtime cannot get such a value through LazyLlama at this time.
 
