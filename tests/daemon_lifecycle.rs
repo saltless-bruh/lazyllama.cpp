@@ -117,13 +117,12 @@ async fn no_preload_reports_on_first_request() {
 #[tokio::test]
 async fn daemon_accepts_within_startup_budget() {
     let budget = Duration::from_millis(lazyllama::config::STARTUP_MS);
-    // building the fake is test setup: outside the budget
-    common::runtime_rig::fake_bin();
-    let t = Instant::now();
     let m = start_managed(
         "[routes.\"GET /health\"]\nkind = \"hang_before_headers\"\n",
         &[],
     );
+    // the rig's set-up (building and copying the fake) is outside the budget
+    let t = m.d.spawned;
     let end = t + Duration::from_secs(10);
     while reqwest::get(m.d.url("/healthz")).await.is_err() {
         assert!(Instant::now() < end, "never accepted");

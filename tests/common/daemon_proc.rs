@@ -76,6 +76,8 @@ impl Drop for ShortDir {
 
 pub struct DaemonProc {
     pub child: Child,
+    /// When the first daemon process was spawned: a start-up time counts from here.
+    pub spawned: Instant,
     pub control_port: u16,
     pub home: ShortDir,
     pub run: ShortDir,
@@ -154,9 +156,11 @@ impl DaemonProc {
             env.push(("PATH".into(), format!("{}:{host}", smi.0.display())));
             rig_dirs.push(smi);
         }
+        let spawned = Instant::now();
         let child = spawn(&bin, &home, &run, &log, &env);
         DaemonProc {
             child,
+            spawned,
             control_port,
             home,
             run,
