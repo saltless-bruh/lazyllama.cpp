@@ -5,10 +5,98 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-29
+
+### Added
+- The text output of `lazyllama status` shows the runtime's commit (or `commit n/a` with the
+  reason) and each profile that cannot be used, with its code and reason. `profile list` shows
+  the same under the profile.
+- Config schema v2 (`schema_version = 2`): `[daemon]`, `[security]` with labeled
+  `[[security.keys]]`, `[storage]`, `[upstream]`, `[oracle]`, `[runtimes.<id>]` and typed
+  `[profiles.<id>]`. `security.require_auth` is `true` by default. A v1 file still loads;
+  `lazyllama config migrate` converts it and writes `require_auth = false`. See
+  `docs/configuration.md` and `docs/upgrade.md`.
+- A probe of each runtime binary for its capabilities and fingerprint (commit, binary hash,
+  build). A setting that the runtime does not support is refused. The healthy running runtime
+  is also asked for `GET /models` and `GET /metrics`, and `lazyllama runtime list` shows the
+  result with provenance `probe:api`.
+- `lazyllama runtime list` and `runtime use <id>`: see the configured runtimes and switch
+  between them. The switch waits for the active streams unless `--force` is given.
+- `lazyllama profile show <id>` and `profile apply <id>`: resolve a profile and apply it, with
+  the decision of the memory oracle. It reloads the model, or restarts the runtime when the
+  runtime or its env differs.
+- `lazyllama runtime validate <id>` and `runtime promote <candidate> --to <target>`: check a
+  new build in a scratch run, and move it into another runtime only when that check passed for
+  the same binary.
+- The capabilities of the Codacus `perf` build (T4.13, REQ-RT-015, REQ-MOE-011): `moe_cache`
+  (slots), `moe_cache_profile`, `mtp`, `async_cpu_split` (on by default) and `turboquant_kv` are
+  read from `--help`. A profile can set `moe_cache_capacity` on such a build, and
+  `profile derive-baseline` writes `--no-sched-async-cpu` there. A `turbo*` KV type, of the
+  model or the draft, from a param, `extra_args`, `preset_globals` or a `LLAMA_ARG_*` variable,
+  is refused on a runtime without `turboquant_kv`. `runtime list` adds `build_source`.
+- Helper instances (T4.18, REQ-RT-023, REQ-CFG-014): in managed mode the daemon runs each
+  `[helpers.<id>]` as its own guarded `llama-server` on the CPU, with its own key, restarts it
+  with back-off, and reports it in `/v1/status.helpers` and `lazyllama status`.
+- A warning in `/v1/status.fallback_warning` and `lazyllama status` while
+  `daemon.fallback_profile` is not marked stable (T4.1, REQ-PROF-008). Only a validation
+  workload record marks a profile stable, and no version makes one yet.
+- Helper routes (T4.19, REQ-PRX-021): `POST /v1/embeddings` and `POST /v1/rerank` forward a
+  request byte for byte to the helper that `model` names, also while a model loads or the main
+  runtime is down.
+- Config migration v1 to v2 (T4.6, REQ-CFG-010, -012/AC1, REQ-MIG-007/AC7): `lazyllama config
+  migrate [--router-ini PATH]` turns each router INI section into a profile (registry keys become
+  typed params, other keys `extra_args`, `[*]` becomes `[runtimes.<id>].preset_globals`), keeps a
+  numbered backup of the config and a copy of the INI, and writes atomically. The preset generated
+  from the migrated file equals the INI. A v1 file is converted in memory with the same mapping
+  and writes nothing; its literal secrets still load with a warning, but `config migrate` refuses
+  them. A non-loopback `host` and router sections that differ only by case are `CONFIG_INVALID`.
+- Preset generation and router hardening (T4.5, REQ-RT-018, -022, -009; fixes BD-32). With no
+  `router_ini` in the config the daemon writes the router preset from the TOML profiles to
+  `$XDG_STATE_HOME/lazyllama/presets/<runtime>-<env hash>.ini` (sorted, atomic, one `.bak`); a
+  `router_ini` you set is passed on as before and never written. The router starts with
+  `--models-max 1` and, when the runtime's `--help` lists it, `--no-models-autoload`, so a request
+  never loads a model (the ensure path then loads through `POST /models/load`). A runtime with no
+  router runs one model with `--alias <profile id>`. A model the daemon did not load is logged
+  as an anomaly on a health tick, sets DEGRADED and is unloaded through the router; the proxy
+  `ensure`, the preload and the hot-swap record their loads so they are never foreign. The resident
+  check now reads `status.value` (BD-32). Preset sections carry `extra_args`.
+- Runtime backend and main instance (T4.4, REQ-RT-001, -020, -021): the runtime is driven through a
+  `Backend` trait; the main instance is a resident unit (runtime, env hash, profile) and a start
+  with another unit replaces the tree. The runtime now starts with a hermetic environment: only
+  `PATH HOME LANG LC_* TZ` from the daemon, then the runtime `env`, then the profile `process_env`.
+  Ambient `LLAMA_ARG_*`, `GGML_*`, `MOE_*` are dropped with one warning. **Behavior change:** a
+  variable set only in the daemon environment (for example `CUDA_VISIBLE_DEVICES`) no longer
+  reaches the runtime; put it in `[runtimes.<id>.env]`.
+- Parameter registry (T4.3, REQ-PROF-002): one table for every typed profile param (Appendix D) and
+  `derive_baseline`. v2 profiles now reject unknown param names and wrong value types with
+  `CONFIG_INVALID` naming `profiles.<id>.<key>`.
+- Old-name fallback until v1.0 (REQ-MIG-008): the old config location and `SALTNITOR_*` secret
+  variables are still read, with a deprecation warning; the old console history is read only.
+
 ### Changed
 - **A literal secret in a runtime, profile or helper table makes a v2 config invalid**
   (`extra_args`, `env`, `process_env`, `preset_globals`). Name a file instead. `config check`
   hides such values, and they are taken out of runtime output.
+- The crash dump (Ctrl+D) is written to `crash/lazyllama_crash_<time>.txt` under
+  `storage.data_dir` (default: the state directory), no longer to `$HOME`. Only the owner can
+  read it.
+- Tuner rework and new screens (T4.15, REQ-TUI-003, -004, REQ-CFG-012, REQ-PROF-006). `F2`
+  Runtime, `F3` Models and `F4` Tuner are new; `t` opens the tuner screen (it was a popup).
+  Tuner keys: `Tab`, `Up`, `Down`, `Left`, `Right`, `Enter`, `t`, `Esc` as before, and new
+  `Del` (default), `b` (derive baseline), `p` (next profile), `r` (refresh), `PgUp`/`PgDn`
+  (messages); the help screen lists them. Each control and the confirmation say whether an
+  apply reloads the model or restarts the runtime. A switch whose `false` writes no flag
+  cannot be set to `false`; where the runtime may have it on by default the control says that
+  the tuner cannot turn it off. The tuner edits
+  profile TOML through `POST /admin/profile/<id>/params`. **Breaking:** `/admin/tuner/apply` is
+  removed and nothing writes `router.ini` (BD-06, BD-25); the tuner is read-only on a v1 config,
+  in external mode and with an operator `router_ini`. The `defrag-thold`, `metrics` and API Key
+  controls are gone; the hot-swap's warm-up call always sends `infer_bearer` to a loopback
+  router. New `GET /admin/tuner`, `GET /admin/models`; `/admin/runtimes` adds `health` and the
+  CUDA version; derive-baseline adds `not_expressed`.
+- Project renamed **Saltnitor → LazyLlama** (repo `lazyllama.cpp`, command `lazyllama`; CR-15,
+  T4.20). Config, runtime and state paths, unit names, env var names in examples, the log target
+  and `/v1/models` `owned_by` use the new name. See `docs/upgrade.md`.
 
 ### Fixed
 - The resolved profile, `profile show` and the validation record name the build of the runtime
@@ -77,45 +165,6 @@ All notable changes to this project are documented here. The format follows
   else with the first request for one of its served profiles. `service start` and
   `runtime use` take `preload_profile` or the only served profile. Before, it did not start and
   the daemon was `DEGRADED`.
-
-### Added
-- The text output of `lazyllama status` shows the runtime's commit (or `commit n/a` with the
-  reason) and each profile that cannot be used, with its code and reason. `profile list` shows
-  the same under the profile.
-- Config schema v2 (`schema_version = 2`): `[daemon]`, `[security]` with labeled
-  `[[security.keys]]`, `[storage]`, `[upstream]`, `[oracle]`, `[runtimes.<id>]` and typed
-  `[profiles.<id>]`. `security.require_auth` is `true` by default. A v1 file still loads;
-  `lazyllama config migrate` converts it and writes `require_auth = false`. See
-  `docs/configuration.md` and `docs/upgrade.md`.
-- A probe of each runtime binary for its capabilities and fingerprint (commit, binary hash,
-  build). A setting that the runtime does not support is refused. The healthy running runtime
-  is also asked for `GET /models` and `GET /metrics`, and `lazyllama runtime list` shows the
-  result with provenance `probe:api`.
-- `lazyllama runtime list` and `runtime use <id>`: see the configured runtimes and switch
-  between them. The switch waits for the active streams unless `--force` is given.
-- `lazyllama profile show <id>` and `profile apply <id>`: resolve a profile and apply it, with
-  the decision of the memory oracle. It reloads the model, or restarts the runtime when the
-  runtime or its env differs.
-- `lazyllama runtime validate <id>` and `runtime promote <candidate> --to <target>`: check a
-  new build in a scratch run, and move it into another runtime only when that check passed for
-  the same binary.
-- The capabilities of the Codacus `perf` build (T4.13, REQ-RT-015, REQ-MOE-011): `moe_cache`
-  (slots), `moe_cache_profile`, `mtp`, `async_cpu_split` (on by default) and `turboquant_kv` are
-  read from `--help`. A profile can set `moe_cache_capacity` on such a build, and
-  `profile derive-baseline` writes `--no-sched-async-cpu` there. A `turbo*` KV type, of the
-  model or the draft, from a param, `extra_args`, `preset_globals` or a `LLAMA_ARG_*` variable,
-  is refused on a runtime without `turboquant_kv`. `runtime list` adds `build_source`.
-- Helper instances (T4.18, REQ-RT-023, REQ-CFG-014): in managed mode the daemon runs each
-  `[helpers.<id>]` as its own guarded `llama-server` on the CPU, with its own key, restarts it
-  with back-off, and reports it in `/v1/status.helpers` and `lazyllama status`.
-- A warning in `/v1/status.fallback_warning` and `lazyllama status` while
-  `daemon.fallback_profile` is not marked stable (T4.1, REQ-PROF-008). Only a validation
-  workload record marks a profile stable, and no version makes one yet.
-- Helper routes (T4.19, REQ-PRX-021): `POST /v1/embeddings` and `POST /v1/rerank` forward a
-  request byte for byte to the helper that `model` names, also while a model loads or the main
-  runtime is down.
-
-### Fixed
 - A `LLAMA_ARG_*` variable that the runtime's help does not list was passed on without a word.
   Each start now logs a warning that names it.
 - A value that the runtime's help does not list for an option (`cache_type_k = "x"`) was
@@ -292,59 +341,6 @@ All notable changes to this project are documented here. The format follows
   every v2 key (a test compares it with the schema and the parameter registry);
   `docs/runtimes.md` adds capabilities, switching and helpers; `docs/upgrade.md` covers v1 to v2.
   `examples/profiles/` holds `qwen36-safe`, `qwen36-agent` and `qwen36-long` as untested data.
-
-### Changed
-- The crash dump (Ctrl+D) is written to `crash/lazyllama_crash_<time>.txt` under
-  `storage.data_dir` (default: the state directory), no longer to `$HOME`. Only the owner can
-  read it.
-- Tuner rework and new screens (T4.15, REQ-TUI-003, -004, REQ-CFG-012, REQ-PROF-006). `F2`
-  Runtime, `F3` Models and `F4` Tuner are new; `t` opens the tuner screen (it was a popup).
-  Tuner keys: `Tab`, `Up`, `Down`, `Left`, `Right`, `Enter`, `t`, `Esc` as before, and new
-  `Del` (default), `b` (derive baseline), `p` (next profile), `r` (refresh), `PgUp`/`PgDn`
-  (messages); the help screen lists them. Each control and the confirmation say whether an
-  apply reloads the model or restarts the runtime. A switch whose `false` writes no flag
-  cannot be set to `false`; where the runtime may have it on by default the control says that
-  the tuner cannot turn it off. The tuner edits
-  profile TOML through `POST /admin/profile/<id>/params`. **Breaking:** `/admin/tuner/apply` is
-  removed and nothing writes `router.ini` (BD-06, BD-25); the tuner is read-only on a v1 config,
-  in external mode and with an operator `router_ini`. The `defrag-thold`, `metrics` and API Key
-  controls are gone; the hot-swap's warm-up call always sends `infer_bearer` to a loopback
-  router. New `GET /admin/tuner`, `GET /admin/models`; `/admin/runtimes` adds `health` and the
-  CUDA version; derive-baseline adds `not_expressed`.
-- Project renamed **Saltnitor → LazyLlama** (repo `lazyllama.cpp`, command `lazyllama`; CR-15,
-  T4.20). Config, runtime and state paths, unit names, env var names in examples, the log target
-  and `/v1/models` `owned_by` use the new name. See `docs/upgrade.md`.
-
-### Added
-- Config migration v1 to v2 (T4.6, REQ-CFG-010, -012/AC1, REQ-MIG-007/AC7): `lazyllama config
-  migrate [--router-ini PATH]` turns each router INI section into a profile (registry keys become
-  typed params, other keys `extra_args`, `[*]` becomes `[runtimes.<id>].preset_globals`), keeps a
-  numbered backup of the config and a copy of the INI, and writes atomically. The preset generated
-  from the migrated file equals the INI. A v1 file is converted in memory with the same mapping
-  and writes nothing; its literal secrets still load with a warning, but `config migrate` refuses
-  them. A non-loopback `host` and router sections that differ only by case are `CONFIG_INVALID`.
-- Preset generation and router hardening (T4.5, REQ-RT-018, -022, -009; fixes BD-32). With no
-  `router_ini` in the config the daemon writes the router preset from the TOML profiles to
-  `$XDG_STATE_HOME/lazyllama/presets/<runtime>-<env hash>.ini` (sorted, atomic, one `.bak`); a
-  `router_ini` you set is passed on as before and never written. The router starts with
-  `--models-max 1` and, when the runtime's `--help` lists it, `--no-models-autoload`, so a request
-  never loads a model (the ensure path then loads through `POST /models/load`). A runtime with no
-  router runs one model with `--alias <profile id>`. A model the daemon did not load is logged
-  as an anomaly on a health tick, sets DEGRADED and is unloaded through the router; the proxy
-  `ensure`, the preload and the hot-swap record their loads so they are never foreign. The resident
-  check now reads `status.value` (BD-32). Preset sections carry `extra_args`.
-- Runtime backend and main instance (T4.4, REQ-RT-001, -020, -021): the runtime is driven through a
-  `Backend` trait; the main instance is a resident unit (runtime, env hash, profile) and a start
-  with another unit replaces the tree. The runtime now starts with a hermetic environment: only
-  `PATH HOME LANG LC_* TZ` from the daemon, then the runtime `env`, then the profile `process_env`.
-  Ambient `LLAMA_ARG_*`, `GGML_*`, `MOE_*` are dropped with one warning. **Behavior change:** a
-  variable set only in the daemon environment (for example `CUDA_VISIBLE_DEVICES`) no longer
-  reaches the runtime; put it in `[runtimes.<id>.env]`.
-- Parameter registry (T4.3, REQ-PROF-002): one table for every typed profile param (Appendix D) and
-  `derive_baseline`. v2 profiles now reject unknown param names and wrong value types with
-  `CONFIG_INVALID` naming `profiles.<id>.<key>`.
-- Old-name fallback until v1.0 (REQ-MIG-008): the old config location and `SALTNITOR_*` secret
-  variables are still read, with a deprecation warning; the old console history is read only.
 
 ## [0.3.0] — 2026-12-10
 
