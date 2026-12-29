@@ -33,7 +33,8 @@ The path params of a profile
 
 `lazyllama status` lists under `config.pending_restart` the changed settings that a reload does
 not apply. A listed profile key needs no daemon restart: `profile apply` gives it to the runtime,
-and it leaves the list when the process holds the new value ([operations](operations.md)).
+and it leaves the list when the process holds the new value. With your own `router_ini` the process
+holds no profile, and the entry stays ([operations](operations.md)).
 Of the active runtime it names `server`, `env`, `preset_globals` and `capability_overrides`
 while the process holds other values. A restart takes all four. `preset_globals` are also taken,
 with no restart, when the router reads a new preset (`profile apply`, or the tuner) and confirms

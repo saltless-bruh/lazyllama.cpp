@@ -16,7 +16,8 @@ All notable changes to this project are documented here. The format follows
   the running process, `profile apply` restarts the runtime.
 - A model load whose worker process ended, while the router still lists the model as loading, is
   unloaded and reported after about one second, not after `model_load_ms` (managed mode and
-  `runtime validate`).
+  `runtime validate`). A runtime without `--no-models-autoload` loads by the first request and has
+  no such watch.
 - `config.pending_restart` no longer lists a profile key that the running process already holds,
   for example after `profile apply`, a tuner apply or a restart. It lists a profile again when the
   process holds another value than the config.

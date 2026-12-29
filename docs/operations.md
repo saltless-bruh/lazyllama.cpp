@@ -340,7 +340,7 @@ the config the daemon started with, with one exception. In managed mode, once a 
 started, a profile entry is listed exactly while the running process holds other values than the
 config: the values of its last start, or of a preset that its router confirmed. A profile that
 the process does not serve (another runtime or env group, or no router and another profile) is not
-listed, and nothing is listed while no runtime runs. A profile that the process holds stays listed
+listed, and no profile is listed while no runtime runs. A profile that the process holds stays listed
 when the config moves it to another env group or runtime. With your own `router_ini` the
 process holds no profile, and the list is relative to the daemon start.
 [configuration](configuration.md) says what applies each key.
