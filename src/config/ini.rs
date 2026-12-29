@@ -50,6 +50,16 @@ pub(crate) fn secret_key(key: &str) -> bool {
         .any(|w| k.contains(w))
 }
 
+/// The short forms of credential options in the captured helps (`--hf-token`): their own
+/// names say nothing, and they are secrets with no probed help too.
+const SECRET_SHORT_FORMS: &[&str] = &["hft"];
+
+/// Is `name`, a flag or a preset key, a credential option? A probed help can give a build
+/// further spellings (`CapabilitySet::is_secret_spelling`).
+pub(crate) fn secret_option(name: &str) -> bool {
+    secret_key(name) || SECRET_SHORT_FORMS.contains(&name.trim_start_matches('-'))
+}
+
 /// A line for a diagnostic: the first word, which names the key, and never the rest when that
 /// word is secret-bearing. A line that names no secret is echoed whole, minus any value that
 /// follows `=` (the key and the line number find it).
@@ -58,7 +68,7 @@ fn describe_line(line: &str) -> String {
         .split(|c: char| c.is_whitespace() || c == '=')
         .next()
         .unwrap_or_default();
-    if secret_key(first) || secret_key(line) {
+    if secret_option(first) || secret_key(line) {
         return format!("{first} <value not shown>");
     }
     match line.split_once('=') {

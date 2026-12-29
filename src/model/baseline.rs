@@ -78,7 +78,7 @@ fn without_optimizations(extra: &[String], caps: &CapabilitySet) -> Vec<String> 
         turns_on(a.flag, caps)
             .is_some_and(|s| is_on(s, a.value) && (s.value || a.tokens.len() == 1))
     };
-    let kept = split(extra).into_iter().filter(|a| !dropped(a));
+    let kept = split(extra, Some(caps)).into_iter().filter(|a| !dropped(a));
     kept.flat_map(|a| a.tokens.to_vec()).collect()
 }
 
@@ -136,7 +136,7 @@ pub fn baseline_gaps(
             gaps.push((spec.name, why));
         }
     }
-    for arg in split(&baseline.extra_args) {
+    for arg in split(&baseline.extra_args, Some(caps)) {
         let on = turns_on(arg.flag, caps).filter(|s| is_on(s, arg.value));
         if let Some(source) = on {
             let flag = arg.flag;

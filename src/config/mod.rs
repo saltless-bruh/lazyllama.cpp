@@ -36,7 +36,7 @@ pub mod v2 {
 }
 
 pub use availability::{Availability, Check, Unavailable, availability, profile_check};
-pub(crate) use ini::secret_key;
+pub(crate) use ini::{secret_key, secret_option};
 pub use keys::{ResolvedKey, resolve_keys};
 pub use loader::{
     Env, client_bearer, expand_path, load, parse, parse_v2, resolve_path, validate_key_file,

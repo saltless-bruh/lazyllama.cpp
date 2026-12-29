@@ -82,7 +82,7 @@ impl Instances {
             env,
             port,
             log_tag: "runtime".into(),
-            on_line: self.line_sink(),
+            on_line: self.line_sink(caps.clone()),
         };
         let running = match backend.start(&spec).await {
             Ok(r) => r,

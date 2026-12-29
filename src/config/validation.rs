@@ -1,6 +1,6 @@
 //! Config validation and diagnostics: `ConfigError`, TOML error shaping, key suggestions.
 
-use super::ini::secret_key;
+use super::ini::secret_option;
 use super::loader::{Env, expand_path};
 use super::schema::{ConfigV1, SCHEMA_VERSION};
 use std::path::{Path, PathBuf};
@@ -124,7 +124,7 @@ pub(crate) fn toml_error(file: &Path, text: &str, key: &str, e: &toml::de::Error
     let (key, expected, mut found, hint) = humanize(key, e.message());
     // Keys whose values are credentials (or name where one lives), in any case of the name.
     let leaf = key.rsplit('.').next().unwrap_or(&key);
-    if secret_key(leaf) && !found.starts_with("unknown key") {
+    if secret_option(leaf) && !found.starts_with("unknown key") {
         // INV-16: serde echoes the offending value ("integer `12345`"); for a secret keep the type only.
         found = found
             .split_whitespace()

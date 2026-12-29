@@ -34,8 +34,8 @@ pub enum ResolveError {
         "extra_args entry {found:?} cannot be written to a router preset: a value needs the flag before it"
     )]
     BadExtraArg { found: String },
-    #[error("extra_args flag {flag} {}", extra_args::AMBIGUOUS)]
-    AmbiguousExtraArg { flag: String },
+    #[error("extra_args flag {flag} {why}")]
+    RefusedExtraArg { flag: String, why: &'static str },
     #[error("profile param {param:?} has a value that cannot be written as an argument: {found}")]
     BadValue { param: String, found: String },
 }
@@ -107,11 +107,15 @@ pub(super) fn render(
 
 /// `extra_args` as preset pairs, so a router runs them too: `--flag value` becomes
 /// `flag = value`, `--flag=value` the same, a flag with no value `flag = true`.
-fn extra_preset(extra: &[String]) -> Result<Vec<(String, String)>, ResolveError> {
-    if let Some(flag) = extra_args::ambiguous(extra) {
-        return Err(ResolveError::AmbiguousExtraArg { flag: flag.into() });
+fn extra_preset(
+    extra: &[String],
+    caps: Option<&CapabilitySet>,
+) -> Result<Vec<(String, String)>, ResolveError> {
+    if let Some((flag, why)) = extra_args::refused(extra, caps) {
+        let flag = flag.into();
+        return Err(ResolveError::RefusedExtraArg { flag, why });
     }
-    extra_args::split(extra)
+    extra_args::split(extra, caps)
         .into_iter()
         .map(|a| {
             if !extra_args::is_flag(a.flag) {
@@ -195,7 +199,7 @@ fn resolve(p: &Profile, caps: Option<&CapabilitySet>) -> Result<ResolvedArgs, Re
             }
         }
     }
-    out.preset.extend(extra_preset(&p.extra_args)?);
+    out.preset.extend(extra_preset(&p.extra_args, caps)?);
     out.args.extend(p.extra_args.iter().cloned());
     Ok(out)
 }

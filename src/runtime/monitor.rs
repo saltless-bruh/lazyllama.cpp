@@ -1,5 +1,7 @@
 //! Watching the main instance: its output, its exit and its health.
 use super::backend::{Backend, Health, Running};
+use super::capability::CapabilitySet;
+use super::extra_args::{REDACTED, config_secrets};
 use super::helper_tree::{self, PortOwner};
 use super::instances::{Instances, MainInstance};
 use super::launch::LineSink;
@@ -41,10 +43,15 @@ impl Untold {
 
 impl Instances {
     /// Each output line goes to the log ring and to the daemon log (REQ-DMN-011).
-    pub(super) fn line_sink(self: &Arc<Self>) -> LineSink {
+    /// A credential of the config is taken out of a line before it is kept anywhere.
+    pub(super) fn line_sink(self: &Arc<Self>, caps: CapabilitySet) -> LineSink {
         let me = self.clone();
         Arc::new(move |tag, line| {
-            me.ring.push(line.to_string());
+            let secrets = config_secrets(&me.config(), Some(&caps));
+            let line = secrets
+                .iter()
+                .fold(line.to_string(), |l, s| l.replace(s.as_str(), REDACTED));
+            me.ring.push(line.clone());
             me.shared.log(format!("{tag}: {line}"));
         })
     }

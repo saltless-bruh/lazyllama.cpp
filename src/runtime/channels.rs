@@ -3,7 +3,7 @@
 //! fetches or writes into a runtime directory (INV-12).
 use super::backend::StartError;
 use super::capability::CapabilitySet;
-use super::extra_args::split;
+use super::extra_args::{REDACTED, hidden, redact};
 use super::fingerprint::{Build, Fingerprint, build_identity};
 use super::instances::Instances;
 use super::resolved::resolve_profile_with;
@@ -19,8 +19,6 @@ use std::sync::Arc;
 /// Said with every verdict (INV-05).
 pub const NOTE: &str = "this proves the protocol, not stability; the benchmark comparison with \
                         the stable build comes in P7";
-
-const REDACTED: &str = "<redacted>";
 
 /// The profile a candidate is validated with, and what its probe found.
 #[derive(Debug, Clone)]
@@ -142,33 +140,6 @@ pub fn hardware(host: &crate::daemon::server::HostFacts) -> Value {
     })
 }
 
-/// Arguments with the value of every secret-named flag replaced.
-/// Is the value of this flag or preset key a credential?
-fn secret_flag(flag: &str) -> bool {
-    // a `...-tokens` flag is a count (`--image-max-tokens`), and hiding "1024" hides nothing
-    secret_key(flag) && !flag.to_ascii_lowercase().ends_with("tokens")
-}
-
-/// The arguments as they are stored. The hidden values go to `secrets`, so that no log line
-/// or failure text shows one.
-fn redact_args(args: &[String], secrets: &mut Vec<String>) -> Vec<String> {
-    let mut out = Vec::with_capacity(args.len());
-    for a in split(args) {
-        let Some(value) = a.value.filter(|_| secret_flag(a.flag)) else {
-            out.extend_from_slice(a.tokens);
-            continue;
-        };
-        secrets.push(value.to_string());
-        if a.tokens.len() == 1 {
-            out.push(format!("{}={REDACTED}", a.flag));
-        } else {
-            out.push(a.flag.to_string());
-            out.push(REDACTED.to_string());
-        }
-    }
-    out
-}
-
 /// The resolved profile as it ran on `runtime`, secrets redacted (REQ-PROF-009/AC1). Also
 /// gives the secret values, so that log lines can be cleared of them.
 pub fn snapshot(
@@ -200,7 +171,7 @@ pub fn snapshot(
         .preset
         .into_iter()
         .map(|(k, v)| {
-            let v = if secret_flag(&k) {
+            let v = if hidden(&k, Some(&chosen.caps)) {
                 secrets.push(v);
                 REDACTED.into()
             } else {
@@ -212,7 +183,7 @@ pub fn snapshot(
     let value = json!({
         "profile": r.profile,
         "runtime": r.runtime,
-        "args": redact_args(&r.args, &mut secrets),
+        "args": redact(&r.args, Some(&chosen.caps), &mut secrets),
         "preset": preset,
         "env": env,
         "model_path": r.model_path,
@@ -306,7 +277,7 @@ pub async fn allowed(
 
 #[cfg(test)]
 mod tests {
-    use super::{redact_args, secret_flag};
+    use super::{hidden, redact};
 
     /// Verifies: REQ-RT-012/AC2
     #[test]
@@ -315,13 +286,13 @@ mod tests {
             .map(String::from)
             .into();
         let mut secrets = Vec::new();
-        assert_eq!(redact_args(&args, &mut secrets), args);
+        assert_eq!(redact(&args, None, &mut secrets), args);
         assert!(secrets.is_empty(), "{secrets:?}");
         for flag in ["--api-key", "--hf-token", "--api-key-file"] {
             let args = vec![flag.to_string(), "v".to_string()];
-            assert_eq!(redact_args(&args, &mut secrets)[1], "<redacted>", "{flag}");
+            assert_eq!(redact(&args, None, &mut secrets)[1], "<redacted>", "{flag}");
         }
-        assert!(secret_flag("image-token") && !secret_flag("image-max-tokens"));
+        assert!(hidden("image-token", None) && !hidden("image-max-tokens", None));
     }
 
     /// Verifies: REQ-RT-012/AC2
@@ -331,7 +302,7 @@ mod tests {
             .map(String::from)
             .into();
         let mut secrets = Vec::new();
-        let redacted = redact_args(&args, &mut secrets);
+        let redacted = redact(&args, None, &mut secrets);
         assert_eq!(secrets, ["abc", "xyz"]);
         assert_eq!(
             redacted,

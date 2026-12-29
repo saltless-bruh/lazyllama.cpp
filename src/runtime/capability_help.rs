@@ -5,6 +5,7 @@
 //! as removed and never counts as supported.
 use super::capability::{Capability, CapabilitySet, PresetKey, Provenance};
 use super::fork_caps::{self, Decision};
+use crate::config::secret_key;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A line that starts an option is indented less than this; the runtime indents the
@@ -270,6 +271,17 @@ fn flag_choices(opts: &[HelpOption]) -> BTreeMap<String, Vec<String>> {
     out
 }
 
+/// Every spelling of each option that one of its names shows to carry a credential. A
+/// `...-tokens` option is a count, not a credential.
+fn secret_spellings(opts: &[HelpOption]) -> BTreeSet<String> {
+    let secret = |f: &String| secret_key(f) && !f.ends_with("tokens");
+    opts.iter()
+        .filter(|o| o.flags.iter().any(secret))
+        .flat_map(|o| o.flags.iter())
+        .map(|f| f.trim_start_matches('-').to_string())
+        .collect()
+}
+
 /// The build number and the commit of a `version:` line, in either form that a capture shows:
 /// `9105 (8cef8201a)` or `0.3.0-dev (build 10818, commit 27c54b4bb)`.
 pub(super) fn version_parts(version: &str) -> Option<(&str, &str)> {
@@ -325,6 +337,7 @@ pub fn from_help(help: &str, version: &str) -> CapabilitySet {
         .filter(|o| !o.removed() && o.text.contains("(none = "));
     set.set_takes_none(offers_none.flat_map(|o| o.flags.iter().cloned()).collect());
     set.set_keys(preset_keys(&opts));
+    set.set_secret_spellings(secret_spellings(&opts));
     set.set_choices(flag_choices(&opts));
     let lists = opts.iter().filter(|o| {
         let words = o.text.split_whitespace().collect::<Vec<_>>().join(" ");

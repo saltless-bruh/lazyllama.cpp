@@ -129,11 +129,7 @@ fn resolve_problem(e: &ResolveError) -> (Option<String>, String, bool) {
             "an extra_args entry is a value with no flag before it".into(),
             false,
         ),
-        ResolveError::AmbiguousExtraArg { flag } => (
-            Some(flag.clone()),
-            super::extra_args::AMBIGUOUS.into(),
-            false,
-        ),
+        ResolveError::RefusedExtraArg { flag, why } => (Some(flag.clone()), (*why).into(), false),
         ResolveError::UnknownProfile(_)
         | ResolveError::UnknownRuntime { .. }
         | ResolveError::Snapshot(_) => (None, e.to_string(), false),
@@ -234,7 +230,7 @@ pub const SAMPLER_IGNORED: &str = "router presets ignore sampler settings; set i
 
 /// The sampler flags of `extra_args`.
 pub fn sampler_flags(extra_args: &[String]) -> Vec<&str> {
-    extra_pairs(extra_args)
+    extra_pairs(extra_args, None)
         .into_iter()
         .map(|(flag, _)| flag)
         .filter(|flag| params::is_sampler_flag(flag))
@@ -278,7 +274,7 @@ pub fn profile_on(
     for (name, value) in &p.params {
         check_param(name, value, caps, &mut problems);
     }
-    let flags: BTreeSet<&str> = extra_pairs(&p.extra_args)
+    let flags: BTreeSet<&str> = extra_pairs(&p.extra_args, Some(caps))
         .into_iter()
         .map(|(flag, _)| flag)
         .collect();
@@ -366,7 +362,7 @@ mod tests {
                 ..p
             };
             if let Ok(args) = profile(&p, &caps, ServeMode::Router) {
-                let checked: BTreeSet<&str> = extra_pairs(&p.extra_args)
+                let checked: BTreeSet<&str> = extra_pairs(&p.extra_args, None)
                     .into_iter()
                     .map(|(flag, _)| flag.trim_start_matches('-'))
                     .collect();

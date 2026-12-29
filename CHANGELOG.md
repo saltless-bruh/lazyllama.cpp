@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- A credential under a short spelling (`-hft` is `--hf-token`, and any spelling that the
+  runtime's help gives) is hidden in validation records, `profile show`, `config check` and the
+  runtime's log lines. A flag and value written as one entry is refused without its text.
 - A default runtime with no router now starts: with `daemon.preload_profile` at daemon start,
   else with the first request for one of its served profiles. `service start` and
   `runtime use` take `preload_profile` or the only served profile. Before, it did not start and

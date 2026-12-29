@@ -1,7 +1,7 @@
 //! The settings that reach a runtime beside the typed params: `extra_args` values, the
 //! router's preset globals and the env. All are judged by the rules of the typed params.
 use super::super::capability::CapabilitySet;
-use super::super::extra_args::{is_flag, split};
+use super::super::extra_args::{is_flag, secret, split};
 use super::super::fork_caps::{self, ValueProblem};
 use super::{
     CapabilityError, Problems, SAMPLER_IGNORED, ServeMode, missing, not_listed, off_switch_owner,
@@ -92,7 +92,7 @@ pub(super) fn check_values(
     mode: ServeMode,
     out: &mut Problems,
 ) {
-    for (flag, value) in extra_pairs(extra_args) {
+    for (flag, value) in extra_pairs(extra_args, Some(caps)) {
         if let Some(why) =
             value.and_then(|v| refused_setting(caps, flag.trim_start_matches('-'), v))
         {
@@ -128,14 +128,14 @@ pub fn runtime_settings(
 }
 
 /// The flags of `extra_args`, each with its value. A credential's value is never given out
-/// (T4.6's `secret_key`).
-pub(super) fn extra_pairs(extra: &[String]) -> Vec<(&str, Option<&str>)> {
-    split(extra)
+/// (`extra_args::secret`).
+pub(super) fn extra_pairs<'a>(
+    extra: &'a [String],
+    caps: Option<&CapabilitySet>,
+) -> Vec<(&'a str, Option<&'a str>)> {
+    split(extra, caps)
         .into_iter()
         .filter(|a| is_flag(a.flag))
-        .map(|a| {
-            let secret = crate::config::secret_key(a.flag);
-            (a.flag, a.value.filter(|_| !secret))
-        })
+        .map(|a| (a.flag, a.value.filter(|_| !secret(a.flag, caps))))
         .collect()
 }

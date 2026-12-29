@@ -66,6 +66,8 @@ pub struct CapabilitySet {
     choices: BTreeMap<String, Vec<String>>,
     /// Flag spellings whose help says that the value is a comma-separated list.
     list_values: BTreeSet<String>,
+    /// Every spelling, without dashes, of the options that carry a credential.
+    secret_spellings: BTreeSet<String>,
     /// Flag spellings whose help says what the value `none` does.
     takes_none: BTreeSet<String>,
     /// The build line of `--version`, for example `9105 (8cef8201a)`.
@@ -132,6 +134,15 @@ impl CapabilitySet {
     /// The text that `--version` printed, when the probe read it.
     pub fn version_text(&self) -> Option<&str> {
         self.version_text.as_deref()
+    }
+
+    pub(super) fn set_secret_spellings(&mut self, names: BTreeSet<String>) {
+        self.secret_spellings = names;
+    }
+
+    /// Does the help give `name` as a spelling of a credential option?
+    pub(crate) fn is_secret_spelling(&self, name: &str) -> bool {
+        self.secret_spellings.contains(name.trim_start_matches('-'))
     }
 
     /// Does the help list `flag` as an option that works?

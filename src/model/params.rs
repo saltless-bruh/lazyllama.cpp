@@ -177,7 +177,7 @@ fn registry_flag(head: &str) -> Option<(&'static str, &'static str)> {
 /// Reject a registry flag in `extra_args` (REQ-PROF-001/AC1): the typed param must be used, so
 /// the baseline can turn it off. `Err` is `(flag, param)`.
 pub fn check_extra_args(args: &[String]) -> Result<(), (&'static str, &'static str)> {
-    split(args)
+    split(args, None)
         .into_iter()
         .filter(|a| is_flag(a.flag))
         .find_map(|a| registry_flag(a.flag))

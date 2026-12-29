@@ -81,14 +81,14 @@ pub async fn run(flag: Option<&Path>, json_out: bool) -> Exit {
     Exit::Ok
 }
 
-/// An `extra_args` flag that a start refuses whatever the runtime: see `extra_args::ambiguous`.
+/// An `extra_args` flag that a start refuses whatever the runtime: see `extra_args::refused`.
 fn check_credential_flags(cfg: &ConfigV2, path: &Path) -> Result<(), Box<config::ConfigError>> {
     for (id, p) in &cfg.profiles {
-        if let Some(flag) = extra_args::ambiguous(&p.extra_args) {
+        if let Some((flag, why)) = extra_args::refused(&p.extra_args, None) {
             return Err(Box::new(config::ConfigError::at(
                 path,
                 &format!("profiles.{id}.extra_args"),
-                &format!("a credential flag that {}", extra_args::AMBIGUOUS),
+                &format!("a credential flag that {why}"),
                 flag.to_string(),
             )));
         }
@@ -205,6 +205,16 @@ fn invalid(diagnostic: &str, json_out: bool) -> Exit {
 /// The effective config as JSON: unset keys dropped, every secret value replaced by `***`.
 fn redacted(cfg: &ConfigV2) -> Value {
     let mut clean = cfg.clone();
+    for p in clean.profiles.values_mut() {
+        p.extra_args = extra_args::redact(&p.extra_args, None, &mut Vec::new());
+    }
+    for r in clean.runtimes.values_mut() {
+        for (key, value) in &mut r.preset_globals {
+            if extra_args::hidden(key, None) {
+                *value = REDACTED.to_string();
+            }
+        }
+    }
     for secret in [
         &mut clean.legacy.control_token,
         &mut clean.legacy.infer_bearer,

@@ -153,7 +153,7 @@ client's `model` is the profile ID. Examples are in `examples/profiles/`.
 | `profiles.<id>.tags` | string array | empty | any | no effect | Your labels |
 | `profiles.<id>.est_vram_gb` | number | unset | a number of 0 or more | reload | With `est_ram_gb`, replaces the oracle's estimate from the file name. One of the two alone does nothing |
 | `profiles.<id>.est_ram_gb` | number | unset | a number of 0 or more | reload | As above |
-| `profiles.<id>.extra_args` | string array | empty | flags the runtime's help lists, not a flag of a param below | model reload | Passed on as written. In router mode no sampler flag. A flag whose name holds `key`, `token`, `secret`, `password` or `bearer` must not be followed by a token that starts like a flag: a start and `config check` refuse it. Give a credential through the runtime's `env` |
+| `profiles.<id>.extra_args` | string array | empty | flags the runtime's help lists, not a flag of a param below | model reload | Passed on as written. In router mode no sampler flag. A credential flag (its name holds `key`, `token`, `secret`, `password` or `bearer`, or it is another spelling of such a flag, for example `-hft` for `--hf-token`) has its value hidden in `profile show`, `config check`, validation records and the log. The flag and its value are two entries (or `flag=value`), never one with a space. A credential flag must not be followed by a token that starts like a flag: a start and `config check` refuse it. Give a credential through the runtime's `env` |
 | `profiles.<id>.process_env` | table of strings | empty | any variables | runtime restart | Added to the environment. It wins over `env` and over the env params |
 
 ### Profile params
