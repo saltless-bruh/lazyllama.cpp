@@ -185,7 +185,7 @@ client's `model` is the profile ID. Examples are in `examples/profiles/`.
 | `profiles.<id>.serve` | boolean | `true` | `true`, `false` | reload | `false`: not listed in `/v1/models`, and a request for it gets 404 |
 | `profiles.<id>.description` | string | unset | any | reload | Shown by `profile show` |
 | `profiles.<id>.tags` | string array | empty | any | no effect | Your labels |
-| `profiles.<id>.est_vram_gb` | number | unset | a number of 0 or more | reload | With `est_ram_gb`, replaces the oracle's estimate from the file name. One of the two alone does nothing |
+| `profiles.<id>.est_vram_gb` | number | unset | a number of 0 or more | reload | With `est_ram_gb`, replaces the oracle's estimate from the file name. One of the two alone does nothing. The estimate from the name counts the whole file as VRAM and does not know `n_cpu_moe`: until the estimate of a later version, a model with experts on the CPU needs both keys, measured for your values |
 | `profiles.<id>.est_ram_gb` | number | unset | a number of 0 or more | reload | As above |
 | `profiles.<id>.extra_args` | string array | empty | flags the runtime's help lists, not a flag of a param below | model reload | Passed on as written. In router mode no sampler flag. A credential flag (its name holds `key`, `token`, `secret`, `password` or `bearer`, or it is another spelling of such a flag, for example `-hft` for `--hf-token`) has its value hidden in `profile show`, `config check`, validation records and the log. The flag and its value are two entries (or `flag=value`): an entry with white space in which any word is a credential flag is refused, and only that flag is named. A value with no flag before it is named by its place in the list. `profile show` and `config check` print only the plain flags of a list that is refused. A refused entry is never repeated as written: it is named by its flag when the help lists that name, else by its place in the list, with the listed flag that is close. A literal credential makes the config invalid (see Secrets) |
 | `profiles.<id>.process_env` | table of strings | empty | any variables | runtime restart | Added to the environment. It wins over `env` and over the env params |
@@ -228,7 +228,7 @@ switch off the check of any other value by the help's list. The refusal is
 |---|---|---|---|---|---|
 | `profiles.<id>.ctx_size` | integer | unset | `0` or more | model reload | `--ctx-size`: context size |
 | `profiles.<id>.ngl` | integer | unset | `-1` (the runtime's auto) or more | model reload | `--n-gpu-layers`: layers on the GPU |
-| `profiles.<id>.n_cpu_moe` | integer | unset | `0` or more | model reload | `--n-cpu-moe`: MoE layers whose experts stay on the CPU. Needs `cpu_moe` |
+| `profiles.<id>.n_cpu_moe` | integer | unset | `0` or more | model reload | `--n-cpu-moe`: MoE layers whose experts stay on the CPU. Needs `cpu_moe`. The oracle's estimate does not know it: give `est_vram_gb` and `est_ram_gb` too |
 | `profiles.<id>.override_tensor` | string array | unset | patterns as the runtime's help says | model reload | `--override-tensor`: where named tensors go. Needs `override_tensor` |
 | `profiles.<id>.batch` | integer | unset | `0` or more | model reload | `--batch-size` |
 | `profiles.<id>.ubatch` | integer | unset | `0` or more | model reload | `--ubatch-size` |

@@ -1,4 +1,5 @@
-# qwen36-long: the 64K long-context profile. UNTESTED on the reference host.
+# qwen36-long: the 64K long-context profile.
+# Loaded and answered one chat on the reference host; no stability or benchmark run.
 # Copy to ~/.config/lazyllama/profiles/qwen36-long.toml (the file name is the profile ID) and
 # keep [runtimes.codacus-stable] of examples/config/config.toml in your config.toml.
 # Keys: docs/configuration.md.
@@ -7,9 +8,16 @@
 runtime = "codacus-stable"                 # TP §10
 # TP §10 names no model for this profile; this is the reference model of TP §12.
 model = "~/ai-models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
-description = "64K long context (untested)"
+description = "64K long context (not benchmarked)"
 
 ctx_size = 65536                           # TP §10
+
+# Measured on the reference host (RTX 3060 12 GB), 2026-12-29, Codacus 27c54b4bb,
+# Qwen3.6-35B-A3B-UD-Q4_K_M, 64K, no ngl, no n_cpu_moe: GPU 9551 MiB, RAM of the worker 19901 MiB.
+# Other values, another model or another build need a new measurement. Without the two keys
+# LazyLlama counts the whole file as VRAM and refuses the profile.
+est_vram_gb = 9.4
+est_ram_gb = 19.5
 
 # You must choose these. TP §10 gives only the context and the items below for this profile.
 # TP §24 says to find n_cpu_moe, KV quantization, batch and ubatch by measurement. This file

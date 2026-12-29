@@ -1,4 +1,5 @@
-# qwen36-safe: 16K context, no optimization enabled by this file. UNTESTED on the reference host.
+# qwen36-safe: 16K context, no optimization enabled by this file.
+# Loaded and answered one chat on the reference host; no stability or benchmark run.
 # Copy to ~/.config/lazyllama/profiles/qwen36-safe.toml (the file name is the profile ID) and
 # keep [runtimes.codacus-stable] of examples/config/config.toml in your config.toml.
 # Keys: docs/configuration.md.
@@ -7,12 +8,19 @@
 runtime = "codacus-stable"                 # TP §10
 # TP §10 and §12 (Qwen3.6-35B-A3B, UD-Q4_K_M). Change the path to your file.
 model = "~/ai-models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
-description = "16K, optimizations off (untested)"
+description = "16K, optimizations off (not benchmarked)"
 
 ctx_size = 16384                           # TP §10
 ngl = 99                                   # TP §13, the baseline
 n_cpu_moe = 26                             # TP §10 and §13
 flash_attention = "on"                     # TP §10 and §13; a string: "on", "off" or "auto"
+
+# Measured on the reference host (RTX 3060 12 GB), 2026-12-29, Codacus 27c54b4bb,
+# Qwen3.6-35B-A3B-UD-Q4_K_M, 16K, ngl 99, n_cpu_moe 26: GPU 9461 MiB, RAM of the worker 12303 MiB.
+# Other values, another model or another build need a new measurement. Without the two keys
+# LazyLlama counts the whole file as VRAM and refuses the profile.
+est_vram_gb = 9.3
+est_ram_gb = 12.1
 
 # TP §10 writes `moe_cache = false` and `mtp = false`. They are not profile params: a feature is
 # off when its key is absent.

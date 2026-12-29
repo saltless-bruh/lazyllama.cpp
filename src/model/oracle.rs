@@ -27,20 +27,35 @@ pub struct OracleVerdict {
     pub reserve_ram_gb: f64,
 }
 
+/// Whether `prof` fits: its estimate plus the reserve within the total, for VRAM and RAM.
+pub fn judge(
+    prof: &ProfileMeta,
+    total_vram_gb: f64,
+    total_ram_gb: f64,
+    reserve_vram_gb: f64,
+    reserve_ram_gb: f64,
+) -> OracleVerdict {
+    let (need_v, need_r) = estimate_footprint(prof);
+    OracleVerdict {
+        ok: need_v + reserve_vram_gb <= total_vram_gb && need_r + reserve_ram_gb <= total_ram_gb,
+        need_vram_gb: need_v,
+        total_vram_gb,
+        need_ram_gb: need_r,
+        total_ram_gb,
+        reserve_vram_gb,
+        reserve_ram_gb,
+    }
+}
+
 impl ControlApi {
     pub(crate) async fn verdict(&self, prof: &ProfileMeta) -> OracleVerdict {
-        let (need_v, need_r) = estimate_footprint(prof);
-        let total_v = vram_total_gb().await;
-        let total_r = total_ram_gb().await;
-        OracleVerdict {
-            ok: need_v + self.reserve_vram_gb <= total_v && need_r + self.reserve_ram_gb <= total_r,
-            need_vram_gb: need_v,
-            total_vram_gb: total_v,
-            need_ram_gb: need_r,
-            total_ram_gb: total_r,
-            reserve_vram_gb: self.reserve_vram_gb,
-            reserve_ram_gb: self.reserve_ram_gb,
-        }
+        judge(
+            prof,
+            vram_total_gb().await,
+            total_ram_gb().await,
+            self.reserve_vram_gb,
+            self.reserve_ram_gb,
+        )
     }
 
     /// Oracle: does `prof` fit once the incumbent is evicted? With --models-max 1

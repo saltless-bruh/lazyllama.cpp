@@ -1,6 +1,8 @@
 //! T4.17: `examples/` against the real loader.
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
-use lazyllama::config::{self, ConfigV2, SchemaVersion};
+use lazyllama::config::{self, ConfigV2, Profile, SchemaVersion};
+use lazyllama::control_api::ProfileMeta;
+use lazyllama::model::oracle::judge;
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
@@ -64,10 +66,7 @@ fn examples_validate() {
             (p.runtime.as_str(), p.model.as_path()),
             ("codacus-stable", model)
         );
-        assert!(
-            p.serve && p.est_vram_gb.is_none() && p.est_ram_gb.is_none(),
-            "{id}"
-        );
+        assert!(p.serve, "{id}");
         assert!(p.extra_args.is_empty() && p.process_env.is_empty(), "{id}");
         assert_eq!(int(&id, "ctx_size"), Some(ctx), "{id}");
     }
@@ -88,6 +87,51 @@ fn examples_validate() {
         ["ctx_size", "flash_attention", "n_cpu_moe", "ngl"]
     );
     assert_eq!(keys("qwen36-long"), ["ctx_size"]);
+}
+
+/// The oracle's decision on the reference host: a 12 GB GPU, 30.9 GB of RAM and the default
+/// reserves of 800 MB VRAM and 1 024 MB RAM.
+fn on_the_reference_host(p: &Profile) -> bool {
+    let meta = ProfileMeta {
+        model: p.model.to_string_lossy().into_owned(),
+        offload: false,
+        est_vram_gb: p.est_vram_gb,
+        est_ram_gb: p.est_ram_gb,
+        serve: p.serve,
+        server: None,
+        files_authoritative: false,
+        profile: None,
+        runtime: None,
+    };
+    judge(&meta, 12.0, 30.9, 0.8, 1.0).ok
+}
+
+/// Each example is larger than the GPU by its file name, or puts experts on the CPU, which the
+/// estimate from the name does not know: the two measured estimates let it load.
+#[test]
+fn the_example_profiles_pass_the_oracle_only_with_their_measured_estimates() {
+    let cfg = load_profiles();
+    let measured = [
+        ("qwen36-agent", 3.3, 19.4),
+        ("qwen36-long", 9.4, 19.5),
+        ("qwen36-safe", 9.3, 12.1),
+    ];
+    assert_eq!(cfg.profiles.len(), measured.len());
+    for (id, vram, ram) in measured {
+        let p = &cfg.profiles[id];
+        assert_eq!(
+            (p.est_vram_gb, p.est_ram_gb),
+            (Some(vram), Some(ram)),
+            "{id}"
+        );
+        assert!(on_the_reference_host(p), "{id}");
+        let mut without = p.clone();
+        (without.est_vram_gb, without.est_ram_gb) = (None, None);
+        assert!(
+            !on_the_reference_host(&without),
+            "{id} without the two keys"
+        );
+    }
 }
 
 /// Verifies: REQ-DOC-004/AC1
