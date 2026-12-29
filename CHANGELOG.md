@@ -43,6 +43,8 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- A `LLAMA_ARG_*` variable that the runtime's help does not list was passed on without a word.
+  Each start now logs a warning that names it.
 - A value that the runtime's help does not list for an option (`cache_type_k = "x"`) was
   passed on. It is now refused before anything starts, with the list in the error.
 - A flag in `extra_args` after a credential flag without a value (`--hf-token --x`) reached a

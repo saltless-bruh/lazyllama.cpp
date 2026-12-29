@@ -73,6 +73,7 @@ fn overrides(names: &[&str]) -> BTreeMap<String, bool> {
 struct Rig {
     dir: ShortDir,
     inst: Arc<Instances>,
+    shared: Arc<Shared>,
 }
 
 fn q(p: &Path) -> String {
@@ -136,10 +137,10 @@ fn rig(help: &str, profile_toml: &str) -> Rig {
             key_file,
             api_key: "k".into(),
         },
-        shared,
+        shared.clone(),
     )
     .unwrap();
-    Rig { dir, inst }
+    Rig { dir, inst, shared }
 }
 
 fn records(r: &Rig) -> Vec<Value> {
@@ -996,5 +997,33 @@ async fn a_start_with_a_flag_after_a_credential_flag_spawns_nothing() {
         assert!(!e.contains("n-cpu-ffn"), "{e}");
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(argv_lines(&r), 0, "{:?}", records(&r));
+    }
+}
+
+/// Verifies: REQ-RT-021/AC2
+///
+/// A `LLAMA_ARG_*` name that the help lists for no option is passed on, with one warning at each
+/// start that names it and the runtime, never its value (INV-03).
+#[tokio::test]
+async fn an_env_name_that_the_help_does_not_list_is_warned_at_each_start() {
+    let r = rig(
+        &fixture("upstream/8cef8201a/help.txt"),
+        "process_env = { LLAMA_ARG_NO_SUCH_OPTION = \"s3cretvalue\", LLAMA_ARG_CTX_SIZE = \"64\", GGML_MARK = \"1\" }\n",
+    );
+    let unit = r.inst.unit_for("r1", Some("A")).unwrap();
+    for _ in 0..2 {
+        r.inst.start_main(unit.clone()).await.unwrap();
+        r.inst.stop_main().await.unwrap();
+    }
+    let logs = r.shared.recent_logs();
+    let said: Vec<&String> = logs
+        .iter()
+        .filter(|l| l.contains("is not listed by the help"))
+        .collect();
+    assert_eq!(said.len(), 2, "{logs:?}");
+    for line in said {
+        assert!(line.contains("LLAMA_ARG_NO_SUCH_OPTION"), "{line}");
+        assert!(line.contains("\"r1\""), "{line}");
+        assert!(!line.contains("s3cretvalue"), "{line}");
     }
 }

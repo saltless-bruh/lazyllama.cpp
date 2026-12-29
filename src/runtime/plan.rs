@@ -63,6 +63,7 @@ impl Instances {
             .publish(&unit.runtime, caps.clone());
         // the runtime's own settings and the env of this unit, before anything is written
         self.check_unit_settings(cfg, unit, &caps)?;
+        self.warn_unlisted_env(&unit.runtime, env, &caps);
         let ini = if caps.has("native_router") {
             self.router_preset(cfg, unit, &caps).await?
         } else {

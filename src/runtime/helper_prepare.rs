@@ -79,6 +79,7 @@ impl Helper {
             let why = format!("port {} is held by {by}", self.def.port);
             return Err(refusal(ErrorCode::RuntimeStartFailed, why).into());
         }
+        self.inst.warn_unlisted_env(runtime, &env.env, &caps);
         let argv = single_model_args(
             &self.def.model.to_string_lossy(),
             &self.id,
