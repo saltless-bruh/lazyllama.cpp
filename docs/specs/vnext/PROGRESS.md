@@ -155,3 +155,4 @@ One line per completed task (Appendix A format): `date · task · sha · DONE|BL
 2026-12-29 · P4 · T4.4 · (this commit) · DONE · gate verification G4-fix-1 item 30: review round 6 (an unknown key says no value; the first apply after a rebuild restarts and records the new build; plural credential names; an unreadable INI line)
 2026-12-29 · P4 · T4.4 · (this commit) · DONE · gate verification G4-fix-1 item 31: the TUI tuner asks for a restart after a rebuild (daemon view `restarts_on_change`); the start-up scan test goes through the read of `scan_host`; operations.md agrees with cli.md on a rebuild
 2026-12-29 · P4 · T4.4 · (this commit) · DONE · gate verification G4-fix-1 item 31 (O1): on a runtime with no router, `profile apply` of the unchanged resident profile no longer restarts the process
+2026-12-29 · P4 · T4.0 · (this commit) · DONE · CR-25 applied (spec r2.15, text only); G4 evidence: protected-path list approved by the operator; the verdict is open

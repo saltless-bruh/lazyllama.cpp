@@ -724,7 +724,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 - [ ] **T5.7 — Peak windows and observed store**
   - **Reqs:** REQ-TEL-008, REQ-ORC-004, REQ-ORC-014, REQ-PROF-009, REQ-RT-007
   - **Depends:** T5.1, T5.4, T5.6
-  - **Done when:** a load-only observation has `stable = false`, and a completed validation sequence on the fake runtime sets `stable = true`.
+  - **Done when:** a load-only observation has `stable = false`, and a completed validation sequence on the fake runtime sets `stable = true`; the model hash is in the resolved profile and in `resolved_hash` (until this task it is `null` with a reason) *(CR-25)*.
 
 - [ ] **T5.8 — GGUF parser and estimator** · *test-first*
   - **Reqs:** REQ-ORC-007
@@ -1075,7 +1075,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 - [ ] **T9.2 — Remote auth, admin exclusion, key labels**
   - **Reqs:** REQ-SEC-002, REQ-SEC-007, REQ-SEC-011, REQ-SEC-014, REQ-REM-007
   - **Depends:** T9.1
-  - **Done when:** on a non-loopback test listener, auth is required, `/admin/*` returns 404, and labels are recorded in `request_log`.
+  - **Done when:** on a non-loopback test listener, auth is required, `/admin/*` returns 404, and labels are recorded in `request_log`; a config with a non-loopback listener and `require_auth = false` gives `CONFIG_INVALID` *(CR-25)*.
 
 - [ ] **T9.3 — Upstream isolation and random upstream key**
   - **Reqs:** REQ-REM-005, REQ-SEC-009

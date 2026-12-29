@@ -1,6 +1,6 @@
 # LazyLlama vNext — Requirements Specification
 
-> **Spec:** `lazyllama-vnext` · **File:** `requirements.md` · **Revision:** r2.14 · **Date:** 2026-12-28
+> **Spec:** `lazyllama-vnext` · **File:** `requirements.md` · **Revision:** r2.15 · **Date:** 2026-12-29
 > **Baseline code:** `saltless-bruh/saltnitor` @ `c89f278` (`master`) · **Work branch:** `vnext`
 > **Sources:** **[BP]** `SALTNITOR_VNEXT_BLUEPRINT.md` · **[TP]** *Technical Proposal — Saltnitor Qwen MoE Runtime, Tuning Laboratory, and Remote Agent Server*
 > **Companion:** `tasks.md` — the work queue. This file is the contract every task is checked against.
@@ -414,7 +414,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 #### REQ-CFG-003 — Malformed config fails startup
 > MUST · Verify: T · Phase: P1 · Tasks: T1.7 · Src: BP §4.5 · Fixes: BD-01 · INV-10
 - **AC1** IF the config file exists but cannot be parsed or validated, THEN the process SHALL exit with code 2 before binding any port or spawning any process. (T)
-- **AC2** WHEN AC1 happens, stderr SHALL name the file path, line and column, the dotted key path, the expected type/constraint, and the value found. Example: `ctx_size = "32768k"` under `[profiles.qwen36]` at line 42 reports `config.toml:42`, `profiles.qwen36.ctx_size`, `expected integer`, `found string "32768k"`. (T)
+- **AC2** WHEN AC1 happens, stderr SHALL name the file path, line and column, the dotted key path, the expected type/constraint, and the value found. Example: `ctx_size = "32768k"` under `[profiles.qwen36]` at line 42 reports `config.toml:42`, `profiles.qwen36.ctx_size`, `expected integer`, `found string "32768k"`. A value that can be a secret (by its key, its table or its form) is replaced by its type and `(value not shown)` *(r2.15, CR-25)*. (T)
 - **AC3** WHEN AC1 happens, the configured ports SHALL remain free and no child process SHALL exist. (T)
 
 #### REQ-CFG-004 — Unknown keys
@@ -1674,7 +1674,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 | `UPSTREAM_TIMEOUT` | 504 | server_error | timeout before response headers |
 | `UPSTREAM_STREAM_ABORTED` | — (logged) | server_error | failure after headers were sent |
 | `GPU_OOM` | 503 | server_error | runtime OOM while serving this request |
-| `PROCESS_CHANGED` | 409 | invalid_request_error | PID identity mismatch |
+| `PROCESS_CHANGED` | 409 | invalid_request_error | PID identity mismatch, or a change that was confirmed before a stop *(r2.15, CR-24, CR-25)* |
 | `PROCESS_PROTECTED` | 403 | permission_error | protected target |
 | `VALIDATION_REQUIRED` | 409 | invalid_request_error | promotion without a passing validation record |
 | `BENCHMARK_FAILED` | 500 | server_error | lab run failed |
@@ -1820,3 +1820,4 @@ Server-level flags (`--host`, `--port`, `--api-key`, `--models-max`, `--no-model
 | r2.12 | 2026-12-27 | CR-18 (operator-approved): OQ-02 rewritten from the capture of Codacus build 27c54b4bb: confirmed names, open names (`MOE_TRACE_OUT`, two env names) and the README-only source of the trace merge. No AC, REQ or ID changed. |
 | r2.13 | 2026-12-28 | CR-19 (operator-approved, option A): Appendix B `RUNTIME_UNHEALTHY` is 503 for a helper that is not ready, 502 otherwise. CR-20 (operator-approved): four §6 constants added: `listener.max_connections` 256, `listener.request_head_ms` 10 000, `proxy.max_buffered_bytes` 256 MiB, `proxy.client_stall_ms` 300 000. No AC, REQ or ID changed. |
 | r2.14 | 2026-12-28 | CR-21 (operator-approved): §6 constant `listener.request_body_idle_ms` 30 000 and its case in the Appendix B row `REQUEST_INVALID`. CR-22 (operator-approved): §6 constant `listener.idle_connection_ms` 120 000; `listener.request_head_ms` no longer covers an idle kept-alive connection. No AC, REQ or ID changed. |
+| r2.15 | 2026-12-29 | CR-25 (operator-approved): REQ-CFG-003/AC2 hides a value that can be a secret; Appendix B row `PROCESS_CHANGED` also covers a change that was confirmed before a stop (CR-24). `tasks.md`: "Done when" of T5.7 (model hash, REQ-PROF-009/AC1) and T9.2 (non-loopback listener without auth, REQ-CFG-006/AC1, REQ-SEC-002/AC2). No REQ, AC or ID added or removed. |
