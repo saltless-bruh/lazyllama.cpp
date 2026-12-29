@@ -260,7 +260,8 @@ file as `<file>.bak`. Then:
 - if the runtime cannot be brought to the new values, the answer says `written` and `NOT applied`,
   with the reason and the backup path. Press `Enter` again to retry, or copy the backup over
   the file and run `lazyllama config reload` to go back;
-- on a runtime with no router every change restarts the process.
+- on a runtime with no router every change of what the process is started with restarts it. A
+  `profile apply` of the profile that already runs unchanged does nothing and says so.
 
 The tuner is read-only for a v1 config (run `lazyllama config migrate` first), in external mode,
 and when a v1 config names your own `router_ini`.

@@ -22,6 +22,8 @@ All notable changes to this project are documented here. The format follows
 - The first `profile apply` after a rebuild of the runtime restarts it, also when nothing was
   applied before, and records the new build.
 - After such a rebuild, the TUI tuner asks to "restart the runtime", not to "reload the model".
+- With no router, `profile apply` of the profile that already runs unchanged no longer restarts
+  the process: it answers "nothing changes".
 - A config diagnostic no longer repeats a value that can be a secret (by its place or its
   form): it gives the type. Such a message could show a secret in the log and in `/v1/status`.
   An error of meaning (a range, a reference, a profile param) now names its line and column.

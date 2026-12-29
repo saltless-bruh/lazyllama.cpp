@@ -156,8 +156,13 @@ async fn planned(i: &Arc<Instances>, id: &str, by_operator: bool) -> Result<Prep
         change = Change::ReloadModel;
     }
     if change == Change::ReloadModel && !judged.router {
-        // A single-model server has its model on the command line: only a restart changes it.
-        change = Change::RestartProcess;
+        // A single-model server has its model on the command line: only a restart changes it,
+        // and one that was started with this command line needs none.
+        change = if runs_as(i, current.as_ref(), &judged.unit).await? {
+            Change::None
+        } else {
+            Change::RestartProcess
+        };
     }
     // a new process is the configured build: judged and recorded as that one
     if change == Change::RestartProcess
@@ -176,6 +181,22 @@ async fn planned(i: &Arc<Instances>, id: &str, by_operator: bool) -> Result<Prep
             load,
         },
     })
+}
+
+/// Whether the process of `current` runs the profile of `next`, with the configured build and
+/// the arguments and env that a start would give it now.
+async fn runs_as(
+    i: &Instances,
+    current: Option<&ResidentUnit>,
+    next: &ResidentUnit,
+) -> Result<bool, SwitchError> {
+    let Some(c) = current.filter(|c| c.profile == next.profile && c.runtime == next.runtime) else {
+        return Ok(false);
+    };
+    let Ok(now) = i.runtime_facts(&c.runtime).await else {
+        return Ok(false);
+    };
+    Ok(!i.build_moved(&c.runtime, &now) && i.holds_config(c, next, &now.caps).map_err(refuse)?)
 }
 
 /// A profile checked and resolved for one build of its runtime.

@@ -2661,31 +2661,36 @@ async fn a_failed_request_load_keeps_only_what_the_router_lists() {
     assert_eq!(w.resident().await, Value::Null, "the router holds nothing");
 }
 
-/// The right profile is resident on a runtime with no router, from the apply on.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_apply_on_a_runtime_with_no_router_names_its_profile() {
-    let single = ShortDir::new("nr");
+/// A runtime `r3` with no router that runs `server`, and its profile `S1`. Its files are in
+/// `dir`; each start of it adds a line to `r3.jsonl` there.
+fn no_router_runtime(dir: &ShortDir, server: &Path) -> String {
     let help = std::fs::read_to_string(fixture("fake-a/help.txt")).unwrap();
     let help: String = help
         .lines()
         .filter(|l| !l.contains("--models-"))
         .map(|l| format!("{l}\n"))
         .collect();
-    std::fs::write(single.0.join("help.txt"), help).unwrap();
-    std::fs::write(single.0.join("s.toml"), "[[models]]\nid = \"S1\"\n").unwrap();
-    std::fs::write(single.0.join("r3.jsonl"), "").unwrap();
-    let extra = format!(
+    std::fs::write(dir.0.join("help.txt"), help).unwrap();
+    std::fs::write(dir.0.join("s.toml"), "[[models]]\nid = \"S1\"\n").unwrap();
+    std::fs::write(dir.0.join("r3.jsonl"), "").unwrap();
+    format!(
         "[runtimes.r3]\ntype = \"llama.cpp\"\nserver = {server}\n\
          env = {{ FAKE_SCENARIO = {}, FAKE_RECORD = {}, FAKE_HELP_FIXTURE = {}, FAKE_VERSION_FIXTURE = {} }}\n\n\
          [profiles.S1]\nruntime = \"r3\"\nmodel = \"@DIR@/models/m1.gguf\"\nctx_size = 1024\n\
          est_vram_gb = 0.1\nest_ram_gb = 0.1\n",
-        q(&single.0.join("s.toml")),
-        q(&single.0.join("r3.jsonl")),
-        q(&single.0.join("help.txt")),
+        q(&dir.0.join("s.toml")),
+        q(&dir.0.join("r3.jsonl")),
+        q(&dir.0.join("help.txt")),
         q(&fixture("fake-a/version.txt")),
-        server = q(fake_bin()),
-    );
-    let w = world(&extra).await;
+        server = q(server),
+    )
+}
+
+/// The right profile is resident on a runtime with no router, from the apply on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_apply_on_a_runtime_with_no_router_names_its_profile() {
+    let single = ShortDir::new("nr");
+    let w = world(&no_router_runtime(&single, fake_bin())).await;
     let mut events = w.events().await;
     w.cli_ok(&["profile", "apply", "S1", "--json"]);
     w.resident_becomes("S1".into(), "after apply").await;
@@ -3252,4 +3257,53 @@ async fn the_tuner_view_says_that_a_change_restarts_after_a_rebuild() {
     assert_eq!(restarts().await, Value::Null);
     w.rebuild();
     assert_eq!(restarts().await, true, "{}", w.d.log());
+}
+
+/// Verifies: REQ-PROF-003/AC1
+///
+/// With no router, the apply of the profile that already runs unchanged changes nothing. A
+/// changed value, a rebuild or a stopped runtime still start a new process.
+#[tokio::test]
+async fn an_unchanged_apply_on_a_runtime_with_no_router_changes_nothing() {
+    let single = ShortDir::new("nr");
+    let server = single.0.join("llama-server");
+    std::fs::copy(fake_bin(), &server).unwrap();
+    let w = world(&no_router_runtime(&single, &server)).await;
+    let starts = || {
+        std::fs::read_to_string(single.0.join("r3.jsonl"))
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains("\"kind\":\"argv\""))
+            .count()
+    };
+    let applied = async |want: &str| {
+        assert_eq!(w.change_of("S1"), want, "{}", w.d.log());
+        w.healthy().await;
+        w.resident_becomes("S1".into(), "after apply").await;
+    };
+    applied("restart_process").await;
+    let before = starts();
+    applied("none").await;
+    applied("none").await;
+    assert_eq!(starts(), before, "{}", w.d.log());
+
+    let text = std::fs::read_to_string(w.d.config_path()).unwrap();
+    let changed = text.replace("m1.gguf\"\nctx_size = 1024", "m1.gguf\"\nctx_size = 512");
+    assert_ne!(text, changed);
+    std::fs::write(w.d.config_path(), changed).unwrap();
+    w.cli_ok(&["config", "reload"]);
+    applied("restart_process").await;
+    applied("none").await;
+
+    let new = server.with_extension("new");
+    let mut bytes = std::fs::read(&server).unwrap();
+    bytes.extend_from_slice(b"rebuilt");
+    std::fs::copy(&server, &new).unwrap();
+    std::fs::write(&new, bytes).unwrap();
+    std::fs::rename(&new, &server).unwrap();
+    applied("restart_process").await;
+    applied("none").await;
+
+    w.cli_ok(&["service", "stop", "--yes"]);
+    applied("restart_process").await;
 }
