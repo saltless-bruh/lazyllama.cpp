@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- The text output of `lazyllama status` shows the runtime's commit (or `commit n/a` with the
+  reason) and each profile that cannot be used, with its code and reason. `profile list` shows
+  the same under the profile.
 - Config schema v2 (`schema_version = 2`): `[daemon]`, `[security]` with labeled
   `[[security.keys]]`, `[storage]`, `[upstream]`, `[oracle]`, `[runtimes.<id>]` and typed
   `[profiles.<id>]`. `security.require_auth` is `true` by default. A v1 file still loads;

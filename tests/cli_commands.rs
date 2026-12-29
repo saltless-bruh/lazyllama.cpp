@@ -130,6 +130,28 @@ async fn model_and_profile_lists() {
     assert!(text.contains("A") && text.contains("a.gguf"), "{text}");
 }
 
+/// Verifies: REQ-CFG-006/AC2
+///
+/// The managed rig's profile `A` names a model file that does not exist.
+#[tokio::test]
+async fn status_and_profile_list_show_an_unavailable_profile() {
+    let m = start_managed("", &[]);
+    assert_eq!(m.d.wait_healthz(Duration::from_secs(10)).await, 200);
+    let status = String::from_utf8_lossy(&on(&m.d, &["status"]).stdout).to_string();
+    assert!(
+        status.contains("unavailable: A MODEL_NOT_FOUND: "),
+        "{status}"
+    );
+    let list = String::from_utf8_lossy(&on(&m.d, &["profile", "list"]).stdout).to_string();
+    let after_row = list.split_once("a.gguf").map_or("", |(_, rest)| rest);
+    assert!(
+        after_row.contains("unavailable: MODEL_NOT_FOUND: "),
+        "{list}"
+    );
+    let json_list = on(&m.d, &["profile", "list", "--json"]);
+    assert_eq!(json(&json_list)[0]["id"], "A");
+}
+
 /// Verifies: REQ-CLI-001/AC1, REQ-CLI-004/AC2
 #[tokio::test]
 async fn process_list_term_and_kill() {
