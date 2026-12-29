@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
 - The resolved profile, `profile show` and the validation record name the build of the runtime
   (commit and binary hash), and it is part of `resolved_hash`. When only the build differs from
   the running process, `profile apply` restarts the runtime.
+- The daemon answers sooner after its start: the scan of the host before it listens no longer
+  reads every process.
 - A config diagnostic no longer repeats a value that can be a secret (by its place or its
   form): it gives the type. Such a message could show a secret in the log and in `/v1/status`.
   An error of meaning (a range, a reference, a profile param) now names its line and column.

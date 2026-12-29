@@ -5,11 +5,10 @@ use crate::config::{self, ConfigV2};
 use crate::events::Event;
 use crate::telemetry::{
     nvidia_smi::{GpuProbe, NVIDIA_SMI, probe_device},
-    system::{HostInfo, host_info},
+    system::{HostInfo, host_info, host_system},
 };
 use crate::{control_api, proxy_stream, service};
 use std::collections::HashMap;
-use sysinfo::{CpuRefreshKind, System};
 use tokio::sync::mpsc;
 
 /// Settings resolved from the config file, the environment and the CLI flags.
@@ -191,14 +190,10 @@ pub(crate) fn preflight() {
 
 /// Pre-flight hardware scan: CPU, RAM and the NVIDIA GPU.
 pub(crate) async fn scan_host() -> HostScan {
-    // sysinfo's full scan reads /proc and /sys synchronously: run it on the blocking pool.
+    // sysinfo reads /proc and /sys synchronously: run it on the blocking pool.
     let info = tokio::task::spawn_blocking(|| {
-        let mut sys = System::new_all();
-        sys.refresh_cpu_specifics(CpuRefreshKind::everything());
-        sys.refresh_memory();
-
         // Get Dynamic CPU & RAM
-        host_info(&sys)
+        host_info(&host_system())
     })
     .await
     .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()));
