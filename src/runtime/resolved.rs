@@ -4,6 +4,7 @@
 //! spelling; `resolve_args_with` writes the spelling the probed `--help` lists (REQ-RT-003).
 use super::capability::CapabilitySet;
 use super::env::{self, EffectiveEnv};
+use super::extra_args;
 use crate::config::{ConfigV2, Profile};
 use crate::model::params::{self, FlagSpec, Kind, OffValue, ParamSpec};
 use serde::Serialize;
@@ -33,6 +34,8 @@ pub enum ResolveError {
         "extra_args entry {found:?} cannot be written to a router preset: a value needs the flag before it"
     )]
     BadExtraArg { found: String },
+    #[error("extra_args flag {flag} {}", extra_args::AMBIGUOUS)]
+    AmbiguousExtraArg { flag: String },
     #[error("profile param {param:?} has a value that cannot be written as an argument: {found}")]
     BadValue { param: String, found: String },
 }
@@ -102,32 +105,23 @@ pub(super) fn render(
     }
 }
 
-/// A token that starts a flag: `-x` or `--long`, not a negative number.
-pub(crate) fn is_flag(t: &str) -> bool {
-    t.len() > 1 && t.starts_with('-') && t.parse::<f64>().is_err()
-}
-
 /// `extra_args` as preset pairs, so a router runs them too: `--flag value` becomes
 /// `flag = value`, `--flag=value` the same, a flag with no value `flag = true`.
 fn extra_preset(extra: &[String]) -> Result<Vec<(String, String)>, ResolveError> {
-    let mut out = Vec::new();
-    let mut it = extra.iter().peekable();
-    while let Some(t) = it.next() {
-        if !is_flag(t) {
-            return Err(ResolveError::BadExtraArg { found: t.clone() });
-        }
-        let body = t.trim_start_matches('-');
-        if let Some((k, v)) = body.split_once('=') {
-            out.push((k.to_string(), v.to_string()));
-            continue;
-        }
-        let value = match it.peek() {
-            Some(n) if !is_flag(n) => it.next().cloned().unwrap_or_default(),
-            _ => "true".to_string(),
-        };
-        out.push((body.to_string(), value));
+    if let Some(flag) = extra_args::ambiguous(extra) {
+        return Err(ResolveError::AmbiguousExtraArg { flag: flag.into() });
     }
-    Ok(out)
+    extra_args::split(extra)
+        .into_iter()
+        .map(|a| {
+            if !extra_args::is_flag(a.flag) {
+                let found = a.flag.into();
+                return Err(ResolveError::BadExtraArg { found });
+            }
+            let key = a.flag.trim_start_matches('-').to_string();
+            Ok((key, a.value.unwrap_or("true").to_string()))
+        })
+        .collect()
 }
 
 /// The spelling of a param's flag that the probed help lists. The primary spelling stays when

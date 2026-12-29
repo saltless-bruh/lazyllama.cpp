@@ -1376,6 +1376,33 @@ fn config_check_refuses_a_sampler_preset_global_as_a_start_does() {
     }
 }
 
+/// Verifies: REQ-RT-008/AC2
+///
+/// With a router and without one. Neither the next token nor the effective config is printed.
+#[test]
+fn config_check_refuses_a_flag_after_a_credential_flag() {
+    let help = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/runtimes/upstream/8cef8201a/help.txt"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let single = dir.path().join("help.txt");
+    let all = std::fs::read_to_string(help).unwrap();
+    let lines: Vec<&str> = all.lines().filter(|l| !l.contains("--models-")).collect();
+    std::fs::write(&single, lines.join("\n")).unwrap();
+    for help in [help.to_string(), single.display().to_string()] {
+        let keys = "extra_args = [\"--api-key\", \"-s3cretvalue\"]\n";
+        let out = cli(&check_site_with(&help, "", keys), &["config", "check"]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{said}");
+        for part in ["profiles.S.extra_args", "--api-key", "`env`"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(!said.contains("s3cret"), "{said}");
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("s3cret"));
+    }
+}
+
 // ------------------------------------------------------------------ [*] keys (I-4)
 
 const GLOBALS: &str = "[*]\ntemp = 0.7\nmoe-cache-slots = 8\nthreads = 7\n\n\

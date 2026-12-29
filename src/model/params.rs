@@ -4,6 +4,7 @@
 //! Fork names (Codacus, Qwen) may appear in this registry's data only (INV-11).
 
 use crate::runtime::capability::CapabilitySet;
+use crate::runtime::extra_args::{is_flag, split};
 
 pub use super::baseline::{baseline_gaps, derive_baseline, preset_global_gaps};
 pub use super::param_table::{
@@ -152,11 +153,9 @@ pub fn lookup(name: &str) -> Option<&'static ParamSpec> {
     PARAMS.iter().find(|p| p.name == name)
 }
 
-/// The registry param whose flag an `extra_args` entry sets, as `(flag, param)`. Matches the
-/// `--flag` and `--flag=value` forms. The off switch of a default-on feature is allowed: it only
+/// The registry param that the flag of an `extra_args` entry sets, as `(flag, param)`. The off switch of a default-on feature is allowed: it only
 /// turns the feature off, and `derive_baseline` writes it.
-fn registry_flag(arg: &str) -> Option<(&'static str, &'static str)> {
-    let head = arg.split_once('=').map_or(arg, |(h, _)| h);
+fn registry_flag(head: &str) -> Option<(&'static str, &'static str)> {
     PARAMS.iter().find_map(|spec| {
         let own = match spec.flag {
             FlagSpec::Flag(f) => Some(f),
@@ -178,8 +177,10 @@ fn registry_flag(arg: &str) -> Option<(&'static str, &'static str)> {
 /// Reject a registry flag in `extra_args` (REQ-PROF-001/AC1): the typed param must be used, so
 /// the baseline can turn it off. `Err` is `(flag, param)`.
 pub fn check_extra_args(args: &[String]) -> Result<(), (&'static str, &'static str)> {
-    args.iter()
-        .find_map(|a| registry_flag(a))
+    split(args)
+        .into_iter()
+        .filter(|a| is_flag(a.flag))
+        .find_map(|a| registry_flag(a.flag))
         .map_or(Ok(()), Err)
 }
 

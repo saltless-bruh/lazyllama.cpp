@@ -129,6 +129,11 @@ fn resolve_problem(e: &ResolveError) -> (Option<String>, String, bool) {
             "an extra_args entry is a value with no flag before it".into(),
             false,
         ),
+        ResolveError::AmbiguousExtraArg { flag } => (
+            Some(flag.clone()),
+            super::extra_args::AMBIGUOUS.into(),
+            false,
+        ),
         ResolveError::UnknownProfile(_)
         | ResolveError::UnknownRuntime { .. }
         | ResolveError::Snapshot(_) => (None, e.to_string(), false),
@@ -308,4 +313,57 @@ pub fn availability(p: &Profile, def: Option<&RuntimeDef>, caps: &CapabilitySet)
             code: e.code,
             reason: e.reasons.join("; "),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // tests may unwrap: a panic is the failure signal
+    use super::*;
+    use proptest::prelude::*;
+
+    const HELP: &str = include_str!("../../tests/fixtures/runtimes/upstream/8cef8201a/help.txt");
+    const VERSION: &str =
+        include_str!("../../tests/fixtures/runtimes/upstream/8cef8201a/version.txt");
+
+    /// Flags and values that meet in every order: credential flags, flags and their inline
+    /// forms, numbers, and values that look like neither.
+    const TOKENS: [&str; 12] = [
+        "--hf-token",
+        "--api-key",
+        "--no-warmup",
+        "--alias",
+        "--alias=x",
+        "--seed=-1",
+        "--threads-http",
+        "4",
+        "-1",
+        "word",
+        "--totally-unknown",
+        "-s3cret",
+    ];
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        /// Verifies: REQ-RT-008/AC1
+        #[test]
+        fn accepted_extra_args_reach_the_preset_under_the_checked_names(
+            extra in proptest::collection::vec(proptest::sample::select(&TOKENS[..]), 0..5),
+        ) {
+            let caps = crate::runtime::capability::from_help(HELP, VERSION);
+            let p: Profile = toml::from_str("runtime = \"r\"\nmodel = \"/m\"").unwrap();
+            let p = Profile {
+                extra_args: extra.iter().map(ToString::to_string).collect(),
+                ..p
+            };
+            if let Ok(args) = profile(&p, &caps, ServeMode::Router) {
+                let checked: BTreeSet<&str> = extra_pairs(&p.extra_args)
+                    .into_iter()
+                    .map(|(flag, _)| flag.trim_start_matches('-'))
+                    .collect();
+                let written: BTreeSet<&str> = args.preset.iter().map(|(k, _)| k.as_str()).collect();
+                prop_assert_eq!(written, checked);
+            }
+        }
+    }
 }

@@ -1,8 +1,8 @@
 //! The settings that reach a runtime beside the typed params: `extra_args` values, the
 //! router's preset globals and the env. All are judged by the rules of the typed params.
 use super::super::capability::CapabilitySet;
+use super::super::extra_args::{is_flag, split};
 use super::super::fork_caps::{self, ValueProblem};
-use super::super::resolved;
 use super::{
     CapabilityError, Problems, SAMPLER_IGNORED, ServeMode, missing, not_listed, off_switch_owner,
 };
@@ -85,27 +85,15 @@ pub fn runtime_settings(
     problems.into_error().map_or(Ok(()), Err)
 }
 
-/// The flags of `extra_args`, each with its value (`flag value` or `flag=value`). The token
-/// after a flag whose name carries a credential is its value even when it starts with a dash, so
-/// it is never read as a flag, and a credential's value is never given out (T4.6's
-/// `secret_key`).
+/// The flags of `extra_args`, each with its value. A credential's value is never given out
+/// (T4.6's `secret_key`).
 pub(super) fn extra_pairs(extra: &[String]) -> Vec<(&str, Option<&str>)> {
-    let mut out = Vec::new();
-    let mut it = extra.iter().peekable();
-    while let Some(t) = it.next() {
-        if !resolved::is_flag(t) {
-            continue;
-        }
-        let (head, inline) = t
-            .split_once('=')
-            .map_or((t.as_str(), None), |(h, v)| (h, Some(v)));
-        let secret = crate::config::secret_key(head);
-        let next = match inline {
-            Some(_) => None,
-            None => it.next_if(|n| secret || !resolved::is_flag(n)),
-        };
-        let value = inline.or(next.map(String::as_str));
-        out.push((head, value.filter(|_| !secret)));
-    }
-    out
+    split(extra)
+        .into_iter()
+        .filter(|a| is_flag(a.flag))
+        .map(|a| {
+            let secret = crate::config::secret_key(a.flag);
+            (a.flag, a.value.filter(|_| !secret))
+        })
+        .collect()
 }

@@ -936,3 +936,57 @@ async fn an_unsupported_preset_global_stops_the_start_and_is_not_written() {
     assert_eq!(argv_lines(&r), 0, "{:?}", records(&r));
     assert!(!r.dir.0.join("state").exists(), "a preset was written");
 }
+
+// ---------------------------------------------------------------- credential flags
+
+/// A credential flag with what looks like a flag after it, which may hold a secret.
+const HIDDEN: [&[&str]; 3] = [
+    &["--hf-token", "--n-cpu-ffn=4"],
+    &["--api-key", "--totally-unknown-s3cret"],
+    &["--hf-token", "--temp=0.1"],
+];
+
+/// Verifies: REQ-RT-008/AC1, REQ-RT-008/AC2
+///
+/// It cannot be told whether the next token is the value, so neither reading is taken. The
+/// message names the credential flag and never the next token.
+#[test]
+fn a_flag_after_a_credential_flag_is_refused_in_both_modes() {
+    for extra in HIDDEN {
+        for mode in [ServeMode::Router, ServeMode::Single] {
+            let e = validate::profile(&profile(&[], extra), &upstream_caps(), mode).unwrap_err();
+            assert_eq!(e.params, [extra[0]], "{extra:?}: {e}");
+            assert_eq!(e.code, "CONFIG_INVALID", "{e}");
+            let said = format!("{e} {e:?}");
+            assert!(said.contains("`env`"), "{said}");
+            for hidden in ["n-cpu-ffn", "s3cret", "--temp"] {
+                assert!(!said.contains(hidden), "{said}");
+            }
+        }
+    }
+    // an inline value, or a value that cannot be a flag, is not ambiguous
+    for extra in [
+        &["--hf-token=-s3cret", "--no-warmup"][..],
+        &["--hf-token", "abc", "--no-warmup"],
+        &["--image-max-tokens", "-1"],
+    ] {
+        validate::profile(&profile(&[], extra), &upstream_caps(), ServeMode::Single)
+            .unwrap_or_else(|e| panic!("{extra:?}: {e}"));
+    }
+}
+
+/// Verifies: REQ-RT-008/AC2
+#[tokio::test]
+async fn a_start_with_a_flag_after_a_credential_flag_spawns_nothing() {
+    let help = fixture("upstream/8cef8201a/help.txt");
+    let single: Vec<&str> = help.lines().filter(|l| !l.contains("--models-")).collect();
+    for help in [help.clone(), single.join("\n")] {
+        let r = rig(&help, "extra_args = [\"--hf-token\", \"--n-cpu-ffn=4\"]\n");
+        let unit = r.inst.unit_for("r1", Some("A")).unwrap();
+        let e = r.inst.start_main(unit).await.unwrap_err().to_string();
+        assert!(e.contains("--hf-token"), "{e}");
+        assert!(!e.contains("n-cpu-ffn"), "{e}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(argv_lines(&r), 0, "{:?}", records(&r));
+    }
+}

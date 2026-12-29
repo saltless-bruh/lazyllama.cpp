@@ -43,6 +43,8 @@ All notable changes to this project are documented here. The format follows
   runtime is down.
 
 ### Fixed
+- A flag in `extra_args` after a credential flag without a value (`--hf-token --x`) reached a
+  router unchecked. A start and `config check` now refuse it.
 - A request for a profile with another env (`env`, `process_env`) now restarts the runtime for
   it, after the active streams have ended. A request for a profile of another runtime is refused
   with `MODEL_NOT_FOUND` and names `lazyllama profile apply`.

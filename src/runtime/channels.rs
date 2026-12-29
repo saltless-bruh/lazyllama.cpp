@@ -3,6 +3,7 @@
 //! fetches or writes into a runtime directory (INV-12).
 use super::backend::StartError;
 use super::capability::CapabilitySet;
+use super::extra_args::split;
 use super::fingerprint::{Build, Fingerprint, build_identity};
 use super::instances::Instances;
 use super::resolved::resolve_profile_with;
@@ -151,25 +152,21 @@ fn secret_flag(flag: &str) -> bool {
 /// The arguments as they are stored. The hidden values go to `secrets`, so that no log line
 /// or failure text shows one.
 fn redact_args(args: &[String], secrets: &mut Vec<String>) -> Vec<String> {
-    let mut hide = false;
-    args.iter()
-        .map(|a| {
-            if std::mem::take(&mut hide) && !a.starts_with("--") {
-                secrets.push(a.clone());
-                return REDACTED.to_string();
-            }
-            match a.split_once('=') {
-                Some((flag, value)) if secret_flag(flag) => {
-                    secrets.push(value.to_string());
-                    format!("{flag}={REDACTED}")
-                }
-                _ => {
-                    hide = a.starts_with('-') && secret_flag(a);
-                    a.clone()
-                }
-            }
-        })
-        .collect()
+    let mut out = Vec::with_capacity(args.len());
+    for a in split(args) {
+        let Some(value) = a.value.filter(|_| secret_flag(a.flag)) else {
+            out.extend_from_slice(a.tokens);
+            continue;
+        };
+        secrets.push(value.to_string());
+        if a.tokens.len() == 1 {
+            out.push(format!("{}={REDACTED}", a.flag));
+        } else {
+            out.push(a.flag.to_string());
+            out.push(REDACTED.to_string());
+        }
+    }
+    out
 }
 
 /// The resolved profile as it ran on `runtime`, secrets redacted (REQ-PROF-009/AC1). Also

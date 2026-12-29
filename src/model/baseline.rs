@@ -5,9 +5,9 @@
 
 use super::param_table::{FALSY, PARAMS, Source, TURNS_ON};
 use super::params::{FlagSpec, OffValue, ParamSpec, lookup};
-use crate::config::{Profile, secret_key};
+use crate::config::Profile;
 use crate::runtime::capability::CapabilitySet;
-use crate::runtime::resolved::is_flag;
+use crate::runtime::extra_args::{ExtraArg, split};
 use std::collections::BTreeMap;
 
 /// The source that `name` is: a flag, a preset key or an env name. The help gives the option
@@ -71,42 +71,10 @@ fn denies_off_switch(
     })
 }
 
-/// One flag of `extra_args` with the tokens it holds.
-struct Arg<'a> {
-    flag: &'a str,
-    value: Option<&'a str>,
-    tokens: &'a [String],
-}
-
-/// `extra_args` flag by flag, as they are read when the args are validated: `flag value` or
-/// `flag=value`, and what follows a flag with a credential is its value whatever it looks like.
-/// A token that belongs to no flag stands alone.
-fn split(extra: &[String]) -> Vec<Arg<'_>> {
-    let mut out = Vec::new();
-    let mut at = 0;
-    while let Some(token) = extra.get(at) {
-        let (flag, inline) = match token.split_once('=') {
-            Some((head, v)) if is_flag(token) => (head, Some(v)),
-            _ => (token.as_str(), None),
-        };
-        let next = extra
-            .get(at + 1)
-            .filter(|n| is_flag(token) && inline.is_none() && (secret_key(flag) || !is_flag(n)));
-        let len = 1 + usize::from(next.is_some());
-        out.push(Arg {
-            flag,
-            value: inline.or(next.map(String::as_str)),
-            tokens: &extra[at..at + len],
-        });
-        at += len;
-    }
-    out
-}
-
 /// The `extra_args` without what turns an optimization on. A switch with a value after it is
 /// kept: taking it out would leave that value with no flag, or lose it.
 fn without_optimizations(extra: &[String], caps: &CapabilitySet) -> Vec<String> {
-    let dropped = |a: &Arg<'_>| {
+    let dropped = |a: &ExtraArg<'_>| {
         turns_on(a.flag, caps)
             .is_some_and(|s| is_on(s, a.value) && (s.value || a.tokens.len() == 1))
     };

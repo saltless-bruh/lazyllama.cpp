@@ -3,7 +3,7 @@
 use super::output::{Exit, outln};
 use crate::config::{self, ConfigV1, ConfigV2, SchemaVersion};
 use crate::runtime::capability::{self, CapabilitySet};
-use crate::runtime::{resolved, validate};
+use crate::runtime::{extra_args, resolved, validate};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -22,6 +22,9 @@ pub async fn run(flag: Option<&Path>, json_out: bool) -> Exit {
         return invalid(&e.to_string(), json_out);
     }
     if let Err(e) = check_upstream_source(&loaded.config, &loaded.path, &env) {
+        return invalid(&e.to_string(), json_out);
+    }
+    if let Err(e) = check_credential_flags(&loaded.config, &loaded.path) {
         return invalid(&e.to_string(), json_out);
     }
     // a v1 file's sampler keys are dropped by the conversion: the router reads its own INI
@@ -76,6 +79,21 @@ pub async fn run(flag: Option<&Path>, json_out: bool) -> Exit {
         }
     }
     Exit::Ok
+}
+
+/// An `extra_args` flag that a start refuses whatever the runtime: see `extra_args::ambiguous`.
+fn check_credential_flags(cfg: &ConfigV2, path: &Path) -> Result<(), Box<config::ConfigError>> {
+    for (id, p) in &cfg.profiles {
+        if let Some(flag) = extra_args::ambiguous(&p.extra_args) {
+            return Err(Box::new(config::ConfigError::at(
+                path,
+                &format!("profiles.{id}.extra_args"),
+                &format!("a credential flag that {}", extra_args::AMBIGUOUS),
+                flag.to_string(),
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A sampler setting is refused for a router, which ignores it (REQ-RT-008/AC3): as a flag
