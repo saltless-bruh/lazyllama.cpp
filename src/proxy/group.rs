@@ -18,6 +18,15 @@ impl ControlApi {
         }
     }
 
+    /// Whether the runtime has no router and its process holds another model than `profile`.
+    /// What such a server lists or answers then says nothing about `profile`.
+    pub(super) async fn holds_another_model(&self, profile: &str) -> bool {
+        match &self.instances {
+            Some(i) => i.single_model().await.is_some_and(|m| m != profile),
+            None => false,
+        }
+    }
+
     /// Restart the runtime for the request, once no stream of another request is active. The
     /// request has no stream of its own yet. A stop of the operator ends it.
     pub(super) async fn change_group(

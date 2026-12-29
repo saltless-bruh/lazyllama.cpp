@@ -6,6 +6,12 @@ impl Instances {
     /// `NativeApi`: `POST /models/load {"model": id}`. `WarmRequest`: a 1-token chat request,
     /// which makes the runtime load the model.
     pub async fn load_model(&self, id: &str, via: LoadPath) -> Result<(), LoadError> {
+        // with no router the server answers for any model name with the one it holds
+        if let Some(runs) = self.single_model().await.filter(|m| m != id) {
+            return Err(LoadError::Request(format!(
+                "the runtime has no router and serves {runs:?}: it cannot load {id:?}"
+            )));
+        }
         let result = match via {
             LoadPath::NativeApi => {
                 self.post("/models/load", serde_json::json!({ "model": id }))

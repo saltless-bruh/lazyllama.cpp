@@ -40,7 +40,7 @@ impl Instances {
 
     /// The profile of the running process when its runtime has no router: the process holds
     /// that one model.
-    pub(super) async fn single_model(&self) -> Option<String> {
+    pub(crate) async fn single_model(&self) -> Option<String> {
         let unit = self.current_unit().await?;
         let live = self.live(&unit.runtime)?;
         unit.profile.filter(|_| !live.caps.has("native_router"))

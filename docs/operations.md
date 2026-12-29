@@ -66,6 +66,11 @@ A default runtime with no router (single-model mode) serves one profile per proc
 - `runtime use <id>` and `service start` take `preload_profile` when it is a served profile of
   that runtime, else its only served profile. With more than one and no `preload_profile` they
   are refused.
+- A request for another served profile of the running runtime restarts the process with it,
+  after the oracle's check and once no stream is active. A refused or failed restart is that
+  request's error: it is never answered by the model that ran before.
+- The hot-swap changes nothing on such a runtime: for another profile it says to run
+  `lazyllama profile apply <id>`.
 
 Every load the daemon makes (a request, `ensure`, the preload, the hot-swap) is recorded as its own; a
 router that refuses a request for an unloaded model is asked through `POST /models/load` instead, and

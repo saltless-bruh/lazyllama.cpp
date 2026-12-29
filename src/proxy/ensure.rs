@@ -132,7 +132,9 @@ impl ControlApi {
         let epoch = resident.as_ref().map(|r| r.epoch());
         // idempotency — is this preset already loaded? The router reports SECTION NAMES
         // (A_STD / A_FOCUS / B) as model ids, so compare against the requested profile.
-        if self.router_loaded().await.iter().any(|m| m == &req.profile) {
+        if !self.holds_another_model(&req.profile).await
+            && self.router_loaded().await.iter().any(|m| m == &req.profile)
+        {
             if let Some(l) = &self.loaded {
                 l.add(&req.profile); // served by the daemon: not foreign
             }

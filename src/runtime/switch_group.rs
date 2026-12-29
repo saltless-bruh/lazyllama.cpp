@@ -1,7 +1,8 @@
 //! What a client's request for a profile needs from the running runtime (REQ-PROF-011/AC1).
 //! A profile of another env group restarts the main instance as a new resident unit, through
 //! the switch path of `profile apply`. A profile of another runtime is refused: the operator
-//! chose the runtime.
+//! chose the runtime. A runtime with no router holds one model per process, so there another
+//! profile restarts it too.
 use super::instances::Instances;
 use super::switch::SwitchError;
 use super::switch_target::{Prepared, prepare_for_request};
@@ -16,6 +17,12 @@ impl Instances {
     ) -> Result<Option<Prepared>, SwitchError> {
         if self.awaits_request() {
             return self.start_for_request(id).await;
+        }
+        // with no router the process holds one model: another profile needs another process
+        if self.single_model().await.is_some_and(|m| m != id)
+            && self.config().profiles.contains_key(id)
+        {
+            return prepare_for_request(self, id).await.map(Some);
         }
         // with the operator's own preset there are no env groups
         if self.main_cfg.router_ini.is_some() {

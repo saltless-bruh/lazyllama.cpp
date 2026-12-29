@@ -134,6 +134,37 @@ async fn signal(
     Json(serde_json::json!({ "accepted": true, "result": line })).into_response()
 }
 
+/// With no router there is nothing to swap: the server would answer for `model` with the one
+/// it holds. Nothing is sent, and the log says which it is.
+async fn refused_without_router(ctx: &AdminCtx, model: &str) -> bool {
+    let Some(i) = ctx.runtime.as_ref().and_then(|r| r.instances()) else {
+        return false;
+    };
+    let Some(runs) = i.single_model().await else {
+        return false;
+    };
+    if runs == model {
+        log(
+            ctx,
+            format!(">>> HOT-SWAP: [{model}] is the model of this process."),
+        );
+    } else {
+        let message = format!(
+            "the runtime has no router and serves {runs}: run `lazyllama profile apply {model}`"
+        );
+        log(ctx, format!(">>> HOT-SWAP: refused: {message}"));
+        // ignored: the hub owns the receiver for the daemon's lifetime
+        let _ = ctx
+            .events_tx
+            .send(Event::Error {
+                source: "hot-swap".into(),
+                message,
+            })
+            .await;
+    }
+    true
+}
+
 /// `POST /admin/hotswap`: today's hot-swap, unchanged (BD-19 stays until P6).
 async fn hot_swap(State(ctx): State<Arc<AdminCtx>>, Json(h): Json<HotSwap>) -> Response {
     let u = &ctx.upstream;
@@ -146,6 +177,9 @@ async fn hot_swap(State(ctx): State<Arc<AdminCtx>>, Json(h): Json<HotSwap>) -> R
     } else {
         crate::model::hotswap::direct_router_bearer(&u.host, h.use_key, u.infer_bearer.as_deref())
     };
+    if refused_without_router(&ctx, &h.model).await {
+        return accepted();
+    }
     let ready = ctx.runtime.as_ref().and_then(|r| r.ready_rx());
     if ready
         .as_ref()

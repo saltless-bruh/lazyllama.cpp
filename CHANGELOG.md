@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- On a runtime with no router, a request for another profile was answered by the model that
+  the process held, under the requested name. The request now restarts the runtime with that
+  profile, and the hot-swap no longer reports a model that the process does not hold.
 - A crash dump never overwrites a file or follows a symbolic link: a taken name gets a number.
 - `runtime validate` logs the `LLAMA_ARG_*` warning for the candidate's start too.
 - A capability override no longer switches off the check of a typed param's value against the
