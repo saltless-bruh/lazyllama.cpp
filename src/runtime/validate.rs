@@ -7,7 +7,7 @@
 //! param names go into a message, never a value.
 mod settings;
 
-use super::capability::{CapabilitySet, Provenance};
+use super::capability::CapabilitySet;
 use super::resolved::{self, ResolveError, ResolvedArgs, resolve_args_with};
 use crate::config::{Check, Profile, RuntimeDef, Unavailable};
 use crate::model::params::{self, FlagSpec, OffValue, ParamSpec};
@@ -156,13 +156,8 @@ fn check_param(name: &str, value: &toml::Value, caps: &CapabilitySet, out: &mut 
         out.capability(true, name, missing(cap, caps));
         return;
     }
-    // an operator's override says more about this build than its help does
-    let overridden = spec
-        .capability
-        .and_then(|c| caps.get(c))
-        .is_some_and(|c| c.provenance == Provenance::Override);
+    // an override allows what it names (`override_takes`); the help's list judges the rest
     if let FlagSpec::Flag(flag) = spec.flag
-        && !overridden
         && let Some(text) = value.as_str()
         && let Some(why) = refused_setting(caps, flag.trim_start_matches('-'), text)
     {

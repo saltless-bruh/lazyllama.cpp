@@ -180,7 +180,9 @@ cannot turn off a feature that the runtime has on by default. The tuner cannot t
 A `turbo*` KV type needs `turboquant_kv` however it reaches the runtime: the two typed params,
 the draft KV type flags in `extra_args`, the runtime's `preset_globals` (router mode), and the
 `LLAMA_ARG_*` env of the runtime or the profile. The help of the runtime must list the value for
-that option. An override of `turboquant_kv` to `true` takes the list's place. The refusal is
+that option. An override of `turboquant_kv` to `true` stands for the `turbo*` values that the
+help does not list, and an override of `mtp` for `--spec-type draft-mtp`. An override does not
+switch off the check of any other value by the help's list. The refusal is
 `RUNTIME_CAPABILITY_MISSING`, before a process starts or stops.
 
 | Key | Type | Default | Allowed | Applies by | Flag and meaning |

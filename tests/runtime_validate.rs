@@ -302,7 +302,7 @@ fn capabilities_set_only_by_overrides_make_their_params_valid() {
     ];
     let p = profile(
         &[
-            ("spec_type", text("mtp")),
+            ("spec_type", text("draft-mtp")),
             ("moe_cache_profile", text("/p.json")),
             ("async_cpu", toml::Value::Boolean(false)),
         ],

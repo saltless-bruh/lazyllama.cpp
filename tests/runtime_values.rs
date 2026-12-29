@@ -158,3 +158,59 @@ fn the_example_profiles_pass_on_the_captured_fork_build() {
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     }
 }
+
+/// Verifies: REQ-RT-008/AC1
+///
+/// llama.cpp reads `-1` as `auto` where an option takes `on`, `off` and `auto` (`is_autoy`),
+/// and nowhere else.
+#[test]
+fn minus_one_is_auto_only_where_the_option_takes_auto() {
+    for (rel, body) in [
+        (UPSTREAM, "flash_attention = \"-1\""),
+        (UPSTREAM, "extra_args = [\"--flash-attn\", \"-1\"]"),
+        (CODACUS, "extra_args = [\"--reasoning=-1\"]"),
+    ] {
+        accepted(rel, body);
+    }
+    let (params, _) = refused(UPSTREAM, "cache_type_k = \"-1\"");
+    assert_eq!(params, ["cache_type_k"]);
+}
+
+/// Verifies: REQ-RT-008/AC1, REQ-RT-003/AC1
+///
+/// An operator's override allows what it names. It does not switch off the judgement of the
+/// other values by the help's list.
+#[test]
+fn an_override_does_not_switch_off_the_value_list() {
+    let mut set = caps(UPSTREAM);
+    set.apply_overrides(&[("mtp".to_string(), true)].into_iter().collect())
+        .unwrap();
+    let judge = |body: &str| validate::profile(&profile(body), &set, ServeMode::Router);
+    // what the override stands for
+    judge("spec_type = \"draft-mtp\"").unwrap();
+    for body in [
+        "spec_type = \"mtp\"",
+        "spec_type = \"zzz9\"",
+        "extra_args = [\"--spec-type\", \"zzz9\"]",
+    ] {
+        let e = judge(body).expect_err(body);
+        assert!(e.to_string().contains("listed: "), "{e}");
+    }
+}
+
+/// Verifies: REQ-RT-003/AC1
+///
+/// An override of a capability whose option the help does not list: there is no list, so
+/// there is no judgement.
+#[test]
+fn an_override_of_an_unlisted_option_judges_no_value() {
+    let mut set = from_help("--model FNAME    model path\n", "version: 1 (abc)\n");
+    set.apply_overrides(&[("mtp".to_string(), true)].into_iter().collect())
+        .unwrap();
+    validate::profile(
+        &profile("spec_type = \"anything\""),
+        &set,
+        ServeMode::Router,
+    )
+    .unwrap();
+}

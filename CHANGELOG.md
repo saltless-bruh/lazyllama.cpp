@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- A capability override no longer switches off the check of a typed param's value against the
+  list in the runtime's help. It allows only what it names.
 - A credential under a short spelling (`-hft` is `--hf-token`, and any spelling that the
   runtime's help gives) is hidden in validation records, `profile show`, `config check` and the
   runtime's log lines. A flag and value written as one entry is refused without its text.
