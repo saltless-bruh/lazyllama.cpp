@@ -20,6 +20,7 @@ impl Instances {
         pin: Option<&Pinned>,
     ) -> Result<u32, StartError> {
         self.refuse_beside_scratch()?;
+        self.end_wait();
         let cfg = self.config();
         let (env, hash) = self.env_of(&cfg, &unit.runtime, unit.profile.as_deref())?;
         if hash != unit.env_hash {

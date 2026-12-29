@@ -14,6 +14,9 @@ impl Instances {
         self: &Arc<Self>,
         id: &str,
     ) -> Result<Option<Prepared>, SwitchError> {
+        if self.awaits_request() {
+            return self.start_for_request(id).await;
+        }
         // with the operator's own preset there are no env groups
         if self.main_cfg.router_ini.is_some() {
             return Ok(None);

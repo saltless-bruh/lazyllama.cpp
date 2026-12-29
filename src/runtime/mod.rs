@@ -32,6 +32,7 @@ pub mod llama_cpp;
 mod load;
 pub mod logs;
 mod monitor;
+mod on_request;
 pub mod pinned;
 mod plan;
 pub mod preset;

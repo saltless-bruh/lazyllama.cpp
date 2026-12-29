@@ -54,6 +54,19 @@ Otherwise the daemon generates it from the profiles into
 Before each start the daemon reads the runtime's `--help`. `--no-models-autoload` is passed only when
 the help lists it, so a request never loads a model; the ensure path loads through `POST /models/load`.
 A runtime whose help lists no `--models-preset` runs one model with `--alias <profile id>` instead.
+A default runtime with no router (single-model mode) serves one profile per process:
+
+- With `daemon.preload_profile` naming a served profile of it, the daemon starts it with that
+  profile. `startup_residency` is `preloaded`, or `preload_failed` with the reason.
+- Without it, nothing starts with the daemon. The state is `READY`, the health is not known and
+  `startup_residency` is `on_first_request`. The first request for a served profile of that
+  runtime (chat, `/v1/ensure`, `/v1/ensure/stream`) asks the oracle, starts the runtime and
+  then serves the request. A request does not start another runtime, and after `service stop`
+  or an emergency stop it starts nothing.
+- `runtime use <id>` and `service start` take `preload_profile` when it is a served profile of
+  that runtime, else its only served profile. With more than one and no `preload_profile` they
+  are refused.
+
 Every load the daemon makes (a request, `ensure`, the preload, the hot-swap) is recorded as its own; a
 router that refuses a request for an unloaded model is asked through `POST /models/load` instead, and
 a load that is not READY at `timeouts.model_load_ms` is an error (`RUNTIME_START_FAILED`). On each

@@ -312,6 +312,11 @@ impl ControlApi {
         self.upstream_ready.as_ref().map(|rx| *rx.borrow())
     }
 
+    /// The runtime is `Down` because it waits for a request to start it (REQ-DMN-012/AC1).
+    pub(crate) fn starts_on_request(&self) -> bool {
+        self.instances.as_ref().is_some_and(|i| i.awaits_request())
+    }
+
     /// Wait while the runtime is `Starting`; what it is then is for the caller to look at.
     /// `Err` when it still starts at `deadline`.
     async fn wait_while_starting(&self, deadline: tokio::time::Instant) -> Result<(), String> {

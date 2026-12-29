@@ -100,6 +100,8 @@ pub struct Instances {
     ensure_lock: Arc<Mutex<()>>,
     /// Streams of the main runtime; a switch waits for them (REQ-RT-010/AC1).
     in_flight: Arc<InFlight>,
+    /// The runtime with no router that the first request starts (`on_request.rs`).
+    pub(super) waiting: StdMutex<Option<String>>,
     /// Counts operator stops: a switch that was waiting when one happens is cancelled.
     stops: watch::Sender<u64>,
     /// What the last start ran with (`pinned.rs`).
@@ -138,6 +140,7 @@ impl Instances {
             tree: Arc::default(),
             ensure_lock: Arc::new(Mutex::new(())),
             in_flight: InFlight::new(),
+            waiting: StdMutex::new(None),
             stops: watch::channel(0).0,
             ran: StdMutex::new(None),
             scratch: StdMutex::new(None),
@@ -162,6 +165,7 @@ impl Instances {
 
     /// The operator stops the runtime: every pending switch gives up.
     pub fn cancel_switches(&self) {
+        self.end_wait();
         self.stops.send_modify(|n| *n += 1);
     }
 

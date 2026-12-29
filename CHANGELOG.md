@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- A default runtime with no router now starts: with `daemon.preload_profile` at daemon start,
+  else with the first request for one of its served profiles. `service start` and
+  `runtime use` take `preload_profile` or the only served profile. Before, it did not start and
+  the daemon was `DEGRADED`.
+
 ### Added
 - The text output of `lazyllama status` shows the runtime's commit (or `commit n/a` with the
   reason) and each profile that cannot be used, with its code and reason. `profile list` shows

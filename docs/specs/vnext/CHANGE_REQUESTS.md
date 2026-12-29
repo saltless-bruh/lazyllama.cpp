@@ -161,4 +161,5 @@ CR-23 · 2026-12-29 · affects: REQ-DMN-012/AC1 · found in: G4 gate verificatio
 - **Problem:** a default runtime without `native_router` does not start with the daemon (0 starts, chat 502, `DEGRADED`), also with `daemon.preload_profile` set: a single-model server needs a profile to start. The proposed rule "without `preload_profile`, start it with its profile when it has exactly one served profile" contradicts AC1 ("otherwise models load on the first request"), because a start of such a runtime loads the model. A request does not start it either, so AC1 does not hold for this kind of runtime today.
 - **Proposal:** amend AC1: a default runtime without `native_router` starts with the `preload_profile` of that runtime, else with its only served profile, else not; `runtime use <id>` and `service start` pick the profile in the same way. The other choice is to keep AC1 and make a request start the runtime.
 - **Impact:** with the amendment, one model is loaded at daemon start without `preload_profile`, and `startup_residency` must say which happened (AC2). Until the decision, `profile apply <id>` after each daemon start is needed.
-Status: OPEN
+Status: WITHDRAWN
+AC1 is kept: a request starts the runtime (G4-fix-1 item 8, ordered by the coordinator).

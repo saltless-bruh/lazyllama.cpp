@@ -4,6 +4,7 @@
 use super::backend::StartError;
 use super::capability::CapabilitySet;
 use super::instances::Instances;
+use super::on_request::start_profile;
 use super::switch::{Change, SwitchError, Target, plan};
 use super::validate::ServeMode;
 use std::sync::Arc;
@@ -167,8 +168,11 @@ pub async fn prepare_runtime(i: &Arc<Instances>, runtime: &str) -> Result<Prepar
     let resident = active
         .as_ref()
         .and_then(|c| c.profile.as_deref())
-        .filter(|id| cfg.profiles.get(*id).is_some_and(|p| p.runtime == runtime));
-    let unit = i.unit_for(runtime, resident).map_err(refuse)?;
+        .filter(|id| cfg.profiles.get(*id).is_some_and(|p| p.runtime == runtime))
+        .map(str::to_string)
+        // with no router there is no start without a profile
+        .or_else(|| start_profile(&cfg, runtime).filter(|_| !router));
+    let unit = i.unit_for(runtime, resident.as_deref()).map_err(refuse)?;
     i.preflight_unit(&unit, &facts.caps).map_err(refuse)?;
     // another build or another config is a new process (REQ-RT-010/AC1)
     let unchanged = match &active {

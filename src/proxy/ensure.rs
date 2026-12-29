@@ -53,6 +53,7 @@ impl ControlApi {
             let lock = self.ensure_lock.clone().lock_owned().await;
             match self.upstream_state() {
                 None | Some(UpstreamState::Up) => break lock,
+                Some(UpstreamState::Down) if self.starts_on_request() => break lock,
                 Some(UpstreamState::Down) => return Err(super::NOT_RUNNING.into()),
                 Some(UpstreamState::Starting) => drop(lock),
             }

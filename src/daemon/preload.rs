@@ -4,7 +4,7 @@ use crate::events::Event;
 use std::sync::Arc;
 
 /// Load `profile` at startup through the same path as a request (REQ-DMN-012/AC1), once the
-/// runtime is healthy; status says what happened (AC2).
+/// runtime is healthy, or at once when the load has to start it; status says what happened (AC2).
 pub(super) async fn preload(
     api: Arc<crate::proxy::ControlApi>,
     profile: String,
@@ -20,6 +20,7 @@ pub(super) async fn preload(
             .unwrap_or_else(|p| p.into_inner())
             .as_deref()
             != Some("healthy")
+        && !api.starts_on_request()
         && tokio::time::Instant::now() < end
     {
         tokio::time::sleep(period).await;

@@ -5,6 +5,7 @@ use super::external::External;
 use super::helper_instances;
 use super::instances::{Instances, MainCfg, ResidentUnit};
 use super::llama_cpp::LlamaCpp;
+use super::on_request::start_profile;
 use super::process::Spawner;
 use super::{EmergencyReport, Mode, env};
 use crate::config::ConfigV2;
@@ -160,11 +161,25 @@ impl Runtime {
             return;
         };
         let r = self.clone();
-        // ignored: start() logs and records every failure itself
-        tokio::spawn(async move {
-            let _ = r.start().await;
-        });
+        tokio::spawn(async move { r.start_or_wait().await });
         helper_instances::start_all(&i, key_dir, tx, Default::default());
+    }
+
+    /// The start of the daemon. A runtime with no router and no `preload_profile` of its own
+    /// is left to the first request (REQ-DMN-012/AC1); so is one with it, which the preload
+    /// makes, so that the oracle is asked first. A runtime that cannot be probed is started,
+    /// and the start says why.
+    async fn start_or_wait(self: &Arc<Self>) {
+        if let Some((i, runtime)) = &self.managed {
+            let stop = i.stop_signal();
+            let facts = i.runtime_facts(runtime).await;
+            if facts.is_ok_and(|f| !f.caps.has("native_router")) {
+                i.await_request(runtime, &stop).await;
+                return;
+            }
+        }
+        // ignored: start() logs and records every failure itself
+        let _ = self.start().await;
     }
 
     /// Managed: start the guard and the runtime, then watch health. External: `systemctl start`.
@@ -172,15 +187,16 @@ impl Runtime {
         if self.managed.is_none() {
             return self.systemctl("start").await;
         }
-        let (i, unit) = self.unit_to_start()?;
+        let (i, unit) = self.unit_to_start().await?;
         i.start_main(unit)
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
 
-    /// Managed mode: what a start runs.
-    fn unit_to_start(&self) -> Result<(&Arc<Instances>, ResidentUnit), String> {
+    /// Managed mode: what a start runs. A runtime with no router needs a profile: the last
+    /// one, else the one `start_profile` gives.
+    async fn unit_to_start(&self) -> Result<(&Arc<Instances>, ResidentUnit), String> {
         let Some((i, runtime)) = &self.managed else {
             return Err("external mode: systemd starts the runtime".into());
         };
@@ -190,12 +206,27 @@ impl Runtime {
                 .or_else(|_| i.unit_for(&u.runtime, None))
                 .ok()
         });
-        match last {
-            Some(u) => Ok((i, u)),
-            None => i
-                .unit_for(runtime, None)
+        let unit = match last {
+            Some(u) => u,
+            None => i.unit_for(runtime, None).map_err(|e| e.to_string())?,
+        };
+        if unit.profile.is_some() {
+            return Ok((i, unit));
+        }
+        let facts = i.runtime_facts(&unit.runtime).await;
+        let single = facts.is_ok_and(|f| !f.caps.has("native_router"));
+        match start_profile(&i.config(), &unit.runtime).filter(|_| single) {
+            Some(id) => i
+                .unit_for(&unit.runtime, Some(&id))
                 .map(|u| (i, u))
                 .map_err(|e| e.to_string()),
+            // refused here while a request could still start it: a refused start ends no wait
+            None if single && i.awaits_request() => Err(format!(
+                "runtime {:?} has no router and more than one served profile or none: apply one \
+                 (`lazyllama profile apply <id>`), or ask for one",
+                unit.runtime
+            )),
+            None => Ok((i, unit)),
         }
     }
 
@@ -217,7 +248,7 @@ impl Runtime {
         i.cancel_switches();
         let stop = i.stop_signal(); // after our own: only a later stop is seen
         i.stop_main().await.map_err(|e| e.to_string())?;
-        let (i, unit) = self.unit_to_start()?;
+        let (i, unit) = self.unit_to_start().await?;
         match i.restart_unless(unit, &stop).await {
             Ok(Some(_)) => Ok(()),
             Ok(None) => Err("cancelled: the operator stopped or restarted the runtime".into()),
