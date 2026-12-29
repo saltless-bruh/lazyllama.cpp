@@ -1,0 +1,30 @@
+# LazyLlama daemon as a *system* unit running as a normal user (REQ-SVC-004/AC1, REQ-SEC-010).
+#   install:  sudo cp lazyllama-system.service /etc/systemd/system/lazyllama.service
+#             edit User= and ExecStart=, then: sudo systemctl daemon-reload
+#             sudo systemctl enable --now lazyllama
+# A system unit has no XDG_RUNTIME_DIR: RuntimeDirectory= creates /run/lazyllama (0700, owned
+# by User=) and the Environment= line points the daemon at /run, giving /run/lazyllama/.
+# Clients (TUI, CLI) of the same user then need XDG_RUNTIME_DIR=/run to find the socket.
+[Unit]
+Description=LazyLlama daemon (llama.cpp control plane)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lazyllama
+ExecStart=/usr/local/bin/lazyllama daemon
+RuntimeDirectory=lazyllama
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run
+Environment=RUST_LOG=lazyllama=info
+Restart=on-failure
+RestartSec=2
+# KillMode=mixed: `systemctl stop` sends SIGTERM to the daemon only, so it can drain streams
+# and stop the runtime itself; the default (control-group) would kill llama-server at once.
+KillMode=mixed
+TimeoutStopSec=45
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

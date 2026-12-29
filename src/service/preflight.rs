@@ -1,4 +1,4 @@
-//! Pre-flight dependency check: the Linux tools Saltnitor shells out to must be on `PATH`.
+//! Pre-flight dependency check: the Linux tools LazyLlama shells out to must be on `PATH`.
 use super::error::ServiceError;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

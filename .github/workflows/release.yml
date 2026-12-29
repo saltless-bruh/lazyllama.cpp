@@ -20,17 +20,17 @@ jobs:
       - name: Package and checksum
         run: |
           mkdir -p dist
-          cp target/release/saltnitor dist/saltnitor-linux-amd64
-          (cd dist && sha256sum saltnitor-linux-amd64 > SHA256SUMS)   # Verifies: REQ-CI-004/AC1
+          cp target/release/lazyllama dist/lazyllama-linux-amd64
+          (cd dist && sha256sum lazyllama-linux-amd64 > SHA256SUMS)   # Verifies: REQ-CI-004/AC1
           cat dist/SHA256SUMS
       - uses: actions/attest-build-provenance@v4
-        with: { subject-path: dist/saltnitor-linux-amd64 }
+        with: { subject-path: dist/lazyllama-linux-amd64 }
       - uses: actions/upload-artifact@v7
         with:
-          name: saltnitor-${{ github.sha }}
+          name: lazyllama-${{ github.sha }}
           path: dist/
       - name: Upload to the GitHub release
         if: github.event_name == 'release'      # Verifies: REQ-CI-004/AC2 (gh CLI, not the archived upload action)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" dist/saltnitor-linux-amd64 dist/SHA256SUMS --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/lazyllama-linux-amd64 dist/SHA256SUMS --clobber

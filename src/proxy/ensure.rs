@@ -1,78 +1,123 @@
 //! Ensure-resident core: router residency check, warm load, oracle gate, progress stages and the
 //! request/response/outcome types (extracted from `control_api` in T2.3).
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedMutexGuard, mpsc};
 
-use super::ControlApi;
-use crate::events::{Event, LoadOutcome};
+use super::{ControlApi, UpstreamState};
+use crate::error::ApiError;
 use crate::model::oracle::{OomInfo, basename, round1};
 use crate::telemetry::nvidia_smi::{vram_total_gb, vram_used_gb};
 use crate::telemetry::system::free_ram_gb;
 
 impl ControlApi {
-    /// Which preset names the router currently reports as LOADED.
-    /// Tolerant parse: looks for a truthy loaded/state/status per entry.
-    /// (Verify the exact field name against your llama.cpp /v1/models output.)
+    /// Which preset names the router reports as loaded now; none while it is not `Up`.
     async fn router_loaded(&self) -> Vec<String> {
-        let url = format!("{}/v1/models", self.router_base);
-        let mut req = self.http.get(&url).timeout(Duration::from_millis(1500));
-        if let Some(tok) = &self.infer_bearer {
-            req = req.bearer_auth(tok); // a keyed router answers /v1/models only with its key
-        }
-        let Ok(r) = req.send().await else {
+        if !self.upstream_up() {
             return vec![];
-        };
-        let Ok(v) = r.json::<serde_json::Value>().await else {
-            return vec![];
-        };
-        let mut out = vec![];
-        if let Some(arr) = v["data"].as_array() {
-            for m in arr {
-                let id = m["id"].as_str().unwrap_or("").to_string();
-                let loaded = m["loaded"].as_bool().unwrap_or(false)
-                    || m["state"].as_str() == Some("loaded")
-                    || m["status"].as_str() == Some("loaded");
-                if loaded && !id.is_empty() {
-                    out.push(id);
-                }
-            }
         }
-        out
-    }
-
-    /// Trigger the router to autoload+warm a preset by issuing a 1-token request.
-    /// The request blocks until the model is loaded and serving, so its return
-    /// == "resident and warm". (If your build exposes POST /models/load, swap it
-    /// in; this warm-request path is runtime-agnostic.)
-    async fn warm_load(&self, preset: &str) -> Result<(), String> {
-        let url = format!("{}/v1/chat/completions", self.router_base);
-        let body = format!(
-            r#"{{"model":"{}","messages":[{{"role":"user","content":"warmup"}}],"max_tokens":1}}"#,
-            preset
-        );
-        let mut req = self
-            .http
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .timeout(Duration::from_secs(120));
-        if let Some(tok) = &self.infer_bearer {
-            req = req.header("Authorization", format!("Bearer {}", tok));
-        }
-        match req.body(body).send().await {
-            Ok(r) if r.status().is_success() => Ok(()),
-            Ok(r) => Err(format!("router returned {}", r.status())),
-            Err(e) => Err(e.to_string()),
-        }
+        self.router_list().ready().await
     }
 
     /// Ensure `profile` is the resident model. Idempotent. The core entry point
     /// behind Saltcode's `ensure_resident()`.
     pub async fn ensure(&self, req: EnsureRequest, sink: &ProgressSink) -> EnsureOutcome {
+        self.ensure_inner(req, sink, None).await
+    }
+
+    /// `ensure` for a request that goes on to stream from the main runtime. The returned guard
+    /// is taken while the ensure lock is held, so a switch that holds the lock sees either no
+    /// request or a counted one, never a request in between (REQ-RT-010/AC1).
+    pub async fn ensure_streaming(
+        &self,
+        req: EnsureRequest,
+        sink: &ProgressSink,
+    ) -> (EnsureOutcome, Option<super::InFlightGuard>) {
+        let mut guard = None;
+        let outcome = self.ensure_inner(req, sink, Some(&mut guard)).await;
+        (outcome, guard)
+    }
+
+    /// Wait for the ensure lock (one ensure at a time) with an upstream that runs, counted as
+    /// queued. The state is read under the lock, so that it is read after a change that held it:
+    /// a request behind a switch or a validation waits for it. The lock is not held while the
+    /// runtime starts, up to `model_load_ms` for each start and twice that for all of them: a
+    /// switch can then replace a start that hangs.
+    async fn take_turn(&self) -> Result<OwnedMutexGuard<()>, String> {
+        let _queued = self.in_flight.queue();
+        let budget = Duration::from_millis(crate::config::MODEL_LOAD_MS);
+        // each start of the runtime has `budget`; all the waits of one request have twice that
+        let mut waited = Duration::ZERO;
+        let lock = loop {
+            let lock = self.ensure_lock.clone().lock_owned().await;
+            match self.upstream_state() {
+                None | Some(UpstreamState::Up) => break lock,
+                Some(UpstreamState::Down) if self.starts_on_request() => break lock,
+                Some(UpstreamState::Down) => return Err(super::NOT_RUNNING.into()),
+                Some(UpstreamState::Starting) => drop(lock),
+            }
+            let left = (2 * budget).saturating_sub(waited).min(budget);
+            let began = tokio::time::Instant::now();
+            self.wait_while_starting(began + left).await?;
+            waited += began.elapsed();
+        };
+        Ok(lock)
+    }
+
+    async fn ensure_inner(
+        &self,
+        req: EnsureRequest,
+        sink: &ProgressSink,
+        hold: Option<&mut Option<super::InFlightGuard>>,
+    ) -> EnsureOutcome {
+        // Until the load starts, a client that leaves ends the request: it gives up its place
+        // in the queue or the lock, and nothing is loaded.
+        let turn = tokio::select! {
+            biased;
+            () = sink.closed() => {
+                return EnsureOutcome::Err("cancelled: the client went away".into());
+            }
+            turn = self.turn_to_load(&req, sink, hold) => turn,
+        };
+        let (lock, est_vram) = match turn {
+            Ok(t) => t,
+            Err(done) => return done,
+        };
+        match self.load(&req.profile, lock).await {
+            Ok(load_ms) => EnsureOutcome::Loaded {
+                model: req.profile.clone(),
+                endpoint: self.infer_endpoint(),
+                load_ms,
+                vram_estimate_gb: est_vram,
+            },
+            Err(e) => EnsureOutcome::Err(e),
+        }
+    }
+
+    /// Count the request's stream as active, while the lock still keeps a switch out.
+    fn count_stream(&self, hold: Option<&mut Option<super::InFlightGuard>>) {
+        if let Some(slot) = hold {
+            *slot = Some(self.in_flight.enter());
+        }
+    }
+
+    /// Everything before the load: the ensure lock, the residency check and the oracle. `Ok`:
+    /// the profile is to be loaded under this lock. `Err`: the request ends here.
+    async fn turn_to_load(
+        &self,
+        req: &EnsureRequest,
+        sink: &ProgressSink,
+        hold: Option<&mut Option<super::InFlightGuard>>,
+    ) -> Result<(OwnedMutexGuard<()>, Option<f64>), EnsureOutcome> {
         let prof = match self.profiles.get(&req.profile) {
-            Some(p) => p.clone(),
-            None => return EnsureOutcome::Bad(format!("unknown profile '{}'", req.profile)),
+            Some(p) => p,
+            None => {
+                return Err(EnsureOutcome::Bad(format!(
+                    "unknown profile '{}'",
+                    req.profile
+                )));
+            }
         };
         let gguf = basename(&prof.model); // used for the oracle footprint + log; router id is the section name
         sink.emit(Stage::Received {
@@ -81,18 +126,36 @@ impl ControlApi {
         })
         .await;
 
-        if let Err(e) = self.wait_upstream().await {
-            return EnsureOutcome::Err(e);
-        }
-        let _serialize = self.ensure_lock.lock().await; // one ensure at a time
+        let lock = self.take_turn().await.map_err(EnsureOutcome::Err)?;
 
+        let resident = self.status_source.as_ref().and_then(|s| s.resident());
+        let epoch = resident.as_ref().map(|r| r.epoch());
         // idempotency — is this preset already loaded? The router reports SECTION NAMES
         // (A_STD / A_FOCUS / B) as model ids, so compare against the requested profile.
-        if self.router_loaded().await.iter().any(|m| m == &req.profile) {
-            return EnsureOutcome::AlreadyResident {
+        if !self.holds_another_model(&req.profile).await
+            && self.router_loaded().await.iter().any(|m| m == &req.profile)
+        {
+            if let Some(l) = &self.loaded {
+                l.add(&req.profile); // served by the daemon: not foreign
+            }
+            if let (Some(r), Some(epoch)) = (&resident, epoch) {
+                r.found(epoch, &req.profile);
+            }
+            self.count_stream(hold);
+            return Err(EnsureOutcome::AlreadyResident {
                 model: req.profile.clone(),
                 endpoint: self.infer_endpoint(),
-            };
+            });
+        }
+
+        let group = self
+            .group_change(&req.profile)
+            .await
+            .map_err(EnsureOutcome::Refused)?;
+        // a stop that ended the wait for this request's start: nothing will start the runtime
+        let down = matches!(self.upstream_state(), Some(UpstreamState::Down));
+        if group.is_none() && down && !self.starts_on_request() {
+            return Err(EnsureOutcome::Err(super::NOT_RUNNING.into()));
         }
 
         // oracle gate (skippable with force) — footprint derived from the gguf in [profiles]
@@ -106,13 +169,19 @@ impl ControlApi {
             }
             Err(info) => {
                 if !req.force.unwrap_or(false) {
-                    return EnsureOutcome::Oom(info);
+                    return Err(EnsureOutcome::Oom(info));
                 }
                 self.log(">>> ENSURE: oracle predicted tight fit, FORCED by request")
                     .await;
                 Some(info.need_vram_gb)
             }
         };
+
+        let lock = self
+            .change_group(group, lock)
+            .await
+            .map_err(EnsureOutcome::Refused)?;
+        self.count_stream(hold);
 
         // trigger autoload + warm (blocks until resident); router auto-evicts incumbent
         sink.emit(Stage::Loading {
@@ -124,47 +193,7 @@ impl ControlApi {
             req.profile, gguf
         ))
         .await;
-        let start = Instant::now();
-        self.emit(Event::LoadStarted {
-            profile: req.profile.clone(),
-        })
-        .await;
-        // Reports the end even when the request future is dropped mid-load (client gone).
-        let mut finished = LoadFinishGuard {
-            tx: self.tx.clone(),
-            profile: req.profile.clone(),
-            outcome: Some(LoadOutcome::Failed(
-                "cancelled: the client went away".into(),
-            )),
-        };
-        if let Err(e) = self.warm_load(&req.profile).await {
-            finished.outcome = Some(if e.to_string().contains("out of memory") {
-                LoadOutcome::Oom
-            } else {
-                LoadOutcome::Failed(e.to_string())
-            });
-            return EnsureOutcome::Err(format!("router load failed: {}", e));
-        }
-        let load_ms = start.elapsed().as_millis();
-        finished.outcome = Some(LoadOutcome::Ok);
-        drop(finished);
-
-        // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
-        let _ = self
-            .tx
-            .send(Event::ActiveModelSet(req.profile.clone()))
-            .await;
-        self.log(format!(
-            ">>> ENSURE: [{}] resident & warm in {} ms",
-            req.profile, load_ms
-        ))
-        .await;
-        EnsureOutcome::Loaded {
-            model: req.profile.clone(),
-            endpoint: self.infer_endpoint(),
-            load_ms,
-            vram_estimate_gb: est_vram,
-        }
+        Ok((lock, est_vram))
     }
 
     pub async fn status(&self) -> StatusOut {
@@ -174,7 +203,7 @@ impl ControlApi {
             vram_used_gb: round1(vram_used_gb().await),
             vram_total_gb: round1(vram_total_gb().await),
             ram_free_gb: round1(free_ram_gb().await),
-            profiles: self.profiles.keys().cloned().collect(),
+            profiles: self.profiles.snapshot().into_keys().collect(),
         }
     }
 }
@@ -189,6 +218,14 @@ impl ProgressSink {
         if let ProgressSink::Chan(tx) = self {
             // ignored: send fails only when the event receiver is gone (UI shut down), so there is no one left to tell
             let _ = tx.send(s).await;
+        }
+    }
+
+    /// Ends when nobody reads the progress any more. `None` has no reader to lose.
+    async fn closed(&self) {
+        match self {
+            ProgressSink::Chan(tx) => tx.closed().await,
+            ProgressSink::None => std::future::pending().await,
         }
     }
 }
@@ -249,6 +286,9 @@ impl Stage {
                 ),
             },
             EnsureOutcome::Bad(e) | EnsureOutcome::Err(e) => Stage::Error { detail: e },
+            EnsureOutcome::Refused(e) => Stage::Error {
+                detail: e.to_string(),
+            },
         }
     }
 }
@@ -283,26 +323,6 @@ pub struct StatusOut {
     pub profiles: Vec<String>,
 }
 
-/// Sends `LoadFinished` when dropped, whichever way the load ended.
-struct LoadFinishGuard {
-    tx: mpsc::Sender<Event>,
-    profile: String,
-    outcome: Option<LoadOutcome>,
-}
-
-impl Drop for LoadFinishGuard {
-    fn drop(&mut self) {
-        if let Some(outcome) = self.outcome.take() {
-            // ignored: a full or closed channel means the daemon is overloaded or stopping;
-            // Drop cannot await
-            let _ = self.tx.try_send(Event::LoadFinished {
-                profile: std::mem::take(&mut self.profile),
-                outcome,
-            });
-        }
-    }
-}
-
 pub enum EnsureOutcome {
     Loaded {
         model: String,
@@ -317,6 +337,8 @@ pub enum EnsureOutcome {
     Oom(OomInfo),
     Bad(String),
     Err(String),
+    /// Refused or failed with its own code, as the switch path gives it.
+    Refused(ApiError),
 }
 #[cfg(test)]
 mod tests {

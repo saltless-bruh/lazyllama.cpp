@@ -15,8 +15,26 @@ pub async fn connect(config: Option<&Path>, json: bool) -> Result<Client, Exit> 
         );
         Exit::Usage
     })?;
-    let port = loaded.config.control_port.unwrap_or(8765);
+    let port = loaded.config.daemon.port;
     let paths = crate::daemon::paths::RuntimePaths::from_env(&|k| std::env::var(k).ok()).ok();
+    match client::connect(paths.as_ref(), port).await {
+        Ok((c, _)) => Ok(c),
+        Err(e) => Err(fail(&e, json)),
+    }
+}
+
+/// Like `connect`, but a config file that does not load does not stop the command: the socket
+/// is found without it, and the loopback port falls back to the default. Used by
+/// `config reload`, whose daemon is the one that judges the file (REQ-CFG-011/AC2).
+pub async fn connect_without_valid_config(
+    config: Option<&Path>,
+    json: bool,
+) -> Result<Client, Exit> {
+    let env = |k: &str| std::env::var(k).ok();
+    let port = crate::config::load(config, &env).map_or(crate::config::DEFAULT_CONTROL_PORT, |l| {
+        l.config.daemon.port
+    });
+    let paths = crate::daemon::paths::RuntimePaths::from_env(&env).ok();
     match client::connect(paths.as_ref(), port).await {
         Ok((c, _)) => Ok(c),
         Err(e) => Err(fail(&e, json)),
@@ -26,11 +44,21 @@ pub async fn connect(config: Option<&Path>, json: bool) -> Result<Client, Exit> 
 /// Report a failed call and return its exit code. `OFFLINE` goes to stdout, so scripts and
 /// operators reading only stdout see it (REQ-DMN-007/AC2).
 pub fn fail(e: &ClientError, json: bool) -> Exit {
-    let (code, label) = match e {
-        ClientError::Offline(_) => (Exit::Offline, "OFFLINE"),
+    // a lost answer exits as its cause does
+    let cause = match e {
+        ClientError::Unknown { cause, .. } => cause,
+        e => e,
+    };
+    let (code, label) = match cause {
+        ClientError::Offline(_) | ClientError::NoAnswer { .. } => (Exit::Offline, "OFFLINE"),
         ClientError::Unauthorized(_) => (Exit::Unauthorized, "UNAUTHORIZED"),
-        ClientError::Rejected(_) => (Exit::Rejected, "REJECTED"),
-        ClientError::Http(..) | ClientError::Decode(_) => (Exit::Error, "ERROR"),
+        ClientError::Rejected { code, .. } => {
+            (Exit::Rejected, code.as_deref().unwrap_or("REJECTED"))
+        }
+        ClientError::Http(..)
+        | ClientError::Decode(_)
+        | ClientError::BrokenAnswer { .. }
+        | ClientError::Unknown { .. } => (Exit::Error, "ERROR"),
     };
     if !json && code == Exit::Offline {
         outln("OFFLINE");

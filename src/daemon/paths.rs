@@ -1,4 +1,4 @@
-//! Where the daemon keeps its runtime files: `$XDG_RUNTIME_DIR/saltnitor/` (REQ-SEC-008/AC1).
+//! Where the daemon keeps its runtime files: `$XDG_RUNTIME_DIR/lazyllama/` (REQ-SEC-008/AC1).
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
@@ -43,8 +43,8 @@ impl RuntimePaths {
         let base = get("XDG_RUNTIME_DIR")
             .filter(|v| !v.is_empty())
             .ok_or(PathsError::Unset)?;
-        let dir = PathBuf::from(base).join("saltnitor");
-        let socket = dir.join("saltnitor.sock");
+        let dir = PathBuf::from(base).join("lazyllama");
+        let socket = dir.join("lazyllama.sock");
         if socket.as_os_str().len() > SOCKET_PATH_MAX {
             return Err(PathsError::TooLong {
                 path: socket,
@@ -81,15 +81,15 @@ mod tests {
         let p = RuntimePaths::from_env(&env("/run/user/1000")).unwrap();
         assert_eq!(
             p.socket,
-            PathBuf::from("/run/user/1000/saltnitor/saltnitor.sock")
+            PathBuf::from("/run/user/1000/lazyllama/lazyllama.sock")
         );
         assert_eq!(
             p.token,
-            PathBuf::from("/run/user/1000/saltnitor/admin.token")
+            PathBuf::from("/run/user/1000/lazyllama/admin.token")
         );
         assert_eq!(
             p.lock,
-            PathBuf::from("/run/user/1000/saltnitor/daemon.lock")
+            PathBuf::from("/run/user/1000/lazyllama/daemon.lock")
         );
     }
 

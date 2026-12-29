@@ -24,16 +24,41 @@ pub const MODEL: &str = "A";
 pub const TOKEN: &str = "acceptance-secret-token";
 
 pub fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_saltnitor")
+    env!("CARGO_BIN_EXE_lazyllama")
 }
 
-/// Bind `127.0.0.1:0`, read the port, release it.
+/// A free loopback port below the ephemeral range, handed out once in this test process, so
+/// that neither a `bind(0)` nor a client socket can take it between selection and use.
 pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("bind 127.0.0.1:0")
-        .local_addr()
-        .expect("local addr")
-        .port()
+    // the first test port: above the live ports 8080 and 8765
+    const FIRST: u16 = 10_000;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .expect("read the ephemeral port range");
+    let ephemeral: u16 = range
+        .split_whitespace()
+        .next()
+        .expect("a low bound")
+        .parse()
+        .expect("a port number");
+    assert!(
+        ephemeral > FIRST,
+        "no room for test ports: the ephemeral range starts at {ephemeral}"
+    );
+    let len = u64::from(ephemeral - FIRST);
+    // test processes that run at the same time start in different places
+    let start = u64::from(std::process::id()) * 100;
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            n < len,
+            "no free test port in {FIRST}..{ephemeral}: all were tried once"
+        );
+        let port = FIRST + ((start + n) % len) as u16;
+        if port_is_free(port) {
+            return port;
+        }
+    }
 }
 
 pub fn port_is_free(port: u16) -> bool {
@@ -49,7 +74,7 @@ impl TempDir {
     pub fn new(tag: &str) -> Self {
         let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "saltnitor-acceptance-{}-{}-{}",
+            "lazyllama-acceptance-{}-{}-{}",
             std::process::id(),
             n,
             tag
@@ -76,6 +101,26 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Write a fake `nvidia-smi` (12 GB in total, 1 000 MB used) to `<home>/tools` and give the `PATH`
+/// that finds it first. A test never asks the host's GPU, and gives one result with and without one.
+pub fn path_with_fake_gpu(home: &TempDir) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+    let script = "#!/bin/sh\ncase \"$1\" in\n\
+        --query-gpu=memory.used) echo 1000;;\n\
+        --query-gpu=memory.total) echo 12288;;\n\
+        --query-gpu=name,memory.total) echo 'Fake GPU, 12288';;\n\
+        --query-gpu=memory.used,*) echo '1000, 40, 50.0, 170.0, 5, 3, 30, 1800, 7000';;\n\
+        esac\n";
+    // once per home: a running daemon can be executing the file
+    if !home.path().join("tools/nvidia-smi").exists() {
+        let tool = home.write("tools/nvidia-smi", script);
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let host = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(home.path().join("tools")).chain(std::env::split_paths(&host));
+    std::env::join_paths(dirs).expect("PATH")
 }
 
 /// A private runtime directory (`$XDG_RUNTIME_DIR`), mode 0700, with a short path: a Unix
@@ -154,11 +199,11 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// Write `config_toml` to `$HOME/.config/saltnitor/config.toml`, launch the binary in a
+    /// Write `config_toml` to `$HOME/.config/lazyllama/config.toml`, launch the binary in a
     /// pty, and wait until `GET /healthz` answers 200 (or fail with the captured screen).
     pub async fn spawn(config_toml: &str, control_port: u16) -> Daemon {
         let home = TempDir::new("home");
-        home.write(".config/saltnitor/config.toml", config_toml);
+        home.write(".config/lazyllama/config.toml", config_toml);
         let runtime = RuntimeDir::new();
 
         let pty = native_pty_system()
@@ -172,6 +217,7 @@ impl Daemon {
         let mut cmd = CommandBuilder::new(binary());
         cmd.arg("daemon");
         cmd.env("HOME", home.path());
+        cmd.env("PATH", path_with_fake_gpu(&home));
         cmd.env("XDG_RUNTIME_DIR", runtime.path());
         cmd.env_remove("XDG_CONFIG_HOME");
         cmd.env_remove("SUDO_USER");
@@ -180,7 +226,7 @@ impl Daemon {
         let child = pty
             .slave
             .spawn_command(cmd)
-            .expect("spawn saltnitor in pty");
+            .expect("spawn lazyllama in pty");
         drop(pty.slave);
 
         let captured: Captured = Arc::new(Mutex::new(Vec::new()));
@@ -217,7 +263,7 @@ impl Daemon {
         loop {
             if let Ok(Some(status)) = self.child.try_wait() {
                 panic!(
-                    "saltnitor exited during startup with {status:?}\n--- pty output ---\n{}",
+                    "lazyllama exited during startup with {status:?}\n--- pty output ---\n{}",
                     self.screen()
                 );
             }
@@ -228,7 +274,7 @@ impl Daemon {
             }
             assert!(
                 Instant::now() < deadline,
-                "saltnitor did not answer /healthz on :{} within {START_TIMEOUT:?}\n--- pty output ---\n{}",
+                "lazyllama did not answer /healthz on :{} within {START_TIMEOUT:?}\n--- pty output ---\n{}",
                 self.control_port,
                 self.screen()
             );
@@ -365,8 +411,44 @@ pub fn run_with_runtime_dir(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn saltnitor");
+        .expect("spawn lazyllama");
     // Drain both pipes on threads so a chatty child can never block on a full pipe.
+    let stdout = drain(child.stdout.take().expect("stdout pipe"));
+    let stderr = drain(child.stderr.take().expect("stderr pipe"));
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait().expect("try_wait") {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                break child.wait().expect("wait after kill");
+            }
+            None => std::thread::sleep(POLL),
+        }
+    };
+    let stdout = stdout.join().expect("stdout thread");
+    let stderr = stderr.join().expect("stderr thread");
+    (status, stdout, stderr)
+}
+
+/// Run the binary with exactly `envs` as its environment (nothing inherited), stdin closed,
+/// and wait for it to exit (or kill it at the timeout). G4 uses this so no ambient `FAKE_*`,
+/// `LLAMA_ARG_*`, or `XDG_*` variable of the test runner reaches the binary.
+pub fn run_with_env(
+    args: &[&str],
+    envs: &[(String, String)],
+    cwd: &Path,
+    timeout: Duration,
+) -> (ExitStatus, String, String) {
+    let mut command = Command::new(binary());
+    command.args(args).env_clear().envs(envs.iter().cloned());
+    let mut child = command
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn lazyllama");
     let stdout = drain(child.stdout.take().expect("stdout pipe"));
     let stderr = drain(child.stderr.take().expect("stderr pipe"));
     let deadline = Instant::now() + timeout;
@@ -504,7 +586,7 @@ impl Site {
             fake_server_bin().display(),
             router_ini.display()
         );
-        home.write(".config/saltnitor/config.toml", &config);
+        home.write(".config/lazyllama/config.toml", &config);
         home.write("scenario.toml", &spec.scenario_toml());
         Site {
             home,
@@ -516,7 +598,7 @@ impl Site {
         }
     }
 
-    /// `setsid saltnitor daemon </dev/null`, stdout and stderr to files, no pty.
+    /// `setsid lazyllama daemon </dev/null`, stdout and stderr to files, no pty.
     pub async fn launch(self) -> Headless {
         let out = std::fs::File::create(self.home.path().join("daemon.out")).expect("stdout file");
         let err = std::fs::File::create(self.home.path().join("daemon.err")).expect("stderr file");
@@ -524,6 +606,7 @@ impl Site {
             .arg(binary())
             .arg("daemon")
             .env("HOME", self.home.path())
+            .env("PATH", path_with_fake_gpu(&self.home))
             .env("XDG_RUNTIME_DIR", self.xdg.path())
             .env("FAKE_SCENARIO", self.home.path().join("scenario.toml"))
             .env("FAKE_RECORD", self.home.path().join("fake.jsonl"))
@@ -534,7 +617,7 @@ impl Site {
             .stdout(out)
             .stderr(err)
             .spawn()
-            .expect("spawn `setsid saltnitor daemon`");
+            .expect("spawn `setsid lazyllama daemon`");
         let mut daemon = Headless {
             child,
             reaped: false,
@@ -545,7 +628,7 @@ impl Site {
         daemon
     }
 
-    /// Run `saltnitor <args>` with this site's `$HOME` and `$XDG_RUNTIME_DIR`, off the async
+    /// Run `lazyllama <args>` with this site's `$HOME` and `$XDG_RUNTIME_DIR`, off the async
     /// runtime's threads.
     pub async fn cli(&self, args: &[&str]) -> (ExitStatus, String, String) {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -600,7 +683,7 @@ impl Headless {
             if let Ok(Some(status)) = self.child.try_wait() {
                 self.reaped = true;
                 panic!(
-                    "`saltnitor daemon` exited during startup with {status:?}\n{}",
+                    "`lazyllama daemon` exited during startup with {status:?}\n{}",
                     self.logs()
                 );
             }
@@ -889,7 +972,7 @@ pub fn assert_complete_stream(body: &[u8], items: &[String]) {
     );
 }
 
-/// `saltnitor tui` in a pty, with the daemon's `$HOME` and `$XDG_RUNTIME_DIR`.
+/// `lazyllama tui` in a pty, with the daemon's `$HOME` and `$XDG_RUNTIME_DIR`.
 pub struct Tui {
     child: Box<dyn Child + Send + Sync>,
     _master: Box<dyn MasterPty>,
@@ -919,7 +1002,7 @@ impl Tui {
         let child = pty
             .slave
             .spawn_command(cmd)
-            .expect("spawn saltnitor tui in pty");
+            .expect("spawn lazyllama tui in pty");
         drop(pty.slave);
         let captured: Captured = Arc::new(Mutex::new(Vec::new()));
         let mut reader = pty.master.try_clone_reader().expect("pty reader");

@@ -9,13 +9,24 @@ use super::ControlApi;
 /// (resident models, endpoint, VRAM/RAM figures, profiles) are kept for existing clients.
 pub(super) async fn h_status(State(api): State<Arc<ControlApi>>) -> Json<serde_json::Value> {
     let legacy = serde_json::to_value(api.status().await).unwrap_or_default();
-    let Some(src) = &api.status_source else {
-        return Json(legacy);
+    let mut out = match &api.status_source {
+        Some(src) => src.status_fields(),
+        None => serde_json::Map::new(),
     };
-    let mut out = src.status_fields();
     if let serde_json::Value::Object(m) = legacy {
         for (k, v) in m {
             out.entry(k).or_insert(v);
+        }
+    }
+    // Profiles that cannot be used, with the reason: an empty list is a measured "none"
+    // (REQ-PRX-015/AC2, REQ-PRX-014/AC2).
+    match api.unavailable().await {
+        Ok(list) => {
+            out.insert("unavailable".into(), list.into());
+        }
+        // not measured: the list is absent and the reason is given, never an empty "none"
+        Err(why) => {
+            out.insert("unavailable_error".into(), why.into());
         }
     }
     Json(serde_json::Value::Object(out))

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# smoke_control_api.sh — smoke-test Saltnitor's control API + the llama.cpp router.
-# Run on the box with Saltnitor up (cargo run) and the router started. No root needed.
+# smoke_control_api.sh — smoke-test LazyLlama's control API + the llama.cpp router.
+# Run on the box with LazyLlama up (cargo run) and the router started. No root needed.
 # A manual tool, never a test. Exits non-zero if any step fails.
 #
 # Credentials (all optional, none are ever printed):
-#   SALTNITOR_CONTROL_TOKEN  Bearer for the control API on :8765. REQUIRED when the daemon runs
+#   LAZYLLAMA_CONTROL_TOKEN  Bearer for the control API on :8765. REQUIRED when the daemon runs
 #                            with a control token (config: control_token_env / control_token_file):
 #                            /v1/status, /v1/models, /v1/chat/completions and /v1/ensure* need it.
 #   LLAMA_API_KEY            the router's own --api-key (config: infer_bearer), for calls made
@@ -12,9 +12,9 @@
 # `jq` is optional (falls back to raw output).
 set -uo pipefail
 
-CTRL="http://127.0.0.1:8765"     # Saltnitor control API  (config: control_port)
+CTRL="http://127.0.0.1:8765"     # LazyLlama control API  (config: control_port)
 ROUTER="http://127.0.0.1:8080"   # llama.cpp router        (config: router_base)
-CTOKEN="${SALTNITOR_CONTROL_TOKEN:-}"
+CTOKEN="${LAZYLLAMA_CONTROL_TOKEN:-}"
 IBEARER="${LLAMA_API_KEY:-}"
 
 # Header arguments are built once so a missing credential means "no header", not "Bearer ".
@@ -26,11 +26,11 @@ ok(){ printf '  \033[32mok\033[0m   %s\n' "$1"; }
 no(){ printf '  \033[31mFAIL\033[0m %s\n' "$1"; FAILED=1; }
 hr(){ printf '\n\033[1m-- %s --\033[0m\n' "$1"; }
 pp(){ jq . 2>/dev/null || cat; }
-[ -z "$CTOKEN" ] && printf 'note: SALTNITOR_CONTROL_TOKEN is unset; calls to :8765 that need a token will report 401\n'
+[ -z "$CTOKEN" ] && printf 'note: LAZYLLAMA_CONTROL_TOKEN is unset; calls to :8765 that need a token will report 401\n'
 
 hr "1) control API alive  (GET /healthz, no auth)"
 if curl -fsS -m 5 "$CTRL/healthz" >/dev/null; then ok "control API responding on :8765"
-else no "no answer on :8765 — is Saltnitor running?"; fi
+else no "no answer on :8765 — is LazyLlama running?"; fi
 
 hr "2) router alive + section names  (GET /v1/models on the router)"
 if MODELS=$(curl -fsS -m 5 "${IAUTH[@]}" "$ROUTER/v1/models" 2>&1); then

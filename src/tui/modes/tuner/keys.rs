@@ -1,252 +1,164 @@
-//! Tuner keys: page/field edits and the apply request.
-use crate::tui::action::Action;
-use crate::tui::state::App;
+//! Tuner keys: page and field moves, value changes, and the actions they ask for.
+use crate::model::controls::{PAGES, Range, step_value};
+use crate::model::params::Kind;
+use crate::model::views::{ControlView, ValueKind};
+use crate::tui::action::{Action, Fetch};
+use crate::tui::state::{App, Screen};
 use crossterm::event::{KeyCode, KeyEvent};
 
 pub fn on_key(app: &mut App, key: &KeyEvent) -> Option<Action> {
+    if app.panels.tuner.naming.is_some() {
+        return name_key(app, key);
+    }
+    let tuner = &mut app.panels.tuner;
     match key.code {
-        KeyCode::Esc | KeyCode::Char('t') => app.show_tuner = false,
+        KeyCode::Esc | KeyCode::Char('t') | KeyCode::Char('q') => app.screen = Screen::Overview,
         KeyCode::Tab => {
-            app.tuner_page = (app.tuner_page + 1) % 3;
-            app.tuner_selected = 0;
+            tuner.page = (tuner.page + 1) % PAGES.len();
+            tuner.selected = 0;
         }
-        KeyCode::Up if app.tuner_selected > 0 => {
-            app.tuner_selected -= 1;
-        }
+        KeyCode::Up => tuner.selected = tuner.selected.saturating_sub(1),
         KeyCode::Down => {
-            let max_idx = match app.tuner_page {
-                0 => 9,
-                1 => 5,
-                2 => 5,
-                _ => 0,
-            };
-            if app.tuner_selected < max_idx {
-                app.tuner_selected += 1;
-            }
+            let last = tuner.page_controls().len().saturating_sub(1);
+            tuner.selected = (tuner.selected + 1).min(last);
         }
-        KeyCode::Left | KeyCode::Right => adjust_field(app, key.code == KeyCode::Right),
+        KeyCode::Left => change(app, Some(false)),
+        KeyCode::Right => change(app, Some(true)),
+        KeyCode::Delete | KeyCode::Backspace => change(app, None),
         KeyCode::Enter => return apply(app),
+        KeyCode::Char('b') => match blocked(app) {
+            Some(why) => app.panels.tuner.say(vec![why]),
+            None => app.panels.tuner.naming = Some(String::new()),
+        },
+        KeyCode::Char('p') => return next_profile(app),
+        KeyCode::PageDown => {
+            tuner.message_scroll = tuner.message_scroll.saturating_add(MESSAGE_PAGE)
+        }
+        KeyCode::PageUp => tuner.message_scroll = tuner.message_scroll.saturating_sub(MESSAGE_PAGE),
+        KeyCode::Char('r') => return Some(Action::Fetch(Fetch::Tuner(tuner.wanted.clone()))),
         _ => {}
     }
     None
 }
 
-/// Left/Right on the selected field of the current page.
-fn adjust_field(app: &mut App, is_right: bool) {
-    match app.tuner_page {
-        0 => adjust_page0(app, is_right),
-        1 => adjust_page1(app, is_right),
-        2 => adjust_page2(app, is_right),
-        _ => {}
+/// Lines one PgUp or PgDn moves the messages.
+const MESSAGE_PAGE: usize = 2;
+
+/// Why nothing can be changed now.
+fn blocked(app: &App) -> Option<String> {
+    match app.panels.tuner.view() {
+        None => Some("no answer from the daemon yet".into()),
+        Some(v) if v.profile.is_none() => Some("there is no profile to change".into()),
+        Some(v) => v.read_only.clone(),
     }
 }
 
-/// Left/Right on a page-0 field.
-fn adjust_page0(app: &mut App, is_right: bool) {
-    match app.tuner_selected {
-        0 => {
-            if is_right && app.current_ngl < 99 {
-                app.current_ngl += 1;
-            } else if !is_right && app.current_ngl > 0 {
-                app.current_ngl -= 1;
-            }
-        }
-        1 => {
-            if is_right && app.current_ctx < 131072 {
-                app.current_ctx += 1024;
-            } else if !is_right && app.current_ctx > 1024 {
-                app.current_ctx -= 1024;
-            }
-        }
-        2 => {
-            if is_right && app.current_threads < app.cpu_core_count {
-                app.current_threads += 1;
-            } else if !is_right && app.current_threads > 1 {
-                app.current_threads -= 1;
-            }
-        }
-        3 => {
-            if is_right && app.current_batch < 8192 {
-                app.current_batch *= 2;
-            } else if !is_right && app.current_batch > 128 {
-                app.current_batch /= 2;
-            }
-        }
-        4 => {
-            if is_right && app.current_parallel < 16 {
-                app.current_parallel += 1;
-            } else if !is_right && app.current_parallel > 1 {
-                app.current_parallel -= 1;
-            }
-        }
-        5 => {
-            app.flash_attn = !app.flash_attn;
-        }
-        6 => {
-            app.mlock = !app.mlock;
-        }
-        7 => {
-            app.no_mmap = !app.no_mmap;
-        }
-        8 => {
-            if is_right && app.cache_k_idx < 8 {
-                app.cache_k_idx += 1;
-            } else if !is_right && app.cache_k_idx > 0 {
-                app.cache_k_idx -= 1;
-            }
-        }
-        9 => {
-            if is_right && app.cache_v_idx < 8 {
-                app.cache_v_idx += 1;
-            } else if !is_right && app.cache_v_idx > 0 {
-                app.cache_v_idx -= 1;
-            }
-        }
-        _ => {}
+fn kind_of(c: &ControlView) -> Kind {
+    match c.kind {
+        ValueKind::Int => Kind::Int {
+            min: c.min.unwrap_or(0),
+            max: c.max.unwrap_or(i64::MAX),
+        },
+        ValueKind::Float => Kind::Float,
+        ValueKind::Bool => Kind::Bool,
+        ValueKind::Enum => Kind::Enum,
+        ValueKind::Path => Kind::Path,
+        ValueKind::List => Kind::List,
     }
 }
 
-/// Left/Right on a page-1 field.
-fn adjust_page1(app: &mut App, is_right: bool) {
-    match app.tuner_selected {
-        0 => {
-            if is_right {
-                app.rope_base += 10000;
-            } else if !is_right && app.rope_base > 10000 {
-                app.rope_base -= 10000;
-            }
-        }
-        1 => {
-            if is_right {
-                app.rope_scale += 0.5;
-            } else if !is_right && app.rope_scale > 1.0 {
-                app.rope_scale -= 0.5;
-            }
-        }
-        2 => {
-            if is_right && app.defrag_thold < 1.0 {
-                app.defrag_thold += 0.1;
-            } else if !is_right && app.defrag_thold > -1.0 {
-                app.defrag_thold -= 0.1;
-            }
-        }
-        3 => {
-            if is_right {
-                app.draft_max += 1;
-            } else if !is_right && app.draft_max > 1 {
-                app.draft_max -= 1;
-            }
-        }
-        4 => {
-            if is_right {
-                app.draft_min += 1;
-            } else if !is_right && app.draft_min > 1 {
-                app.draft_min -= 1;
-            }
-        }
-        5 => {
-            if is_right && app.draft_model_idx < app.available_models.len() {
-                app.draft_model_idx += 1;
-            } else if !is_right && app.draft_model_idx > 0 {
-                app.draft_model_idx -= 1;
-            }
-        }
-        _ => {}
+/// One step of the selected control; `None` sets it back to the default.
+fn change(app: &mut App, up: Option<bool>) {
+    if let Some(why) = blocked(app) {
+        app.panels.tuner.say(vec![why]);
+        return;
     }
+    let tuner = &mut app.panels.tuner;
+    let Some(c) = tuner.selected_control().cloned() else {
+        return;
+    };
+    if !c.enabled {
+        let why = c.reason.unwrap_or_else(|| "not supported".into());
+        tuner.say(vec![format!("{}: {why}", c.param)]);
+        return;
+    }
+    let range = Range {
+        kind: kind_of(&c),
+        step: c.step,
+        choices: &c.choices,
+    };
+    let next = up.and_then(|up| step_value(range, tuner.value(&c), up));
+    tuner.messages.clear();
+    tuner.set(&c.param, next);
 }
 
-/// Left/Right on a page-2 field.
-fn adjust_page2(app: &mut App, is_right: bool) {
-    match app.tuner_selected {
-        0 => {
-            if is_right && app.threads_batch < app.cpu_core_count {
-                app.threads_batch += 1;
-            } else if !is_right && app.threads_batch > 1 {
-                app.threads_batch -= 1;
-            }
-        }
-        1 => {
-            if is_right && app.ubatch_size < app.current_batch {
-                app.ubatch_size *= 2;
-            } else if !is_right && app.ubatch_size > 32 {
-                app.ubatch_size /= 2;
-            }
-        }
-        2 => {
-            app.cont_batching = !app.cont_batching;
-        }
-        3 => {
-            app.ctx_shift = !app.ctx_shift;
-        }
-        4 => {
-            app.metrics = !app.metrics;
-        }
-        5 => {
-            app.api_key = !app.api_key;
-        }
-        _ => {}
-    }
-}
-
-/// Enter: build today's key/value set for the active model's router section (v0.2.0 `main.rs`
-/// key arm). The write and the restart are `dispatch`'s job.
+/// Enter: ask to apply the unsaved edits. The confirmation and the call are not made here.
 fn apply(app: &mut App) -> Option<Action> {
-    // Deep Tuner -> router.ini SECTION EDITOR. Writes the tuned flags into
-    // the active model's [section] in router.ini (preserving its model path
-    // and the other sections), then restarts the router to apply them.
-    let section = app.active_model.clone();
-    if section.is_empty() || section == "None" {
-        app.add_log(
-            ">>> TUNER: no active model - select one in the Hot-Swap deck (Tab) before applying."
-                .to_string(),
-        );
+    if let Some(why) = blocked(app) {
+        app.panels.tuner.say(vec![why]);
         return None;
     }
-    if app.router_ini.is_none() {
-        app.add_log(
-            ">>> TUNER: refusing to apply — set `router_ini` in config.toml (REQ-SEC-013, DEC-04)"
-                .to_string(),
+    let tuner = &mut app.panels.tuner;
+    if let Some(profile) = &tuner.waiting {
+        let why = format!(
+            "an apply of {profile} still waits for the daemon; press Enter again after its answer"
         );
+        tuner.say(vec![why]);
         return None;
     }
-    let cache_types = [
-        "f16", "f32", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1",
-    ];
-    let mut kv: Vec<(String, String)> = vec![
-        ("ngl".to_string(), app.current_ngl.to_string()),
-        ("ctx-size".to_string(), app.current_ctx.to_string()),
-        ("batch-size".to_string(), app.current_batch.to_string()),
-        ("ubatch-size".to_string(), app.ubatch_size.to_string()),
-        ("threads".to_string(), app.current_threads.to_string()),
-        ("threads-batch".to_string(), app.threads_batch.to_string()),
-        ("parallel".to_string(), app.current_parallel.to_string()),
-        (
-            "flash-attn".to_string(),
-            if app.flash_attn {
-                "on".to_string()
-            } else {
-                "off".to_string()
-            },
-        ),
-        (
-            "cache-type-k".to_string(),
-            cache_types[app.cache_k_idx].to_string(),
-        ),
-        (
-            "cache-type-v".to_string(),
-            cache_types[app.cache_v_idx].to_string(),
-        ),
-        ("cont-batching".to_string(), app.cont_batching.to_string()),
-        ("rope-freq-base".to_string(), app.rope_base.to_string()),
-        ("rope-freq-scale".to_string(), format!("{}", app.rope_scale)),
-        ("defrag-thold".to_string(), format!("{}", app.defrag_thold)),
-    ];
-    if app.mlock {
-        kv.push(("mlock".to_string(), "true".to_string()));
+    let params = tuner.to_send();
+    if params.is_empty() {
+        tuner.say(vec!["nothing changed".into()]);
+        return None;
     }
-    if app.no_mmap {
-        kv.push(("no-mmap".to_string(), "true".to_string()));
+    let view = tuner.view()?;
+    let restart = view.restarts_on_change
+        || view
+            .controls
+            .iter()
+            .any(|c| params.contains_key(&c.param) && c.scope == "runtime_restart");
+    Some(Action::ApplyTuner {
+        profile: view.profile.clone()?,
+        resident: view.resident,
+        restart,
+        params,
+    })
+}
+
+/// `p`: the next profile. Unsaved edits belong to the one that is left.
+fn next_profile(app: &mut App) -> Option<Action> {
+    let tuner = &mut app.panels.tuner;
+    let view = tuner.view()?;
+    let at = view
+        .profiles
+        .iter()
+        .position(|p| Some(p) == view.profile.as_ref())?;
+    let next = view.profiles.get((at + 1) % view.profiles.len())?.clone();
+    tuner.wanted = Some(next);
+    tuner.edits.clear();
+    tuner.messages.clear();
+    tuner.view = None;
+    Some(Action::Fetch(Fetch::Tuner(tuner.wanted.clone())))
+}
+
+/// Typing the ID of a derived baseline.
+fn name_key(app: &mut App, key: &KeyEvent) -> Option<Action> {
+    let tuner = &mut app.panels.tuner;
+    let name = tuner.naming.as_mut()?;
+    match key.code {
+        KeyCode::Char(c) if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') => {
+            name.push(c);
+        }
+        KeyCode::Backspace => {
+            name.pop();
+        }
+        KeyCode::Esc => tuner.naming = None,
+        KeyCode::Enter if !name.is_empty() => {
+            let new_id = tuner.naming.take()?;
+            let profile = tuner.view()?.profile.clone()?;
+            return Some(Action::DeriveBaseline { profile, new_id });
+        }
+        _ => {}
     }
-    app.show_tuner = false;
-    Some(Action::ApplyTuner { section, kv })
+    None
 }

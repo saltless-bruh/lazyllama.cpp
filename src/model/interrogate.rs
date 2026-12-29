@@ -144,7 +144,7 @@ fn describe_error_body(status: reqwest::StatusCode, body: &[u8]) -> String {
     }
 }
 
-/// Fire one streamed request at Saltnitor's own endpoint with the client key (REQ-TUI-007/AC1),
+/// Fire one streamed request at LazyLlama's own endpoint with the client key (REQ-TUI-007/AC1),
 /// forwarding tokens as events. TTFT is measured client-side at the first body chunk.
 pub async fn strike(control_port: u16, bearer: Option<String>, payload: String, tx: Sender<Event>) {
     let start = Instant::now();
@@ -160,9 +160,15 @@ pub async fn strike(control_port: u16, bearer: Option<String>, payload: String, 
         obj.insert("stream".to_string(), serde_json::json!(true));
         obj.insert("timings_per_token".to_string(), serde_json::json!(true));
     }
-    let mut req = reqwest::Client::new()
-        .post(&url)
-        .header("Content-Type", "application/json");
+    // no proxy from the environment: it would see the client key (REQ-SEC-012)
+    let client = match crate::runtime::health::loopback_client() {
+        Ok(c) => c,
+        Err(e) => {
+            fail(&tx, format!("cannot build the HTTP client: {e}"), "n/a").await;
+            return;
+        }
+    };
+    let mut req = client.post(&url).header("Content-Type", "application/json");
     if let Some(b) = bearer {
         req = req.header("Authorization", format!("Bearer {b}"));
     }
@@ -171,7 +177,7 @@ pub async fn strike(control_port: u16, bearer: Option<String>, payload: String, 
         Err(e) => {
             fail(
                 &tx,
-                format!("cannot reach saltnitor on port {control_port}: {e}"),
+                format!("cannot reach lazyllama on port {control_port}: {e}"),
                 "n/a",
             )
             .await;

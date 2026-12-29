@@ -196,7 +196,7 @@ Status meanings: `confirmed` — the defect is visible at the cited lines; `disp
 - **Status:** confirmed — the live router reports `status` as an object (`{"value": "unloaded", "args": […], "preset": "…", "failed": true, "exit_code": 10}`), so `m["status"].as_str()` is always `None`; none of the three checks can match and the resident fast path never fires.
 - **Probe (T0.6, `bd32_status_object_not_recognised`):** fake router reports A loaded in status-object form; Saltnitor `/v1/status` → `resident_models = []`.
 - **Observation (live system, corrected 2026-09-29, not a Saltnitor defect):** every router model shows `"failed": true, "exit_code": 10` right after the router starts, with no load attempted. Cause: an upstream llama.cpp bug at build b9105 — the `server_model_meta` initializer in `tools/server/server-models.cpp:340` omits the `loaded_info` field, so `DEFAULT_STOP_TIMEOUT` (10) lands in `exit_code` and `is_failed()` is true until the model is first loaded (`load()` resets it, line 482). Cosmetic: loads are not affected.
-- **Fixed by:**
+- **Fixed by:** T4.5 — `router_loaded` reads `status.value` through `runtime::router` (Appendix E); the legacy `"status": "loaded"` string is still read; the invented `loaded`/`state` fields are not. Tests: `status_object_router_reports_resident_models`, `captured_router_listings_parse_and_a_loaded_entry_is_ready`.
 
 ### BD-33 — `parse_params_b` misreads decimal sizes
 - **Evidence (c89f278):** `src/control_api.rs:435` — `name.to_uppercase().replace(['-', '_', '.'], " ")`

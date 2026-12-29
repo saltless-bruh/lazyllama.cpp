@@ -1,5 +1,5 @@
 use clap::Parser;
-use saltnitor::cli::{self, Cli};
+use lazyllama::cli::{self, Cli};
 
 #[tokio::main]
 async fn main() {

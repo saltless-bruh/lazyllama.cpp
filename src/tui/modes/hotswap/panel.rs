@@ -1,5 +1,4 @@
 //! Hot-swap deck (bottom deck, `bottom_tab_mode != 0`).
-use crate::tui::modes::tuner::panel::estimate_vram;
 use crate::tui::state::App;
 use ratatui::{
     Frame,
@@ -101,4 +100,50 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
         )
         .highlight_symbol("> ");
     f.render_stateful_widget(list, area, &mut app.hot_swap_state);
+}
+
+/// The deck's VRAM estimate from the model's name (heuristic).
+fn estimate_vram(model: &str, ctx: i32) -> Option<f64> {
+    let model_upper = model.to_uppercase();
+    let mut params = 0.0;
+    let mut param_found = false;
+
+    // Parse parameter count (e.g., "30B", "8B", "70B")
+    for word in model_upper
+        .replace("-", " ")
+        .replace("_", " ")
+        .split_whitespace()
+    {
+        if word.ends_with("B")
+            && let Ok(p) = word.trim_end_matches('B').parse::<f64>()
+        {
+            params = p;
+            param_found = true;
+            break;
+        }
+    }
+
+    if !param_found {
+        return None;
+    }
+
+    // Parse quantization bits
+    let mut bits = 16.0; // Default to fp16
+    if model_upper.contains("Q2") {
+        bits = 2.5;
+    } else if model_upper.contains("Q3") {
+        bits = 3.5;
+    } else if model_upper.contains("Q4") {
+        bits = 4.5;
+    } else if model_upper.contains("Q5") {
+        bits = 5.5;
+    } else if model_upper.contains("Q6") {
+        bits = 6.5;
+    } else if model_upper.contains("Q8") {
+        bits = 8.5;
+    }
+
+    let file_vram = params * (bits / 8.0);
+    let ctx_vram = (ctx as f64 / 1024.0) * 0.125; // Base context overhead
+    Some(file_vram + ctx_vram)
 }

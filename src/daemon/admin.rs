@@ -17,7 +17,7 @@ pub fn peer_allowed(peer_uid: u32, daemon_uid: u32) -> bool {
 /// REQ-SEC-010/AC2: the refusal message when the daemon would run as root unasked.
 pub fn root_refusal(euid: u32, allow_root: bool) -> Option<&'static str> {
     (euid == 0 && !allow_root).then_some(
-        "saltnitor: refusing to run the daemon as root; run it as a normal user (pass --allow-root to override)",
+        "lazyllama: refusing to run the daemon as root; run it as a normal user (pass --allow-root to override)",
     )
 }
 
@@ -123,6 +123,22 @@ pub struct ProfileInfo {
     pub est_ram_gb: Option<f64>,
 }
 
+impl ProfileInfo {
+    /// The rows of the profiles of `cfg`, by ID.
+    pub(super) fn all(cfg: &crate::config::ConfigV2) -> Vec<Self> {
+        cfg.profiles
+            .iter()
+            .map(|(id, p)| Self {
+                id: id.clone(),
+                model: p.model.to_string_lossy().into_owned(),
+                offload: cfg.legacy.offload_profiles.contains(id),
+                est_vram_gb: p.est_vram_gb,
+                est_ram_gb: p.est_ram_gb,
+            })
+            .collect()
+    }
+}
+
 pub struct AdminCtx {
     pub shared: Arc<Shared>,
     /// `None` only in tests that serve the admin routes without a runtime.
@@ -132,6 +148,10 @@ pub struct AdminCtx {
     pub upstream: super::actions::Upstream,
     pub settings: ClientSettings,
     pub profiles: Vec<ProfileInfo>,
+    /// `None` only in tests that serve the admin routes without a config.
+    pub reload: Option<Arc<super::reload::ReloadCtx>>,
+    /// The control API, for the oracle decision `profile apply` reports.
+    pub api: Option<Arc<crate::proxy::ControlApi>>,
 }
 
 /// The `/admin/*` routes, with their state applied (merged into the proxy router).
@@ -141,7 +161,9 @@ pub fn routes(ctx: Arc<AdminCtx>) -> Router {
         .route("/admin/profiles", get(profiles))
         .route("/admin/events", get(events))
         .route("/admin/runtime/{verb}", axum::routing::post(runtime_verb))
+        .route("/admin/config/reload", axum::routing::post(config_reload))
         .merge(super::actions::routes())
+        .merge(super::runtime_admin::routes())
         .with_state(ctx)
 }
 
@@ -166,6 +188,7 @@ async fn events(State(ctx): State<Arc<AdminCtx>>) -> axum::response::Response {
 async fn runtime_verb(
     State(ctx): State<Arc<AdminCtx>>,
     axum::extract::Path(verb): axum::extract::Path<String>,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     let Some(rt) = &ctx.runtime else {
@@ -175,11 +198,24 @@ async fn runtime_verb(
         )
         .into_response();
     };
+    // the body is optional and only `restart` reads it: a stop is never refused
+    let body = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+    let mark = body.get("stop_mark").filter(|m| !m.is_null());
+    let mark = mark.map(|m| m.as_str().map_or_else(|| m.to_string(), str::to_string));
+    super::detached::to_the_end(ctx.shared.clone(), run_verb(rt.clone(), verb, mark)).await
+}
+
+async fn run_verb(
+    rt: Arc<crate::runtime::Runtime>,
+    verb: String,
+    mark: Option<String>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
     let result = match verb.as_str() {
         "emergency-stop" => return Json(rt.emergency_stop().await).into_response(),
         "start" => rt.start().await,
         "stop" => rt.stop().await,
-        "restart" => rt.restart().await,
+        "restart" => rt.restart_since(mark.as_deref()).await,
         other => {
             return crate::error::ApiError::new(
                 crate::error::ErrorCode::EndpointNotSupported,
@@ -191,13 +227,49 @@ async fn runtime_verb(
     match result {
         Ok(()) => Json(serde_json::json!({ "ok": true, "verb": verb, "mode": rt.mode_name() }))
             .into_response(),
-        Err(e) => crate::error::ApiError::new(crate::error::ErrorCode::RuntimeStartFailed, e)
-            .into_response(),
+        Err(e) => {
+            let code = if e == crate::runtime::stop_mark::STOPPED_MEANWHILE {
+                crate::error::ErrorCode::ProcessChanged
+            } else {
+                crate::error::ErrorCode::RuntimeStartFailed
+            };
+            crate::error::ApiError::new(code, e).into_response()
+        }
     }
 }
 
+/// `POST /admin/config/reload` (REQ-CFG-011): the same path as SIGHUP.
+async fn config_reload(State(ctx): State<Arc<AdminCtx>>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let Some(reload) = &ctx.reload else {
+        return crate::error::ApiError::new(
+            crate::error::ErrorCode::EndpointNotSupported,
+            "this admin API has no config to reload",
+        )
+        .into_response();
+    };
+    match super::reload::reload_config(reload).await {
+        Ok(r) => Json(serde_json::json!({
+            "ok": true,
+            "revision": r.revision,
+            "pending_restart": r.pending_restart,
+        }))
+        .into_response(),
+        Err(e) => {
+            crate::error::ApiError::new(crate::error::ErrorCode::ConfigInvalid, e).into_response()
+        }
+    }
+}
+
+/// The profiles of the running config, so that a reload shows at once (REQ-CFG-011).
 async fn profiles(State(ctx): State<Arc<AdminCtx>>) -> Json<Vec<ProfileInfo>> {
-    Json(ctx.profiles.clone())
+    match &ctx.reload {
+        Some(reload) => {
+            let cfg: Arc<crate::config::ConfigV2> = reload.config().await;
+            Json(ProfileInfo::all(&cfg))
+        }
+        None => Json(ctx.profiles.clone()),
+    }
 }
 
 #[cfg(test)]

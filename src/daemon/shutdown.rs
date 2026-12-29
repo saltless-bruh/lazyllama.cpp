@@ -48,7 +48,7 @@ pub async fn drain_and_stop(
     paths: &RuntimePaths,
 ) {
     shared.stopping.store(true, Ordering::SeqCst);
-    shared.log("saltnitor: daemon stopping: no new connections; draining".to_string());
+    shared.log("lazyllama: daemon stopping: no new connections; draining".to_string());
     s.stop.send_replace(true);
     let grace = Duration::from_millis(SHUTDOWN_GRACE_MS);
     let drained = tokio::time::timeout(grace, async {
@@ -61,17 +61,33 @@ pub async fn drain_and_stop(
     .await;
     if drained.is_err() {
         shared.log(format!(
-            "saltnitor: requests still in flight after {SHUTDOWN_GRACE_MS} ms are aborted"
+            "lazyllama: requests still in flight after {SHUTDOWN_GRACE_MS} ms are aborted"
         ));
     }
-    if matches!(rt.mode, Mode::Managed { .. })
-        && let Err(e) = rt.stop().await
-    {
-        shared.log(format!("saltnitor: {e}"));
+    // at the same time, so that a runtime that ignores SIGTERM costs one grace period, not two
+    let main = async {
+        if matches!(rt.mode, Mode::Managed { .. })
+            && let Err(e) = rt.stop().await
+        {
+            shared.log(format!("lazyllama: {e}"));
+        }
+    };
+    let ((), stuck) = tokio::join!(main, shared.helpers.stop_all());
+    for (id, pid) in stuck {
+        shared.log(format!(
+            "lazyllama: the process tree of helper {id} (pid {pid}) did not stop"
+        ));
+    }
+    // after the stop, which cancels the waits: what is left is a config write or a step that ends
+    let changes = tokio::time::timeout(grace, shared.changes.done()).await;
+    if changes.is_err() {
+        shared.log(format!(
+            "lazyllama: a change still under way after {SHUTDOWN_GRACE_MS} ms is aborted"
+        ));
     }
     for f in [&paths.socket, &paths.token, &paths.dir.join("runtime.key")] {
         // ignored: the file may already be gone; nothing else can be done at exit
         let _ = std::fs::remove_file(f);
     }
-    shared.log("saltnitor: daemon stopped".to_string());
+    shared.log("lazyllama: daemon stopped".to_string());
 }

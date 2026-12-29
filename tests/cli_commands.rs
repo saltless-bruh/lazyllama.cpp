@@ -8,10 +8,21 @@ use std::path::Path;
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-const PROFILE: &str = "[profiles.A]\nmodel = \"a.gguf\"\nest_vram_gb = 1.0\nest_ram_gb = 1.0\n";
+/// A profile `A` with a model file on disk: the daemon lists only available profiles
+/// (REQ-PRX-014/AC1), and it owns this file because the config names no external router.
+fn profile() -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("a.gguf");
+    std::fs::write(&model, b"GGUF").unwrap();
+    std::mem::forget(dir); // lives as long as the test process; removed with /tmp
+    format!(
+        "[profiles.A]\nmodel = \"{}\"\nest_vram_gb = 1.0\nest_ram_gb = 1.0\n",
+        model.display()
+    )
+}
 
 fn cli(home: &Path, run: &Path, args: &[&str]) -> Output {
-    assert_cmd::Command::cargo_bin("saltnitor")
+    assert_cmd::Command::cargo_bin("lazyllama")
         .unwrap()
         .args(args)
         .env("HOME", home)
@@ -36,7 +47,7 @@ fn json(o: &Output) -> serde_json::Value {
 }
 
 async fn daemon() -> DaemonProc {
-    let d = DaemonProc::start_setsid(PROFILE);
+    let d = DaemonProc::start_setsid(&profile());
     assert_eq!(
         d.wait_healthz(Duration::from_secs(10)).await,
         200,
@@ -68,10 +79,10 @@ async fn status_json_reports_daemon_state() {
 fn status_offline_exits_3_prints_offline() {
     let home = common::ShortDir::new("ch");
     let run = common::ShortDir::new("cr");
-    std::fs::create_dir_all(home.0.join(".config/saltnitor")).unwrap();
+    std::fs::create_dir_all(home.0.join(".config/lazyllama")).unwrap();
     let port = common::free_control_port();
     std::fs::write(
-        home.0.join(".config/saltnitor/config.toml"),
+        home.0.join(".config/lazyllama/config.toml"),
         format!("control_port = {port}\n"),
     )
     .unwrap();
@@ -94,8 +105,8 @@ fn status_offline_exits_3_prints_offline() {
 async fn wrong_admin_token_exits_4() {
     let d = daemon().await;
     let other = common::ShortDir::new("cx");
-    std::fs::create_dir_all(other.0.join("saltnitor")).unwrap();
-    std::fs::write(other.0.join("saltnitor/admin.token"), "not-the-token").unwrap();
+    std::fs::create_dir_all(other.0.join("lazyllama")).unwrap();
+    std::fs::write(other.0.join("lazyllama/admin.token"), "not-the-token").unwrap();
     let o = cli(&d.home.0, &other.0, &["status"]);
     assert_eq!(
         o.status.code(),
@@ -117,6 +128,28 @@ async fn model_and_profile_lists() {
     assert_eq!(json(&p)[0]["id"], "A");
     let text = String::from_utf8_lossy(&on(&d, &["profile", "list"]).stdout).to_string();
     assert!(text.contains("A") && text.contains("a.gguf"), "{text}");
+}
+
+/// Verifies: REQ-CFG-006/AC2
+///
+/// The managed rig's profile `A` names a model file that does not exist.
+#[tokio::test]
+async fn status_and_profile_list_show_an_unavailable_profile() {
+    let m = start_managed("", &[]);
+    assert_eq!(m.d.wait_healthz(Duration::from_secs(10)).await, 200);
+    let status = String::from_utf8_lossy(&on(&m.d, &["status"]).stdout).to_string();
+    assert!(
+        status.contains("unavailable: A MODEL_NOT_FOUND: "),
+        "{status}"
+    );
+    let list = String::from_utf8_lossy(&on(&m.d, &["profile", "list"]).stdout).to_string();
+    let after_row = list.split_once("a.gguf").map_or("", |(_, rest)| rest);
+    assert!(
+        after_row.contains("unavailable: MODEL_NOT_FOUND: "),
+        "{list}"
+    );
+    let json_list = on(&m.d, &["profile", "list", "--json"]);
+    assert_eq!(json(&json_list)[0]["id"], "A");
 }
 
 /// Verifies: REQ-CLI-001/AC1, REQ-CLI-004/AC2
@@ -217,7 +250,7 @@ fn destructive_commands_never_prompt() {
     let run = common::ShortDir::new("pr");
     for args in [&["service", "stop"][..], &["process", "kill", "1"][..]] {
         let t = Instant::now();
-        let o = assert_cmd::Command::cargo_bin("saltnitor")
+        let o = assert_cmd::Command::cargo_bin("lazyllama")
             .unwrap()
             .args(args)
             .env("HOME", &home.0)
@@ -250,9 +283,9 @@ fn a_wedged_daemon_is_reported_offline_not_waited_on_forever() {
     let run = common::ShortDir::new("wr");
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); // accepts, never answers
     let port = silent.local_addr().unwrap().port();
-    std::fs::create_dir_all(home.0.join(".config/saltnitor")).unwrap();
+    std::fs::create_dir_all(home.0.join(".config/lazyllama")).unwrap();
     std::fs::write(
-        home.0.join(".config/saltnitor/config.toml"),
+        home.0.join(".config/lazyllama/config.toml"),
         format!("control_port = {port}\n"),
     )
     .unwrap();

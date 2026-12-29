@@ -2,6 +2,7 @@
 use super::error::ProcessError;
 use super::identity::{Identity, identity, open_pidfd, tgid};
 use super::table::ProcessInfo;
+use std::collections::BTreeMap;
 use std::os::fd::OwnedFd;
 
 /// What the operator selected: PID + identity snapshot + a pidfd when the kernel gives one.
@@ -81,6 +82,8 @@ pub struct Guard {
     pub own_uids: Vec<u32>,
     pub self_pid: u32,
     pub runtime_pids: Vec<u32>,
+    /// The processes of the helper trees, each with the id of its helper.
+    pub helper_pids: BTreeMap<u32, String>,
 }
 impl Guard {
     pub fn current(runtime_pids: Vec<u32>) -> Self {
@@ -97,6 +100,7 @@ impl Guard {
             own_uids,
             self_pid: std::process::id(),
             runtime_pids,
+            helper_pids: BTreeMap::new(),
         }
     }
 }
@@ -110,8 +114,14 @@ pub fn check(t: &Target, g: &Guard) -> Result<(), ProcessError> {
     }
     if leader == g.self_pid {
         return Err(ProcessError::Protected(
-            "saltnitor will not signal itself".into(),
+            "lazyllama will not signal itself".into(),
         ));
+    }
+    if let Some(id) = g.helper_pids.get(&leader) {
+        return Err(ProcessError::Protected(format!(
+            "PID {} belongs to helper {id:?}; Ctrl+K and `service stop` do not stop it, restart the daemon to restart it",
+            t.pid
+        )));
     }
     if g.runtime_pids.contains(&leader) {
         return Err(ProcessError::Protected(format!(

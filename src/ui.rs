@@ -10,9 +10,16 @@ pub(crate) mod tests {
 
     use super::{draw, process_bottom_line, process_row};
     use crate::app::App;
+    use crate::config::v2::Profile;
+    use crate::events::ViewReply;
+    use crate::model::views::TunerView;
     use crate::process::ProcessInfo;
+    use crate::runtime::capability::from_help;
+    use crate::runtime::tuner_controls::controls_of;
+    use crate::tui::state::Screen;
     use ratatui::widgets::ListState;
     use ratatui::{Terminal, backend::TestBackend};
+    use serde_json::json;
     use std::collections::HashMap;
 
     /// Fixed data; every host-dependent field is overwritten (history is read from XDG state in App::new).
@@ -55,7 +62,7 @@ pub(crate) mod tests {
         };
         let me = ProcessInfo {
             pid: 4300,
-            name: "saltnitor".into(),
+            name: "lazyllama".into(),
             memory_bytes: 100_000_000,
             gpu_memory_bytes: None,
             gpu_memory_reason: Some("not a GPU process".into()),
@@ -114,16 +121,139 @@ pub(crate) mod tests {
         insta::assert_snapshot!("deck_hot_swap", render(&mut app, 100, 30));
     }
 
-    /// Verifies: REQ-MIG-005/AC1, REQ-TUI-009/AC1, REQ-MIG-007/AC3
+    /// What the runtime of the fixture lists: no draft model, no MTP, no rope frequency base.
+    const HELP: &str = "
+-c,    --ctx-size N                     context
+-ngl,  --n-gpu-layers N                 layers
+-ot,   --override-tensor <pattern>      override
+-t,    --threads N                      threads
+-tb,   --threads-batch N                batch threads
+-b,    --batch-size N                   batch
+-ub,   --ubatch-size N                  ubatch
+       --mlock                          keep in RAM
+       --no-mmap                        do not map
+-fa,   --flash-attn [on|off|auto]       flash attention
+-ctk,  --cache-type-k TYPE              allowed values: f16, q8_0
+-ctv,  --cache-type-v TYPE              allowed values: f16, q8_0
+       --context-shift                  context shift
+       --rope-freq-scale N              frequency scale
+-np,   --parallel N                     slots
+-cb,   --cont-batching                  continuous batching
+       --no-cont-batching               one batch at a time
+       --jinja                          jinja
+       --models-preset PATH             preset
+       --models-max N                   models
+";
+
+    /// The daemon's tuner answer for `fixture()`'s first profile, made by the daemon's own
+    /// view code from `HELP`, so that it is a state the daemon can report.
+    pub(crate) fn tuner_view(read_only: Option<&str>) -> serde_json::Value {
+        let profile: Profile = toml::from_str(
+            "runtime = \"main\"\nmodel = \"/m/a.gguf\"\nngl = 33\nctx_size = 8192\n\
+             override_tensor = [\"exps=CPU\"]\ncache_type_k = \"q8_0\"\njinja = true\n",
+        )
+        .unwrap();
+        let caps = Ok(from_help(HELP, "version: 1 (abc)"));
+        json!(TunerView {
+            profile: Some("A_STD".into()),
+            profiles: vec!["A_STD".into(), "B".into()],
+            runtime: Some("main".into()),
+            read_only: read_only.map(str::to_string),
+            resident: Some(true),
+            resident_reason: None,
+            restarts_on_change: false,
+            controls: controls_of(&profile, &caps, &["/m/a.gguf".to_string()]),
+        })
+    }
+
+    /// `fixture()` on the F4 screen with the daemon's answer in place.
+    pub(crate) fn tuner_fixture(read_only: Option<&str>) -> App {
+        let mut app = fixture();
+        app.open_screen(Screen::Tuner);
+        app.apply_view(ViewReply::Tuner {
+            asked: Some("A_STD".into()),
+            result: Ok(tuner_view(read_only)),
+        });
+        app
+    }
+
+    /// Verifies: REQ-TUI-004/AC2, REQ-TUI-004/AC4, REQ-TUI-009/AC1, REQ-MIG-005/AC1
     #[test]
     fn tuner_pages() {
-        for page in 0..3 {
-            let mut app = fixture();
-            app.show_tuner = true;
-            app.tuner_page = page;
+        for page in 0..4 {
+            let mut app = tuner_fixture(None);
+            app.panels.tuner.page = page;
             let name = format!("tuner_page_{}", page + 1);
             insta::assert_snapshot!(name.as_str(), render(&mut app, 100, 30));
         }
+    }
+
+    /// Verifies: REQ-TUI-004/AC3, REQ-TUI-009/AC1
+    #[test]
+    fn tuner_read_only() {
+        let why = "read-only: a v1 config; run `lazyllama config migrate` first";
+        let mut app = tuner_fixture(Some(why));
+        insta::assert_snapshot!(render(&mut app, 100, 30));
+    }
+
+    /// Verifies: REQ-TUI-003/AC1, REQ-TUI-009/AC1
+    #[test]
+    fn f2_runtime() {
+        let mut app = fixture();
+        app.open_screen(Screen::Runtime);
+        let fingerprint = json!({
+            "branch": "perf", "branch_source": "source tree",
+            "commit": "8cef8201a", "commit_source": "--version",
+            "binary_sha256": "3f1c9a", "binary_sha256_source": "file",
+            "cuda_version": null, "cuda_source": "nvcc not found",
+            "build": "9105 (8cef8201a)",
+        });
+        app.apply_view(ViewReply::Runtimes(Ok(json!({
+            "health": "healthy",
+            "runtimes": [{
+                "id": "main", "type": "llama.cpp", "server": "/opt/llama/llama-server",
+                "active": true, "fingerprint": fingerprint,
+                "capabilities": {
+                    "jinja": { "present": true }, "native_router": { "present": true },
+                    "mtp": { "present": false },
+                },
+                "running_build": {
+                    "server": "/opt/llama/old/llama-server", "binary_sha256": "aa01",
+                    "commit": null, "differs_from_configured": true,
+                    "binary_sha256_source": "file", "commit_source": "no git tree",
+                },
+            }, {
+                "id": "next", "type": "llama.cpp", "server": "/nope/llama-server",
+                "active": false, "fingerprint": null, "capabilities": null,
+                "reason": "cannot read /nope/llama-server", "running_build": null,
+            }],
+        }))));
+        insta::assert_snapshot!(render(&mut app, 100, 30));
+    }
+
+    /// Verifies: REQ-TUI-003/AC1, REQ-TUI-009/AC1
+    #[test]
+    fn f3_models() {
+        let mut app = fixture();
+        app.open_screen(Screen::Models);
+        let verdict = json!({
+            "ok": true, "need_vram_gb": 6.5, "total_vram_gb": 12.0, "need_ram_gb": 0.0,
+            "total_ram_gb": 32.0, "reserve_vram_gb": 0.8, "reserve_ram_gb": 1.0,
+        });
+        app.apply_view(ViewReply::Models(Ok(json!([
+            {
+                "id": "A_STD", "runtime": "main", "model": "/m/a.gguf", "serve": true,
+                "available": true, "code": null, "reason": null,
+                "oracle": verdict, "oracle_note": null,
+            },
+            {
+                "id": "B", "runtime": "main", "model": "/m/b.gguf", "serve": false,
+                "available": false, "code": "MODEL_FILE_MISSING",
+                "reason": "model file /m/b.gguf does not exist",
+                "oracle": null, "oracle_note": "not in the control API's table",
+            },
+        ]))));
+        insta::assert_snapshot!(render(&mut app, 100, 30));
     }
 
     /// Verifies: REQ-MIG-005/AC1, REQ-TUI-009/AC1, REQ-MIG-007/AC3

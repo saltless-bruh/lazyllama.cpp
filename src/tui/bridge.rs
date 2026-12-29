@@ -33,7 +33,9 @@ pub fn to_event(w: WireEvent) -> Option<Event> {
         WireEvent::Log { line } => Event::LogLine(line),
         WireEvent::Models { ids } => Event::ModelsFetched(ids),
         WireEvent::PortAudit { text } => Event::PortAudit(text),
-        WireEvent::ActiveModel { profile } => Event::ActiveModelSet(profile),
+        WireEvent::ActiveModel { profile } => {
+            profile.map_or(Event::ActiveModelCleared, Event::ActiveModelSet)
+        }
         WireEvent::Error { source, message } => Event::Error { source, message },
         WireEvent::Lagged { dropped } => Event::LogLine(format!(
             ">>> EVENTS: {dropped} daemon events skipped (this client fell behind)"
@@ -113,6 +115,34 @@ mod tests {
         ));
         assert!(matches!(&events[1], Event::LogLine(l) if l == ">>> hi"));
         assert!(matches!(&events[2], Event::ActiveModelSet(p) if p == "A"));
+    }
+
+    /// Verifies: REQ-TUI-001/AC2
+    #[tokio::test]
+    async fn bridge_says_that_a_daemon_which_accepts_did_not_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().display().to_string();
+        let paths =
+            RuntimePaths::from_env(&|k| (k == "XDG_RUNTIME_DIR").then(|| runtime.clone())).unwrap();
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        let listener = tokio::net::UnixListener::bind(&paths.socket).unwrap();
+        let silent = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((c, _)) = listener.accept().await {
+                held.push(c);
+            }
+        });
+        let (tx, mut rx) = mpsc::channel(8);
+        let h = tokio::spawn(run(Some(paths), 1, tx, ClientSlot::default()));
+        let ev = tokio::time::timeout(Duration::from_secs(60), rx.recv())
+            .await
+            .unwrap();
+        h.abort();
+        silent.abort();
+        let Some(Event::Offline(tried)) = ev else {
+            panic!("expected Offline, got {ev:?}");
+        };
+        assert!(tried[0].contains("did not answer within 10 s"), "{tried:?}");
     }
 
     /// Verifies: REQ-TUI-001/AC2

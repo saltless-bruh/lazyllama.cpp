@@ -98,7 +98,7 @@ async fn sigkill_tui_mid_stream() {
             pixel_height: 0,
         })
         .unwrap();
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_saltnitor"));
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_lazyllama"));
     cmd.arg("tui");
     cmd.env("HOME", &m.d.home.0);
     cmd.env("XDG_RUNTIME_DIR", m.d.runtime_dir());
@@ -117,7 +117,7 @@ async fn sigkill_cli_mid_command() {
     let (m, before, pids) = ready().await;
     let (r, first) = open_stream(&m).await;
     for i in 0..20u64 {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_saltnitor"))
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_lazyllama"))
             .args(["process", "list", "--json"])
             .env("HOME", &m.d.home.0)
             .env("XDG_RUNTIME_DIR", m.d.runtime_dir())
@@ -139,7 +139,7 @@ async fn sigkill_cli_mid_command() {
 async fn sigkill_admin_events_reader() {
     let (m, before, pids) = ready().await;
     let (r, first) = open_stream(&m).await;
-    let sock = m.d.runtime_dir().join("saltnitor/saltnitor.sock");
+    let sock = m.d.runtime_dir().join("lazyllama/lazyllama.sock");
     // A separate process holding /admin/events open over the socket, reading forever.
     let script = "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\n\
                   s.sendall(b'GET /admin/events HTTP/1.1\\r\\nHost: s\\r\\n\\r\\n')\n\

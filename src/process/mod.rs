@@ -10,7 +10,7 @@ mod target;
 
 pub use error::{Outcome, ProcessError};
 pub use identity::{Identity, classify_pidfd_errno, identity, open_pidfd, tgid};
-pub use runtime_tree::runtime_tree;
+pub use runtime_tree::{own_descendants, runtime_tree, tree_of};
 pub use signal::{
     describe_kill, describe_terminate, kill, kill_guarded, terminate, terminate_guarded,
 };

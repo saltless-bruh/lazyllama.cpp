@@ -1,5 +1,6 @@
 //! Config validation and diagnostics: `ConfigError`, TOML error shaping, key suggestions.
 
+use super::found;
 use super::loader::{Env, expand_path};
 use super::schema::{ConfigV1, SCHEMA_VERSION};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,21 @@ pub struct ConfigError {
     pub expected: String,
     pub found: String,
     pub hint: Option<String>,
+}
+
+impl ConfigError {
+    /// A semantic error with no source span (the key is named instead).
+    pub(crate) fn at(file: &Path, key: &str, expected: &str, found: impl Into<String>) -> Self {
+        Self {
+            file: file.to_path_buf(),
+            line: None,
+            col: None,
+            key: key.into(),
+            expected: expected.into(),
+            found: found.into(),
+            hint: None,
+        }
+    }
 }
 
 fn line_col_suffix(line: &Option<usize>, col: &Option<usize>) -> String {
@@ -57,7 +73,11 @@ pub(crate) fn validate(cfg: &mut ConfigV1, file: &Path, env: Env) -> Result<(), 
     if let Some(rb) = &cfg.router_base
         && !(rb.starts_with("http://") || rb.starts_with("https://"))
     {
-        return Err(err("router_base", "an http(s) URL", format!("{rb:?}")));
+        return Err(err(
+            "router_base",
+            "an http(s) URL",
+            found::text("router_base", rb),
+        ));
     }
     let base = file.parent().unwrap_or_else(|| Path::new("."));
     if let Some(p) = cfg.router_ini.take() {
@@ -85,7 +105,7 @@ pub(crate) fn validate(cfg: &mut ConfigV1, file: &Path, env: Env) -> Result<(), 
         return Err(err(
             "preload_profile",
             "the id of a profile in [profiles]",
-            format!("{p:?}"),
+            found::text("preload_profile", p),
         ));
     }
     if let Some(p) = cfg.control_token_file.take() {
@@ -97,6 +117,16 @@ pub(crate) fn validate(cfg: &mut ConfigV1, file: &Path, env: Env) -> Result<(), 
     Ok(())
 }
 
+/// The name of an environment variable, said when it has the form of one.
+pub(super) fn shown_variable(name: &str) -> &str {
+    let plain = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+    if name.chars().all(plain) {
+        name
+    } else {
+        "(name not shown)"
+    }
+}
+
 pub(crate) fn toml_error(file: &Path, text: &str, key: &str, e: &toml::de::Error) -> ConfigError {
     let (line, col) = match e.span() {
         Some(s) => {
@@ -105,15 +135,7 @@ pub(crate) fn toml_error(file: &Path, text: &str, key: &str, e: &toml::de::Error
         }
         None => (None, None),
     };
-    let (key, expected, mut found, hint) = humanize(key, e.message());
-    if is_secret_key(&key) && !found.starts_with("unknown key") {
-        // INV-16: serde echoes the offending value ("integer `12345`"); for a secret keep the type only.
-        found = found
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_string();
-    }
+    let (key, expected, found, hint) = humanize(key, e.message());
     ConfigError {
         file: file.to_path_buf(),
         line,
@@ -125,20 +147,11 @@ pub(crate) fn toml_error(file: &Path, text: &str, key: &str, e: &toml::de::Error
     }
 }
 
-fn line_col(text: &str, offset: usize) -> (usize, usize) {
+pub(super) fn line_col(text: &str, offset: usize) -> (usize, usize) {
     let before = &text[..offset.min(text.len())];
     let line = before.matches('\n').count() + 1;
     let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
     (line, col)
-}
-
-/// Keys whose values are credentials (or name where one lives): diagnostics never print their values.
-fn is_secret_key(key: &str) -> bool {
-    let leaf = key.rsplit('.').next().unwrap_or(key);
-    matches!(leaf, "control_token" | "infer_bearer" | "control_token_env")
-        || leaf.ends_with("_token")
-        || leaf.ends_with("_bearer")
-        || leaf.ends_with("_key")
 }
 
 /// Turn serde's wording into the REQ-CFG-003/AC2 shape: (key, expected, found, hint).
@@ -181,9 +194,15 @@ fn humanize(key: &str, msg: &str) -> (String, String, String, Option<String>) {
         return (
             key.to_string(),
             type_name(expected),
-            found.to_string(),
+            found::serde(key, found),
             None,
         );
+    }
+    if let Some(rest) = msg.strip_prefix("unknown variant `")
+        && let Some((variant, expected)) = rest.rsplit_once("`, expected ")
+    {
+        let found = found::text(key, variant);
+        return (key.to_string(), expected.to_string(), found, None);
     }
     if let Some(rest) = msg.strip_prefix("invalid value: ")
         && let Some((found, expected)) = rest.rsplit_once(", expected ")
@@ -191,7 +210,7 @@ fn humanize(key: &str, msg: &str) -> (String, String, String, Option<String>) {
         return (
             key.to_string(),
             expected.to_string(),
-            found.to_string(),
+            found::serde(key, found),
             None,
         );
     }
@@ -224,7 +243,7 @@ fn join(path: &str, field: &str) -> String {
     }
 }
 
-fn closest(field: &str, known: &[String]) -> Option<String> {
+pub(crate) fn closest(field: &str, known: &[String]) -> Option<String> {
     known
         .iter()
         .map(|k| (edit_distance(field, k), k))
@@ -264,12 +283,12 @@ mod tests {
     /// Verifies: REQ-CFG-003/AC2
     #[test]
     fn type_error_reports_file_line_col_key_expected_found() {
-        let text = "port = 8080\n[profiles.qwen36]\nmodel = \"m.gguf\"\nest_vram_gb = \"9gb\"\n";
+        let text = "port = 8080\n[profiles.big-moe]\nmodel = \"m.gguf\"\nest_vram_gb = \"9gb\"\n";
         let e = parse(text, Path::new("config.toml"), &env(&[])).unwrap_err();
         let s = e.to_string();
         assert!(s.starts_with("config.toml:4:"), "line is required: {s}");
         assert!(
-            s.ends_with(": profiles.qwen36.est_vram_gb: expected float, found string \"9gb\""),
+            s.ends_with(": profiles.big-moe.est_vram_gb: expected float, found string \"9gb\""),
             "{s}"
         );
         assert!(e.col.is_some(), "column is required (REQ-CFG-003/AC2)");

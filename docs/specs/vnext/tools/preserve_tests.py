@@ -39,7 +39,7 @@ Normalization (what is allowed to change)
   - module paths: in `a::b::Name`, every segment that is a module is dropped, so a path keeps
     only its type/item part. A segment is a module when it is `crate`, `super`, `self`, or an
     identifier starting with a lowercase letter or `_` that is not a primitive type (`u32`,
-    `str`, …). `crate::ui::render(x)` -> `render(x)`, `saltnitor::control_api::Oracle::new()`
+    `str`, …). `crate::ui::render(x)` -> `render(x)`, `lazyllama::control_api::Oracle::new()`
     -> `Oracle::new()`, `crate::tui::render(x)` -> `render(x)`; `String::new()` stays as is.
     Attributes are not path-normalized (except `proptest_config`, which is).
   - a trailing comma before `)`, `]` or `}`.

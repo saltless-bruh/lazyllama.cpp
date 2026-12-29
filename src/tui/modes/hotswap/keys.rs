@@ -38,13 +38,18 @@ pub fn on_key(app: &mut App, key: &KeyEvent) -> Option<Action> {
     None
 }
 
-/// Enter: lock the chosen model into the UI state (v0.2.0 `main.rs` key arm); the warm-load
-/// request is `dispatch`'s job.
+/// Enter: pick the selected model. The swap reloads the model, so it waits for confirmation
+/// (REQ-TUI-013); the UI state follows only then (`lock_selection`).
 fn choose(app: &mut App) -> Option<Action> {
     let i = app.hot_swap_state.selected()?;
     let chosen_model = app.available_models.get(i).cloned()?;
     app.console_focused = false;
+    Some(Action::HotSwap(chosen_model))
+}
 
+/// Lock the confirmed model into the UI state (v0.2.0 `main.rs` key arm); the warm-load
+/// request is `dispatch`'s job.
+pub fn lock_selection(app: &mut App, chosen_model: &str) {
     // 1. Calculate NGL
     let mut auto_ngl = 99;
     let model_upper = chosen_model.to_uppercase();
@@ -63,11 +68,10 @@ fn choose(app: &mut App) -> Option<Action> {
 
     // 2. Lock State
     app.current_ngl = auto_ngl;
-    app.active_model = chosen_model.clone();
+    app.active_model = chosen_model.to_string();
     app.console_input = format!(
         r#"{{"model": "{}", "messages": [{{"role": "user", "content": "ping"}}]}}"#,
         chosen_model
     );
     app.console_cursor = app.console_input.chars().count();
-    Some(Action::HotSwap(chosen_model))
 }

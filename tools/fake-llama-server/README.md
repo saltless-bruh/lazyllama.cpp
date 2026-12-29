@@ -17,6 +17,21 @@ From other crates' tests: run `cargo build -p fake-llama-server` first, then use
     FAKE_RECORD=path/to/events.jsonl      append argv/env/request/disconnect/crash events
     FAKE_HELP_FIXTURE / FAKE_VERSION_FIXTURE   text printed for --help / --version
 
+Sidecar files (T4.0): a runtime that starts with a hermetic environment loses `FAKE_*`. When a variable is
+unset, the binary uses `<its own path>.<suffix>` if that file exists: `.scenario.toml`, `.help.txt`,
+`.version.txt`, `.record.jsonl` (create it empty; it is appended to) and `.start_delay_ms` (the value of
+`FAKE_START_DELAY_MS`). If the file beside the binary is missing, the same name without the binary's prefix
+(`scenario.toml`, `help.txt`, ...) in the working directory is used: the daemon's runtime inherits its
+directory. A variable always wins.
+`--no-models-autoload` on the command line (or `no_autoload = true` in the scenario) makes a chat request for a
+model that is not loaded fail with 400 and record `autoload_refused {model}`; `/models/load` still loads. A `[[models]]` entry with `never_loads = true` accepts `/models/load` and then
+reports `loading` for ever (a hung load). The
+default `--help` lists `--models-preset` and `--models-max` (a router), not `--no-models-autoload`: the help
+fixtures under `tests/fixtures/runtimes/` list all three.
+`argv` and `env` records carry the fake's `pid`, so a record file shared by several processes can be
+told apart. `POST /v1/embeddings` and `POST /v1/rerank` answer a small fixed JSON body by default, or the
+body of a `status` route in the scenario; every request is recorded.
+
 Prints `FAKE_LISTENING <addr>` on stdout once bound (`--port 0` picks a free port).
 Exit codes: 1 OOM rule or bind failure · 2 bad scenario/record/fixture file · 101 `crash_after`.
 Only env vars starting with LLAMA_, GGML_, CUDA_, HIP_, FAKE_ are recorded; the
@@ -33,6 +48,11 @@ Authorization header value is never recorded.
     kind = "chunks"            # status | chunks | raw_chunks | hang_before_headers | crash_after | malformed
     items = ["a", "b"]
     delay_ms = 200
+
+The top-level `hold_stream_until = "PATH"` (off by default) makes a `chunks` stream, and the
+default chat stream, hold back its last piece (for a chat, `[DONE]`) until that file exists. A test
+then decides when the stream ends; a client that goes away ends the wait. A `crash_after` stream is
+held the same way before its last piece.
 
 `raw_chunks` streams the `items` byte pieces verbatim (no SSE wrapping): the first at once, then
 `delay_ms` before each later one. Optional `code` (default 200), `content_type` (default

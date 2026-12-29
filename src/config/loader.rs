@@ -1,37 +1,51 @@
 //! Config loading: path resolution, TOML parsing entry points, path expansion, secrets.
 
-use super::schema::{ConfigV1, Loaded, Source};
+use super::found;
+use super::migrate::{self, RouterIni};
+use super::profile_files::read_profile_files;
+use super::schema::{ConfigV1, Loaded, SCHEMA_VERSION_V2, SchemaVersion, Source};
+use super::schema_v2::ConfigV2;
 use super::validation::{ConfigError, toml_error, validate};
+use super::validation_v2::{IdEntry, check_ids, expand_paths, validate_v2};
 use std::path::{Path, PathBuf};
 
 /// Environment lookup, injected so tests never touch the process environment.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// `--config` wins; else `$XDG_CONFIG_HOME/saltnitor/config.toml`; else `~/.config/…`.
+/// `--config` wins; else `$XDG_CONFIG_HOME/lazyllama/config.toml`; else `~/.config/…`.
 /// `SUDO_USER` is deliberately ignored (REQ-CFG-001/AC3).
 pub fn resolve_path(flag: Option<&Path>, env: Env) -> (PathBuf, Source) {
     if let Some(p) = flag {
         return (p.to_path_buf(), Source::Flag);
     }
     if let Some(x) = env("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
-        return (PathBuf::from(x).join("saltnitor/config.toml"), Source::Xdg);
+        return (PathBuf::from(x).join("lazyllama/config.toml"), Source::Xdg);
     }
     let home = env("HOME").unwrap_or_default();
     (
-        PathBuf::from(home).join(".config/saltnitor/config.toml"),
+        PathBuf::from(home).join(".config/lazyllama/config.toml"),
         Source::Home,
     )
 }
 
 pub fn load(flag: Option<&Path>, env: Env) -> Result<Loaded, ConfigError> {
     let (path, source) = resolve_path(flag, env);
-    let mut notes = vec![format!("config: {} ({})", path.display(), source.label())];
+    let mut notes = Vec::new();
+    let path = match source {
+        Source::Flag => path,
+        _ => super::legacy::readable(path, "config", &mut notes),
+    };
+    notes.insert(
+        0,
+        format!("config: {} ({})", path.display(), source.label()),
+    );
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && source != Source::Flag => {
             notes.push("config: no file found; starting with documented defaults".to_string());
             return Ok(Loaded {
-                config: ConfigV1::default(),
+                config: ConfigV2::default(),
+                version: SchemaVersion::V2,
                 path,
                 source: Source::Defaults,
                 notes,
@@ -49,16 +63,131 @@ pub fn load(flag: Option<&Path>, env: Env) -> Result<Loaded, ConfigError> {
             });
         }
     };
-    let config = parse(&text, &path, env)?;
-    if config.schema_version.is_none() {
-        notes.push("config: schema_version absent; treated as v1".to_string());
-    }
+    let (config, version) = parse_any(&text, &path, env, &mut notes)?;
     Ok(Loaded {
         config,
+        version,
         path,
         source,
         notes,
     })
+}
+
+/// Pick the schema from `schema_version` (REQ-CFG-005): absent or 1 is v1, 2 is v2, anything
+/// else is `CONFIG_INVALID`. Both load into `ConfigV2`; a v1 file converts in memory only.
+fn parse_any(
+    text: &str,
+    file: &Path,
+    env: Env,
+    notes: &mut Vec<String>,
+) -> Result<(ConfigV2, SchemaVersion), ConfigError> {
+    let doc: toml::Table = toml::from_str(text).map_err(|e| toml_error(file, text, "", &e))?;
+    match doc.get("schema_version").and_then(toml::Value::as_integer) {
+        Some(v) if v == i64::from(SCHEMA_VERSION_V2) => {
+            Ok((load_v2(text, file, env)?, SchemaVersion::V2))
+        }
+        Some(v) if v != 1 => Err(ConfigError::at(
+            file,
+            "schema_version",
+            "1 or 2",
+            v.to_string(),
+        )),
+        _ => {
+            let v1 = parse(text, file, env)?;
+            if v1.schema_version.is_none() {
+                notes.push(
+                    "config: schema_version absent; treated as v1 (deprecated; run `lazyllama config migrate`)"
+                        .to_string(),
+                );
+            }
+            let v2 = to_v2_in_memory(&v1, file, notes).map_err(|e| found::locate(e, text))?;
+            Ok((v2, SchemaVersion::V1))
+        }
+    }
+}
+
+/// The in-memory conversion of a v1 file (REQ-MIG-007/AC7): the same mapping `config migrate`
+/// writes. The router INI is read here, never written; one that cannot be read is a note and
+/// leaves zero router profiles, so an external-mode install still starts.
+fn to_v2_in_memory(
+    v1: &ConfigV1,
+    file: &Path,
+    notes: &mut Vec<String>,
+) -> Result<ConfigV2, ConfigError> {
+    let ini_text = v1
+        .router_ini
+        .as_deref()
+        .map(|p| (p, std::fs::read_to_string(p)));
+    let ri = match &ini_text {
+        Some((p, Ok(text))) => Some(RouterIni {
+            text,
+            path: Path::new(p),
+        }),
+        Some((p, Err(e))) => {
+            notes.push(format!(
+                "router_ini: cannot read {p}: {e}; no router profiles were read from it"
+            ));
+            None
+        }
+        None => None,
+    };
+    let (cfg, mut migrate_notes) = migrate::to_v2_lenient(v1, file, ri)?;
+    notes.append(&mut migrate_notes);
+    Ok(cfg)
+}
+
+fn parse_v2_raw(text: &str, file: &Path) -> Result<ConfigV2, ConfigError> {
+    let de = toml::de::Deserializer::parse(text).map_err(|e| toml_error(file, text, "", &e))?;
+    serde_path_to_error::deserialize(de).map_err(|e| {
+        let key = match e.path().to_string() {
+            p if p == "." => String::new(),
+            p => p,
+        };
+        toml_error(file, text, &key, e.inner())
+    })
+}
+
+/// Parse and validate v2 text. Inline profiles only; `load` also reads `profiles/*.toml`.
+pub fn parse_v2(text: &str, file: &Path, env: Env) -> Result<ConfigV2, ConfigError> {
+    let mut cfg = parse_v2_raw(text, file)?;
+    expand_paths(&mut cfg, file, env)
+        .and_then(|()| validate_v2(&cfg, file))
+        .map_err(|e| found::locate(e, text))?;
+    Ok(cfg)
+}
+
+pub(crate) fn load_v2(text: &str, file: &Path, env: Env) -> Result<ConfigV2, ConfigError> {
+    let mut cfg = parse_v2_raw(text, file)?;
+    let files = read_profile_files(file)?;
+    let name = file
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let entries: Vec<IdEntry> = cfg
+        .profiles
+        .keys()
+        .map(|id| IdEntry {
+            section: "profiles",
+            id: id.clone(),
+            location: format!("{name} [profiles.{id}]"),
+        })
+        .chain(files.iter().map(|f| IdEntry {
+            section: "profiles",
+            id: f.id.clone(),
+            location: f.location.clone(),
+        }))
+        .chain(cfg.helpers.keys().map(|id| IdEntry {
+            section: "helpers",
+            id: id.clone(),
+            location: format!("{name} [helpers.{id}]"),
+        }))
+        .collect();
+    check_ids(file, &entries).map_err(|e| found::locate(e, text))?;
+    cfg.profiles
+        .extend(files.into_iter().map(|f| (f.id, f.profile)));
+    expand_paths(&mut cfg, file, env)
+        .and_then(|()| validate_v2(&cfg, file))
+        .map_err(|e| found::locate(e, text))?;
+    Ok(cfg)
 }
 
 pub fn parse(text: &str, file: &Path, env: Env) -> Result<ConfigV1, ConfigError> {
@@ -70,7 +199,7 @@ pub fn parse(text: &str, file: &Path, env: Env) -> Result<ConfigV1, ConfigError>
         };
         toml_error(file, text, &key, e.inner())
     })?;
-    validate(&mut cfg, file, env)?;
+    validate(&mut cfg, file, env).map_err(|e| found::locate(e, text))?;
     Ok(cfg)
 }
 
@@ -137,79 +266,10 @@ pub fn validate_key_file(
     Ok(())
 }
 
-/// Exactly one of `control_token` (deprecated literal), `control_token_env`, `control_token_file`.
-pub fn resolve_control_token(
-    cfg: &ConfigV1,
-    config_file: &Path,
-    env: Env,
-    notes: &mut Vec<String>,
-) -> Result<Option<String>, ConfigError> {
-    let err = |key: &str, expected: &str, found: String| ConfigError {
-        file: config_file.to_path_buf(),
-        line: None,
-        col: None,
-        key: key.into(),
-        expected: expected.into(),
-        found,
-        hint: None,
-    };
-    let set = [
-        cfg.control_token.is_some(),
-        cfg.control_token_env.is_some(),
-        cfg.control_token_file.is_some(),
-    ]
-    .iter()
-    .filter(|b| **b)
-    .count();
-    if set > 1 {
-        return Err(err(
-            "control_token",
-            "exactly one of control_token, control_token_env, control_token_file",
-            format!("{set} set"),
-        ));
-    }
-    if let Some(t) = &cfg.control_token {
-        notes.push("control_token: a literal secret in config.toml is deprecated; use control_token_env or control_token_file (REQ-SEC-003)".to_string());
-        return Ok(Some(t.clone()));
-    }
-    if let Some(name) = &cfg.control_token_env {
-        let v = env(name).filter(|v| !v.is_empty()).ok_or_else(|| {
-            err(
-                "control_token_env",
-                "an environment variable with a value",
-                format!("{name} is unset or empty"),
-            )
-        })?;
-        return Ok(Some(v));
-    }
-    if let Some(path) = &cfg.control_token_file {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(path)
-            .map_err(|e| err("control_token_file", "a readable file", e.to_string()))?;
-        let my_uid = rustix::process::geteuid().as_raw();
-        validate_key_file(meta.is_file(), meta.mode(), meta.uid(), my_uid)
-            .map_err(|m| err("control_token_file", "a private key file", m))?;
-        let v = std::fs::read_to_string(path)
-            .map_err(|e| err("control_token_file", "a readable file", e.to_string()))?;
-        let v = v.trim_end_matches(['\n', '\r']).to_string();
-        if v.is_empty() {
-            return Err(err(
-                "control_token_file",
-                "a non-empty token",
-                "empty file".to_string(),
-            ));
-        }
-        return Ok(Some(v));
-    }
-    Ok(None)
-}
-
 /// The bearer the TUI sends on its own HTTP calls, from the env var named by `client_key_env`
 /// (REQ-SEC-013). Never a literal, never logged. (Moved here from `main.rs`, T1.6.)
-pub fn client_bearer(env_name: Option<&str>) -> Option<String> {
-    env_name
-        .and_then(|n| std::env::var(n).ok())
-        .filter(|v| !v.is_empty())
+pub fn client_bearer(env_name: Option<&str>, env: Env, notes: &mut Vec<String>) -> Option<String> {
+    super::legacy::env_value(env_name?, env, notes)
 }
 
 #[cfg(test)]
@@ -267,13 +327,13 @@ mod tests {
         );
         assert_eq!(
             resolve_path(None, &e),
-            (PathBuf::from("/xdg/saltnitor/config.toml"), Source::Xdg)
+            (PathBuf::from("/xdg/lazyllama/config.toml"), Source::Xdg)
         );
         let e2 = env(&[("HOME", "/me"), ("SUDO_USER", "root")]);
         assert_eq!(
             resolve_path(None, &e2),
             (
-                PathBuf::from("/me/.config/saltnitor/config.toml"),
+                PathBuf::from("/me/.config/lazyllama/config.toml"),
                 Source::Home
             )
         );
@@ -286,7 +346,7 @@ mod tests {
         let home = dir.path().to_string_lossy().into_owned();
         let l = load(None, &env(&[("HOME", &home)])).unwrap();
         assert_eq!(l.source, Source::Defaults);
-        assert_eq!(l.config, ConfigV1::default());
+        assert_eq!(l.config, ConfigV2::default());
         assert!(
             l.notes[0].contains(&home),
             "resolved path is logged: {:?}",
@@ -303,16 +363,46 @@ mod tests {
         assert_eq!(e.expected, "a readable config file");
     }
 
+    /// Verifies: REQ-MIG-008/AC1
+    #[test]
+    fn old_config_location_loads_read_only_when_the_new_one_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_string_lossy().into_owned();
+        let old = dir.path().join(".config/saltnitor/config.toml"); // invariants: allow old-name — REQ-MIG-008 fallback test
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, "port = 8181\n").unwrap();
+        let before = std::fs::read(&old).unwrap();
+        let l = load(None, &env(&[("HOME", &home)])).unwrap();
+        assert_eq!(l.path, old);
+        assert_eq!(l.config.upstream.port, 8181);
+        assert!(
+            l.notes
+                .iter()
+                .any(|n| n.contains("REQ-MIG-008") && n.contains("lazyllama"))
+        );
+        assert_eq!(std::fs::read(&old).unwrap(), before);
+        assert!(!dir.path().join(".config/lazyllama").exists());
+        let new = dir.path().join(".config/lazyllama/config.toml");
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::write(&new, "port = 8282\n").unwrap();
+        let l = load(None, &env(&[("HOME", &home)])).unwrap();
+        assert_eq!((l.path, l.config.upstream.port), (new, 8282));
+    }
+
     /// Verifies: REQ-SEC-013/AC1
     #[test]
     fn client_bearer_comes_only_from_the_named_env_var() {
-        // SAFETY (test): single-threaded access to this unique variable name.
-        unsafe { std::env::set_var("SALTNITOR_T16_KEY", "k-from-env") };
+        let e = env(&[("LAZYLLAMA_T16_KEY", "k-from-env")]);
+        let mut notes = Vec::new();
         assert_eq!(
-            client_bearer(Some("SALTNITOR_T16_KEY")).as_deref(),
+            client_bearer(Some("LAZYLLAMA_T16_KEY"), &e, &mut notes).as_deref(),
             Some("k-from-env")
         );
-        assert_eq!(client_bearer(Some("SALTNITOR_T16_MISSING")), None);
-        assert_eq!(client_bearer(None), None);
+        assert_eq!(
+            client_bearer(Some("LAZYLLAMA_T16_MISSING"), &e, &mut notes),
+            None
+        );
+        assert_eq!(client_bearer(None, &e, &mut notes), None);
+        assert!(notes.is_empty());
     }
 }

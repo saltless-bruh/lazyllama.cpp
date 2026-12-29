@@ -190,7 +190,7 @@ gate_g1() {
   add_row 6 "Tests not weakened" MANUAL "operator approves the row-6a list in evidence/G1.md (CR-8)"
   run_row 7 "Traceability" python3 "$TOOLS/spec_lint.py" --tests --phase P1
   add_row D1 "Real streaming" MANUAL "binary + fake runtime slow-stream; curl -N through :8765 with ts timestamps: chunks arrive incrementally"
-  add_row D2 "Bad config" MANUAL "saltnitor --config bad.toml; echo \$? -> 2 and the full diagnostic"
+  add_row D2 "Bad config" MANUAL "lazyllama --config bad.toml; echo \$? -> 2 and the full diagnostic"
   add_row D3 "Process terminate in TUI" MANUAL "terminate a dummy process by PID; X asks for confirmation"
   add_row V "Independent verification and falsification" MANUAL "verifier ≠ implementer; rubric clean; every listed claim NOT_FALSIFIED"
   PROTECTED_SINCE=$g0
@@ -252,9 +252,21 @@ gate_g3() {
   run_row 2 "Acceptance suite (G3 tests from T3.0, unmodified)" cargo test --test acceptance --locked g3_
   add_row 3 "UDS security" MANUAL "T3.3 tests pass (REQ-SEC-008): cargo test --locked uds"
   run_row 4 "Traceability" python3 "$TOOLS/spec_lint.py" --tests --phase P3
-  add_row D1 "Real host [HW]" MANUAL "user unit with a real llama-server: start; TUI attach/detach; saltnitor status over SSH"
+  add_row D1 "Real host [HW]" MANUAL "user unit with a real llama-server: start; TUI attach/detach; lazyllama status over SSH"
   add_row V "Independent verification and falsification" MANUAL "verifier ≠ implementer; rubric clean; claims NOT_FALSIFIED: closing the TUI never stops inference; the daemon runs headless under systemd; the CLI works over SSH"
   PROTECTED_SINCE=v0.2.0
+}
+
+gate_g4() {
+  add_row 1 "CI green" MANUAL "CI run on vnext HEAD: all jobs pass"
+  run_row 2 "Acceptance suite (G4 tests from T4.0, unmodified)" cargo test --test acceptance --locked g4_
+  add_row 3 "Hermetic env and router hardening" MANUAL "T4.4 and T4.5 tests pass (REQ-RT-021, REQ-RT-022): cargo test --locked runtime::"
+  run_row 4 "No coupling" scripts/check-invariants.sh
+  run_row 5 "Traceability" python3 "$TOOLS/spec_lint.py" --tests --phase P4
+  add_row D1 "Upstream <-> Codacus without source changes [HW]" MANUAL "reference host: lazyllama runtime use upstream -> request -> lazyllama runtime use codacus-stable -> request; both serve; status shows the right SHA"
+  add_row D2 "Tuner applies for real [HW]" MANUAL "change ctx_size in F4 and apply; check /props or logs: the value is in effect"
+  add_row V "Independent verification and falsification" MANUAL "verifier != implementer; rubric clean; claims NOT_FALSIFIED: runtimes switch without editing source; unsupported settings never reach the runtime; the tuner's controls really apply; a chat model swap never stops a helper"
+  PROTECTED_SINCE=v0.3.0
 }
 
 case "${1:-}" in
@@ -263,7 +275,8 @@ case "${1:-}" in
   G1) gate_g1 ;;
   G2) gate_g2 ;;
   G3) gate_g3 ;;
-  *) echo "usage: scripts/gate.sh G0 | G1 | G2 | G3 | counts   (no rows defined for '${1:-}')" >&2; exit 2 ;;
+  G4) gate_g4 ;;
+  *) echo "usage: scripts/gate.sh G0 | G1 | G2 | G3 | G4 | counts   (no rows defined for '${1:-}')" >&2; exit 2 ;;
 esac
 
 echo "## Gate $1 — automated rows at $(git rev-parse --short HEAD)"

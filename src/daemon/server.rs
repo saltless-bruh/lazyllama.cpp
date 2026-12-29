@@ -1,10 +1,13 @@
 //! Daemon state shared by every task (`Shared`), the event hub that feeds it, and `/v1/status`
 //! built from it (REQ-PRX-015/AC1).
+use super::residency::ResidentSlot;
+use super::runtime_identity::RuntimeIdentity;
 use super::state::{DaemonState, Input, next};
 use super::tasks::TaskRegistry;
 use super::wire::{HwSample, TaskStatusWire, WireEvent};
 use crate::events::{Event, LoadOutcome};
 use crate::proxy::StatusSource;
+use crate::runtime::external::{External, ExternalReport, report};
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, RwLock};
@@ -44,16 +47,10 @@ pub struct HostFacts {
     pub has_nvidia: bool,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct Resident {
-    pub profile: Option<String>,
-    pub since: Option<String>,
-}
-
 pub struct Shared {
     state: Mutex<DaemonState>,
     pub hw: RwLock<Option<HwSample>>,
-    pub resident: RwLock<Resident>,
+    pub resident: Arc<ResidentSlot>,
     pub tasks: TaskRegistry,
     pub events: broadcast::Sender<WireEvent>,
     logs: Mutex<VecDeque<String>>,
@@ -64,6 +61,16 @@ pub struct Shared {
     startup_residency_reason: RwLock<Option<String>>,
     /// Set when shutdown begins: listener ends are expected then, not failures.
     pub stopping: std::sync::atomic::AtomicBool,
+    pub changes: super::detached::Changes,
+    /// Config revision, pending restarts and the last reload error (REQ-CFG-011).
+    pub config: super::reload::ConfigStatus,
+    /// What each probed runtime can do, for the availability of its profiles.
+    pub capabilities: crate::runtime::board::CapabilityBoard,
+    /// Set once at start in external mode: what this mode does not offer (REQ-RT-019/AC2).
+    external: std::sync::OnceLock<ExternalReport>,
+    /// Which runtime `/v1/status` describes.
+    pub identity: RuntimeIdentity,
+    pub helpers: crate::runtime::helper_board::HelperBoard,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -76,7 +83,7 @@ impl Shared {
         Arc::new(Shared {
             state: Mutex::new(DaemonState::Starting),
             hw: RwLock::new(None),
-            resident: RwLock::new(Resident::default()),
+            resident: Arc::new(ResidentSlot::new(events.clone())),
             tasks: TaskRegistry::default(),
             events,
             logs: Mutex::new(VecDeque::with_capacity(RECENT_LOG_LINES)),
@@ -86,7 +93,20 @@ impl Shared {
             startup_residency: RwLock::new("on_first_request"),
             startup_residency_reason: RwLock::new(None),
             stopping: std::sync::atomic::AtomicBool::new(false),
+            changes: Default::default(),
+            config: super::reload::ConfigStatus::default(),
+            capabilities: crate::runtime::board::CapabilityBoard::default(),
+            external: std::sync::OnceLock::new(),
+            identity: RuntimeIdentity::default(),
+            helpers: Default::default(),
         })
+    }
+
+    /// External mode: what it does not offer, and the binary that status describes.
+    pub fn enter_external(&self, probe: Arc<External>) {
+        // ignored: the mode is decided once per daemon, so there is no second report
+        let _ = self.external.set(report(&probe.config()));
+        self.identity.follow(probe);
     }
 
     pub fn state(&self) -> DaemonState {
@@ -148,6 +168,19 @@ impl Shared {
             .unwrap_or_else(|p| p.into_inner()) = reason;
     }
 
+    fn residency(&self) -> (&'static str, Option<String>) {
+        let state = *self
+            .startup_residency
+            .read()
+            .unwrap_or_else(|p| p.into_inner());
+        let reason = self
+            .startup_residency_reason
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        (state, reason)
+    }
+
     pub fn recent_logs(&self) -> Vec<String> {
         lock(&self.logs).iter().cloned().collect()
     }
@@ -166,11 +199,8 @@ impl Shared {
                 }
             }
             Event::LogLine(line) => self.remember(line.clone()),
-            Event::ActiveModelSet(p) => {
-                let mut r = self.resident.write().unwrap_or_else(|p| p.into_inner());
-                r.profile = Some(p.clone());
-                r.since = Some(jiff::Timestamp::now().to_string());
-            }
+            Event::ActiveModelSet(p) => self.resident.put(p),
+            Event::StartupResidency(r) => self.set_residency(r.clone()),
             Event::LoadStarted { .. } => {
                 // After an OOM, the next load is the fallback (Appendix E: OOM_RECOVERY → MODEL_LOADING).
                 self.apply(if self.state() == DaemonState::OomRecovery {
@@ -232,12 +262,19 @@ impl Shared {
 }
 
 impl StatusSource for Shared {
+    fn resident(&self) -> Option<Arc<ResidentSlot>> {
+        Some(self.resident.clone())
+    }
+
+    fn helpers(&self) -> Option<&crate::runtime::helper_board::HelperBoard> {
+        Some(&self.helpers)
+    }
+
     fn status_fields(&self) -> Map<String, Value> {
-        let resident = self
-            .resident
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        // Residency first: its writer sets the resident profile before it (REQ-DMN-012/AC1),
+        // so an answer that says "preloaded" also names the profile.
+        let (residency, residency_reason) = self.residency();
+        let resident = self.resident.get();
         let health = self
             .runtime_health
             .read()
@@ -253,28 +290,31 @@ impl StatusSource for Shared {
             "daemon_state": self.state(),
             "version": env!("CARGO_PKG_VERSION"),
             "api_version": "1",
-            "runtime": {
-                "id": "default",
-                "mode": self.mode.as_str(),
-                "commit": null,
-                "binary_hash_prefix": null,
-                "unknown_reason": "runtime probing arrives in P4",
-                "health": health,
-            },
+            "runtime": self.identity.status(self.mode.as_str(), health),
             "resident": {
                 "profile": resident.profile,
                 "unit_state": null,
                 "since": resident.since,
             },
             "telemetry": self.telemetry(),
-            "startup_residency": *self.startup_residency.read().unwrap_or_else(|p| p.into_inner()),
-            "startup_residency_reason": self.startup_residency_reason.read().unwrap_or_else(|p| p.into_inner()).clone(),
+            "startup_residency": residency,
+            "startup_residency_reason": residency_reason,
             "tasks": tasks,
+            "config": self.config.snapshot(&self.identity, &self.helpers),
         });
-        match v {
+        let mut m = match v {
             Value::Object(m) => m,
             _ => Map::new(),
-        }
+        };
+        // managed mode: a measured "none"
+        let external = self.external.get();
+        let features = external.map_or(&[][..], |e| &e.unavailable_features);
+        m.insert("unavailable_features".into(), json!(features));
+        m.extend(external.map(|e| ("helpers".into(), json!(e.helpers))));
+        m.extend(self.helpers.status_field());
+        let fallback = self.config.fallback_warning();
+        m.extend(fallback.map(|w| ("fallback_warning".into(), w)));
+        m
     }
 }
 

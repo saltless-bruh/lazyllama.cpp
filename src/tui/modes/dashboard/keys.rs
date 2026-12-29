@@ -1,12 +1,12 @@
 //! Main dashboard keys: open modes, scroll logs, service control, kill-switch, crash dump.
 use crate::tui::action::{Action, ServiceVerb};
-use crate::tui::state::App;
+use crate::tui::state::{App, Screen};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 pub fn on_key(app: &mut App, key: &KeyEvent) -> Option<Action> {
     match key.code {
         KeyCode::Char('q') => app.should_quit = true,
-        KeyCode::Char('t') => app.show_tuner = true,
+        KeyCode::Char('t') => return Some(app.open_screen(Screen::Tuner)),
         KeyCode::Char('i') => app.console_focused = true,
         KeyCode::Tab => app.bottom_tab_mode = (app.bottom_tab_mode + 1) % 2,
         KeyCode::Char('g') => {

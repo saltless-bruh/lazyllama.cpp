@@ -308,3 +308,56 @@ fn an_orphaned_fake_exits_by_itself() {
         "the orphaned fake (pid {pid}) was still running after 5 s"
     );
 }
+
+/// Verifies: REQ-TST-011/AC1
+#[test]
+fn default_help_lists_the_helper_role_flags() {
+    let out = Command::new(BIN).arg("--help").output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    for flag in ["--embedding", "--pooling", "--rerank"] {
+        assert!(text.contains(flag), "default help lacks {flag}");
+    }
+}
+
+/// Verifies: REQ-TST-011/AC1
+#[tokio::test]
+async fn sidecar_files_next_to_the_binary_stand_in_for_missing_env_vars() {
+    let d = tmpdir("sidecar");
+    let exe = d.join("llama-server");
+    std::fs::copy(BIN, &exe).unwrap();
+    std::fs::write(d.join("llama-server.help.txt"), "sidecar help\n").unwrap();
+    std::fs::write(d.join("llama-server.record.jsonl"), "").unwrap();
+    std::fs::write(
+        d.join("llama-server.scenario.toml"),
+        "chat_chunks = [\"side\"]\n",
+    )
+    .unwrap();
+    let out = Command::new(&exe)
+        .arg("--help")
+        .env_remove("FAKE_HELP_FIXTURE")
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "sidecar help\n");
+    let (mut child, base) = start(
+        Command::new(&exe)
+            .env_remove("FAKE_SCENARIO")
+            .env_remove("FAKE_RECORD"),
+    );
+    let reply = reqwest::Client::new()
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&serde_json::json!({"model": "m", "messages": []}))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(reply.contains("side"), "{reply}");
+    let ev = jsonl(&d.join("llama-server.record.jsonl"));
+    let argv = ev.iter().find(|e| e["kind"] == "argv").unwrap();
+    assert!(argv["pid"].is_u64(), "argv event carries the process id");
+    let env = ev.iter().find(|e| e["kind"] == "env").unwrap();
+    assert_eq!(env["pid"], argv["pid"]);
+}

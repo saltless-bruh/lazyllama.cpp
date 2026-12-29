@@ -1,4 +1,4 @@
-//! Shared rig for the proxy integration tests: Saltnitor's real router in front of the
+//! Shared rig for the proxy integration tests: LazyLlama's real router in front of the
 //! scenario-driven fake runtime.
 #![allow(
     dead_code,
@@ -11,9 +11,9 @@ pub mod runtime_rig;
 #[allow(unused_imports, reason = "each test crate uses a different subset")]
 pub use daemon_proc::{DaemonProc, ShortDir, free_port as free_control_port, wait_exit};
 use fake_llama_server::{Fault, Handle, Scenario};
-use saltnitor::control_api::{ControlApi, ProfileMeta, serve};
-use saltnitor::events::Event;
-use saltnitor::proxy_stream::ProxyLimits;
+use lazyllama::control_api::{ControlApi, ProfileMeta, serve};
+use lazyllama::events::Event;
+use lazyllama::proxy_stream::ProxyLimits;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +27,7 @@ pub fn scenario(fault: Fault) -> Scenario {
     s.models.push(fake_llama_server::ModelSpec {
         id: "A".into(),
         loaded: true,
+        never_loads: false,
     });
     s.routes.insert("POST /v1/chat/completions".into(), fault);
     s
@@ -48,6 +49,11 @@ pub fn profile() -> ProfileMeta {
         offload: false,
         est_vram_gb: Some(0.1),
         est_ram_gb: Some(0.1),
+        serve: true,
+        server: None,
+        files_authoritative: false,
+        runtime: None,
+        profile: None,
     }
 }
 

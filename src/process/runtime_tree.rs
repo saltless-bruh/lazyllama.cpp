@@ -17,6 +17,19 @@ pub fn runtime_tree(service_name: &str) -> Vec<u32> {
     else {
         return vec![];
     };
+    tree_of(root)
+}
+
+/// Every process that descends from this one: in the daemon, the trees of the managed runtime
+/// and of the helpers.
+pub fn own_descendants() -> Vec<u32> {
+    let mut tree = tree_of(std::process::id());
+    tree.retain(|p| *p != std::process::id());
+    tree
+}
+
+/// `root` first, then every process that descends from it.
+pub fn tree_of(root: u32) -> Vec<u32> {
     let mut tree = vec![root];
     let mut i = 0;
     while i < tree.len() {

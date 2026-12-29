@@ -8,7 +8,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use saltnitor::process::{Outcome, Target, terminate};
+use lazyllama::process::{Outcome, Target, terminate};
 
 use crate::harness::POLL;
 

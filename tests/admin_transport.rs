@@ -19,7 +19,7 @@ async fn ready(extra: &str) -> DaemonProc {
 }
 
 fn dir(d: &DaemonProc) -> PathBuf {
-    d.runtime_dir().join("saltnitor")
+    d.runtime_dir().join("lazyllama")
 }
 
 fn admin_token(d: &DaemonProc) -> String {
@@ -31,7 +31,7 @@ fn admin_token(d: &DaemonProc) -> String {
 
 fn uds_client(d: &DaemonProc) -> reqwest::Client {
     reqwest::Client::builder()
-        .unix_socket(dir(d).join("saltnitor.sock"))
+        .unix_socket(dir(d).join("lazyllama.sock"))
         .build()
         .unwrap()
 }
@@ -48,7 +48,7 @@ async fn runtime_dir_0700_socket_0600() {
     let d = ready("").await;
     let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(dir(&d)), 0o700);
-    assert_eq!(mode(dir(&d).join("saltnitor.sock")), 0o600);
+    assert_eq!(mode(dir(&d).join("lazyllama.sock")), 0o600);
     assert_eq!(mode(dir(&d).join("admin.token")), 0o600);
 }
 
@@ -56,11 +56,11 @@ async fn runtime_dir_0700_socket_0600() {
 #[tokio::test]
 async fn uds_session_works_without_token() {
     let d = ready("").await;
-    let (code, v) = get(uds_client(&d).get("http://saltnitor/admin/session")).await;
+    let (code, v) = get(uds_client(&d).get("http://lazyllama/admin/session")).await;
     assert_eq!(code, 200, "{v}");
     assert!(v["host"]["cpu_cores"].as_u64().is_some(), "{v}");
     assert!(v["recent_logs"].is_array(), "{v}");
-    let (code, v) = get(uds_client(&d).get("http://saltnitor/v1/status")).await;
+    let (code, v) = get(uds_client(&d).get("http://lazyllama/v1/status")).await;
     assert_eq!(code, 200, "admin scope includes inference: {v}");
 }
 

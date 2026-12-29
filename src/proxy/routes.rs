@@ -14,10 +14,13 @@ use tokio::sync::mpsc;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
 use super::ControlApi;
+use super::body_idle;
 use super::ensure::{EnsureOutcome, EnsureRequest, EnsureResponse, ProgressSink, Stage};
 use super::envelope::{EnvelopeJson, EnvelopeQuery, oracle_rejected};
 use super::health::{h_health, h_status};
+use super::helper_routes::{h_embeddings, h_rerank};
 use super::openai::{h_chat, h_models, h_not_supported};
+use super::refused_body;
 use super::streaming::{self, RequestId};
 use crate::error::{ApiError, ErrorCode};
 use crate::events::Event;
@@ -29,6 +32,9 @@ async fn h_ensure(
 ) -> axum::response::Response {
     let rid = rid.0;
     let profile = req.profile.clone();
+    if let Some(e) = api.refuse_unserved(&profile) {
+        return e.request_id(&rid).into_response();
+    }
     match api.ensure(req, &ProgressSink::None).await {
         EnsureOutcome::Loaded {
             model,
@@ -74,6 +80,7 @@ async fn h_ensure(
         )
         .request_id(&rid)
         .into_response(),
+        EnsureOutcome::Refused(e) => e.request_id(&rid).into_response(),
         EnsureOutcome::Err(e) => {
             ApiError::new(ErrorCode::RuntimeStartFailed, format!("load failed: {e}"))
                 .request_id(&rid)
@@ -84,8 +91,12 @@ async fn h_ensure(
 
 async fn h_ensure_stream(
     State(api): State<Arc<ControlApi>>,
+    Extension(rid): Extension<RequestId>,
     EnvelopeQuery(req): EnvelopeQuery<EnsureRequest>,
 ) -> axum::response::Response {
+    if let Some(e) = api.refuse_unserved(&req.profile) {
+        return e.request_id(rid.0).into_response();
+    }
     let (ptx, prx) = mpsc::channel::<Stage>(16);
     let a = api.clone();
     tokio::spawn(async move {
@@ -105,6 +116,8 @@ pub const HANDLER_PATHS: &[&str] = &[
     "/v1/models",
     "/v1/status",
     "/v1/chat/completions",
+    "/v1/embeddings",
+    "/v1/rerank",
     "/v1/ensure",
     "/v1/ensure/stream",
 ];
@@ -115,6 +128,8 @@ fn handler_for(path: &str) -> Option<MethodRouter<Arc<ControlApi>>> {
         "/v1/models" => get(h_models),
         "/v1/status" => get(h_status),
         "/v1/chat/completions" => post(h_chat),
+        "/v1/embeddings" => post(h_embeddings),
+        "/v1/rerank" => post(h_rerank),
         "/v1/ensure" => post(h_ensure),
         "/v1/ensure/stream" => get(h_ensure_stream),
         _ => return None,
@@ -138,11 +153,19 @@ pub fn router_with_admin(
             handler_for(p.path).ok_or_else(|| format!("policy entry {} has no handler", p.path))?;
         r = r.route(p.path, h);
     }
+    let body_idle = api.body_idle;
     let mut r = r.fallback(h_not_supported).with_state(api);
     if let Some(admin) = admin {
         r = r.merge(admin);
     }
+    // inside the auth layer: only the body of an accepted request is read on
+    // the idle limit is inside the refusal drain, which reads with bounds of its own
     Ok(r.layer(axum::middleware::from_fn_with_state(
+        body_idle,
+        body_idle::middleware,
+    ))
+    .layer(axum::middleware::from_fn(refused_body::middleware))
+    .layer(axum::middleware::from_fn_with_state(
         auth,
         crate::auth::middleware,
     ))
@@ -153,8 +176,10 @@ pub fn router_with_admin(
 /// The full app (auth, request ids, routes) over `api`, logging auth decisions to its event channel.
 pub fn app(api: Arc<ControlApi>) -> Result<Router, String> {
     let log_tx = api.tx.clone();
-    let auth = crate::auth::AuthState::new(
+    let auth = crate::auth::AuthState::with_keys(
         api.control_token.clone(),
+        None,
+        api.keys.clone(),
         api.allow_query_token,
         move |line| {
             // ignored: a full or closed log channel drops the line; logging must never block or fail the caller
@@ -171,9 +196,10 @@ pub fn app_with_admin(
     admin_token: String,
 ) -> Result<Router, String> {
     let log_tx = api.tx.clone();
-    let auth = crate::auth::AuthState::with_admin(
+    let auth = crate::auth::AuthState::with_keys(
         api.control_token.clone(),
         Some(admin_token),
+        api.keys.clone(),
         api.allow_query_token,
         move |line| {
             // ignored: a full or closed log channel drops the line; logging must never block or fail the caller

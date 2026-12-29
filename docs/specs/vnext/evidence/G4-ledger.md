@@ -1,0 +1,219 @@
+# G4 ledger — decisions and deferred points of Phase 4
+
+Copied from the working ledger of the Phase 4 plan (`docs/superpowers/plans/2026-12-11-phase4-runtime.md`), in the order they were made.
+
+- A later line can replace an earlier one, and a "promoted" point was corrected in Phase 4.
+- A "minor (deferred)" line states what was known on that day. Some were corrected later; check the code before you act on one.
+
+## Rulings (119 lines)
+
+- Ruling: work directly on branch `vnext` in ~/saltnitor, push after each reviewed task — the project's established flow for P1–P3 (operator-approved pushes to vnext); master untouched — cost if wrong: none beyond history on vnext.
+- T4 ↔ T7/T8/T9 | Backend trait lists `fingerprint`, `capabilities`, `validate_profile`; their types/logic arrive in T8/T7/T9 | Ruling: T4 defines the trait with id/executable/start/stop/health; T7 adds `capabilities()`, T8 `fingerprint()`, T9 `validate_profile()` — no placeholder bodies (CLAUDE.md §7) — cost: REQ-RT-001 inspection only passes after T9
+- T4 → T5/T9 | `ResolvedArgs` | Ruling: T4 defines `ResolvedArgs { args: Vec<String>, preset: Vec<(String,String)> }` built from the registry (T3) without capability checks; T9 adds the checks — cost: none
+- T4 → T18 | `Instances.helpers: HelperSet` | Ruling: T4 does not add the helpers field; T18 adds it — cost: none
+- Task 2: Ruling: a reload reported "applied" while consumers keep startup copies is a cosmetic surface (CLAUDE.md integrity) — every changed setting that is not actually live after reload MUST be listed in pending_restart (incl. security.control_token_*); settings may move from pending to live only when a consumer reads the reloaded config — cost if wrong: more items shown as pending than necessary.
+- Task 2: Ruling: v2 `require_auth = true` (default, REQ-SEC-002/AC1) with no inference credential left (all keys removed, no client key) must fail closed (401 on inference), not fall open — otherwise REQ-SEC-014/AC3 is vacuous and AC1's default does nothing — cost if wrong: an operator with v2 + no keys gets 401 until they add a key or set require_auth=false (v1 configs unaffected: require_auth=false).
+- Task 2: Ruling: `lazyllama config reload` must reach the daemon even when the file on disk is invalid (use the daemon's runtime-dir UDS/known endpoint as other CLI admin commands do), so REQ-CFG-011/AC2's "daemon keeps running config and reports the error" is reachable through the CLI path the AC names — cost if wrong: small CLI change.
+- Task 3: Ruling: T4.3 wires the registry into config validation (unknown profile param key or wrong kind → CONFIG_INVALID; Enum checked as string only until T4.9) — closes the Task 1 deferred minor; registry is the REQ-PROF-001/AC1 "typed params per the registry" contract — cost if wrong: configs with non-registry keys must move them to extra_args.
+- Task 3: Ruling: fix by option (a) — config validation rejects any registry flag (incl. its negated/variant forms) in a profile's extra_args with CONFIG_INVALID naming profile, flag and the registry param to use; REQ-PROF-001/AC1 already says extra_args are "validated", and one spelling per setting keeps baseline/derive/apply sound. T4.6 migration already maps registry keys to params — cost if wrong: users must write registry settings as typed params, not raw flags.
+- Task 3: Ruling: accept implementer deviation — off switch --no-sched-async-cpu stays allowed in extra_args (derive_baseline writes it; it can only disable) — cost if wrong: none for AC1
+- Task 3: Ruling: alias spellings come from the upstream source ~/ai-models/llama.cpp/common/arg.cpp, read-only (CLAUDE.md §8 allows reading the live tree for context; no build/exec), for every optimization row; T4.7 re-checks against the captured --help fixture — cost if wrong: an alias missing until T4.7.
+- Task 5: Ruling: preset::render takes the preset format as an explicit typed argument (no CapabilitySet field until T4.7 probes it); production format must come from captures/Appendix E/design, else NEEDS_CONTEXT — avoids a guessed capability (INV-02) — cost if wrong: render signature changes in T4.7
+- Task 5: Ruling: concerns 1-3 fixed before review — reconcile_foreign unwired (AC3 met only at unit level), untested /models/load fallback now the primary router load path, preset drops extra_args silently (INV-03) — each would ship a broken or cosmetic path — cost if wrong: one extra round
+- Task 5: Ruling: accept `--help` read in plan.rs as the minimal capability check RT-022/AC1 needs until T4.7; runtime without --help fails to start — real llama-server prints it — cost if wrong: T4.7 reworks plan.rs
+- Task 5: Ruling: accept render -> Result taking PresetEntry (model path not in ResolvedArgs); removal of invented loaded/state fallbacks in router_loaded (BD-32) — cost if wrong: none beyond signature churn
+- Task 5: pre-review fixes → 1afe4f3 (405 tests). Ruling: accept adopting the models the router holds at its first healthy answer as LazyLlama's own — needed because a managed router may load models at start (G3 fake starts with A) — cost if wrong: a foreign load landing before the first tick is not reconciled
+- Task 5: Ruling: accept /models/load fallback on 4xx|503 only (a 500 stays a load failure per existing P3 tests) — no capture pins the refusal status — cost if wrong: a router refusing with another 5xx fails the load instead of falling back; recheck at T4.7 capture
+- Task 6: Ruling: accept new key `[runtimes.<id>].preset_globals` for v1 `[*]` globals — brief requires "runtime-level preset globals" but names no key — cost if wrong: a rename before release; flagged to operator (CLAUDE.md §8 config-key)
+- Task 6: Ruling: accept `config migrate` refusing a v1 file with no `llama_server` (external-only) with a precise error — v2 profiles need a runtime and RT-019 takes caps from the configured binary even in external mode — cost if wrong: external-only users must add the path by hand. Live config has llama_server, so the operator is not affected.
+- Task 6: Ruling: accept migrate refusing a literal control_token and keys the registry cannot round-trip (error, nothing dropped); to_v2 signature (v1, config_file, Option<RouterIni>)
+- Task 6: Ruling: in-memory load never fails for an unrepresentable INI section — warn (file/section/key) and keep the P3 behavior for that section; hard error only in `config migrate` — MIG-007 requires unmigrated installs to keep running — cost if wrong: an odd INI keeps running unvalidated until migrated
+- Task 6: Ruling: in-memory INI profiles carry est_* merged from same-ID v1 [profiles.X] like migrate — P3 parity for /v1/models and the oracle — cost if wrong: none
+- Task 6: fix round 1 → 071d792 (433 tests). Ruling: when INI `model` differs from the same-ID v1 [profiles.X] model, the INI model wins (with a note) — the router loads the INI model, so the oracle footprint should follow it — cost if wrong: oracle estimate for that profile differs from P3
+- Task 6: Ruling: INI-only sections that convert appear as profiles in /v1/models — the router serves them; DEC-04 makes profiles the source of truth — cost if wrong: extra entries in /v1/models for unmigrated installs
+- Task 6: re-review 071d792: all 3 addressed. Ruling: case-only duplicate IDs stay a load error — CR-14 + Review Focus 2, invalid config (INV-10); live router.ini has 0 case-only duplicates (checked read-only) — cost if wrong: such an install fails at start with a precise error
+- Task 6: Ruling: INI value echo in diagnostics graded Important (secret could reach daemon log via load-path warnings) → fix round 2 (redact secret-bearing keys)
+- Task 7: Ruling: remove the turboquant_kv "turbo"/"tq" matcher — no fixture behind it (INV-02); only overrides until T4.13 — cost if wrong: Codacus kv-cache flag hidden until T4.13
+- Task 7: Ruling: probe failure at start needs a daemon rig test (RUNTIME_START_FAILED + no orphan) before review
+- Task 8: Ruling: remove invented `build date:`/`cuda version:` label parsers — no captured binary prints them (INV-02/18) — cost if wrong: two fields null until T4.13 adds fixture-backed parsing
+- Task 8: Ruling: compute(id, def, caps) — RuntimeDef carries no id — cost if wrong: signature churn only
+- Task 8: Ruling: git facts need runtime `root`; no walk-up from server path — avoids guessing a repo — cost if wrong: repo/branch/commit null for runtimes without root
+- Task 8: Ruling: no probe cache now — real lib sets measured 144 MB (upstream) / 259 MB (codacus) on host; streamed sha256 per start is sub-second-to-~1 s, off executor — cost if wrong: slower start; revisit in T4.10 if measured
+- Task 9: Ruling: preset-only keys stop-timeout/load-on-startup accepted in router mode — evidence is tests/fixtures/router/known-good.ini (captured config), not only README — cost if wrong: a key the binary ignores
+- Task 9: Ruling: moe_cache_capacity with overridden moe_cache stays UnresolvedVariant until T4.13 — cost if wrong: override unusable for capacity until T4.13
+- Task 9: Ruling: CR-17 wording fixed (b5590e0) — external mode = no managed runtime; implementer's predicate `router_ini.is_none() && …` would skip model checks for the operator's real managed+router_ini setup — cost if wrong: one AC wording; fix round 2 dispatched
+- Task 10: Ruling: reread is confirmed by effect in /models, else error naming `service restart` — `reload` is not probeable from --help and a silent restart contradicts the stated change — cost if wrong: a refused reload the operator does by hand
+- Task 10: Ruling: `profile apply` with router_ini set is refused (exit 5) — operator INI is in charge, so profile values would not apply (INV-18) — cost if wrong: operator must unset router_ini to use apply
+- Task 10: Ruling: promoted Minors to the loop: exit 5 on all refusals; --json statement on stderr; ORACLE_REJECTED test; TUI count reply per prompt; derive-baseline serialization; facts cache stamp
+- Task 10: Ruling: canonical keys come from the probed --help, no alias table (INV-02) — cost if wrong: a help format change breaks confirmation with a clear error
+- Task 10: Ruling: promoted to round 2: pump panic = body error (INV-01); one config snapshot for hash check + spawn; exit-code table in docs/cli.md
+- Task 11: Ruling: the bounded --help/--version probe is allowed in external mode, on demand — AC1 takes capabilities from the configured binary — cost if wrong: remove the probe, report null
+- Task 11: Ruling: configured binary = default runtime's `server` with runtime_process_mode = "external"; no runtime configured → null + reason, never guessed from the unit — cost if wrong: less information shown
+- Task 11: Ruling: derive-baseline is enabled in external mode — PROF-006/AC1 "for any profile", config edit only — cost if wrong: one command to refuse again
+- Task 11: Ruling: promoted Minors 1 (stale unknown_reason, INV-18), 3 (failed-probe tests), 6 (facts stamp covers env/root/repository/branch)
+- Task 11: Ruling: 3 Minors promoted to round 2 (INV-18 identity of a dead runtime; host paths in inference-scope status; false start-up log reason) — cost if wrong: one extra small round
+- Task 12: Ruling: scope includes (A) proof of the path through LlamaCpp, (B) audit of older tests changed since v0.3.0, (C) root cause of the 3 flakes — all three are P0-P3 tests that RT-014 requires to pass — cost if wrong: longer task
+- Task 12: Ruling: pre-review round to af7218fb04b77f0a1 (base 98331ee): restore v1 infer_bearer redaction assertion (weakened in a280c4d, T4.1, no AC/CR); health_timeout_marks_unhealthy must prove a start; rig fails on unforwarded FAKE_*; tests/common free_port below the ephemeral range; rig removes its own temp dir; check legacy loaded:true coverage — cost if wrong: test-only rework
+- Task 12: Ruling: promoted to fix round 1: Minor 1 (stale PROGRESS line, false record), Minor 3 (silent surviving process), Minor 4 (parity test dirs skip the cleanup), Minor 6 (over-broad RT-014/AC1 tag) — cost if wrong: small round
+- Task 12: Ruling: RT-014/AC1 reading: every P0-P3 test passes at a head whose only upstream backend is LlamaCpp; only 28 of 345 start it. To be told to the operator before G4 — cost if wrong: more managed-mode variants of G1 tests
+- Task 14: Ruling: started before Task 13 — T4.14 depends only on T4.12 — cost if wrong: none expected, no shared interface with codacus.rs
+- Task 14: Ruling: validate stops the main runtime for the scratch start and restores it (REQ-RT-020/AC1 one tree, DEC-03, one GPU) with the say-first flow — cost if wrong: validation interrupts service although it could run beside
+- Task 14: Ruling: promotion compares executable AND library hashes; newest record for the build decides (a later fail revokes) — cost if wrong: a stricter refusal than RT-013/AC1 needs
+- Task 14: Ruling: promote copies build fields + capability_overrides, keeps the target's env/channel/preset_globals; never restarts; external mode: validate refused, promote allowed — cost if wrong: small config-edit rework
+- Task 14: Ruling: record adds model hash, resolved profile, GPU identity (INV-14) to the design's field list
+- Task 14: Ruling: I1: the build script builds in ~/ai-runtimes/codacus-testing/build-<commit> and never rebuilds a finished directory; promotion still copies paths (INV-12: LazyLlama writes nothing in channel directories) — cost if wrong: more disk use, one script change
+- Task 14: Ruling: I2: the running instance pins its executable, capabilities and fingerprint; restore and live-process work use the pin; a start (service restart, runtime use) uses the configured path and logs the change; pending_restart is true until the running executable equals the configured one — cost if wrong: small rework
+- Task 14: Ruling: all Minors M1-M10 promoted to fix round 1 (truth, two-tree, secret and coverage gaps in a security-relevant path) — cost if wrong: a longer round
+- Task 14: Ruling: N1 fixed twice: one git worktree per commit in the build script, and commit cross-checked with the binary's --version (mismatch: the binary's own commit with its source) — cost if wrong: small fingerprint rework
+- Task 14: Ruling: N2 (restore must use the pinned caps), N3 (comment move can change a string value), N5 (wrong source text), N6 (max-tokens value redacted as a secret) promoted to round 2 — cost if wrong: small round
+- Task 14: Ruling: option A: only the INPUT commit of those tests changes so that tree and binary agree (as in a real build); every assertion stays; new tests cover disagreement and missing commit — cost if wrong: one test-input change to revert
+- Task 14: Ruling: accepted: tests/runtime_switch.rs COMMIT input also changed to agree with the fake-a --version text; no assertion changed — cost if wrong: one test-input change to revert
+- Task 15: Ruling: params route validates and asks the oracle before it writes; a resident profile changes at once through the switch path, another profile at its next load — cost if wrong: small route rework
+- Task 15: Ruling: tuner read-only for v1 config (design), external mode, and an operator router_ini — cost if wrong: one gate to relax
+- Task 15: Ruling: snapshots in their own local commit; no push of Task 15 before the operator approves them (REQ-TUI-009/AC1)
+- Task 15: Ruling: no CR for upsert_ini_section: REQ-MIG-002/AC1 is a condition "before refactoring" (P0, gate passed); the approved design removes the function in T4.15 — cost if wrong: one CR
+- Task 15: Ruling: promoted into round 1: M1 (false reported as applied), M2 (preflight before write), M3 (disconnect leaves half a change), M6, M7 (wrong profile gets edits), M8, M9 (INV-18), M10, M11 (impossible snapshot) — wrong statements or wrong writes, not polish — cost if wrong: a larger fix diff
+- Task 15: Ruling: M5 stands: an oracle-rejected profile stays refused; the P4 oracle does not read tuner values, so it cannot tell a smaller edit from a larger one (P5) — cost if wrong: such a profile must be edited by hand until P5
+- Task 15: Ruling: risk a (hot-swap always sends infer_bearer): keep; loopback guard holds and the proxy already sends it; tell the operator — cost if wrong: one config key
+- Task 15: Ruling: N1: the note says that LazyLlama cannot turn the feature off; no registry change in T4.15 — a true sentence now, a real off switch needs a spec decision — cost if wrong: one registry change later
+- Task 15: Ruling: N3, N4, N5 promoted into round 2 (preflight gap, missing log line with the backup path, lost retry) — cost if wrong: a larger fix diff
+- Task 15: Ruling (corrects the N1 ruling): the note must say "the tuner cannot turn it off", not "LazyLlama cannot": upstream 8cef8201a takes LLAMA_ARG_CONT_BATCHING / _JINJA / _CONTEXT_SHIFT with a falsey value or LLAMA_ARG_NO_* (common/arg.cpp:126,145,421-423,2168,3076), and `[runtimes.<id>.env]` passes such entries (docs/operations.md:115); not run against a binary — cost if wrong: one text line. Round 3, after the controller SV on 48d9849 ends, before the operator sees the screens
+- Task 15: fix round 3/5 (1 addressed, 0 open; commits 48d9849..8cffbfa). Ruling: the controller read this one-sentence diff itself in place of a third agent — text, one assertion, two snapshots — cost if wrong: the final review sees it
+- Task 17: Ruling: starts while T4.15 waits for the operator (T4.17 depends on T4.14 only; T4.16 waits for T4.13); its commits stay local too, because a push would carry the unapproved snapshots — cost if wrong: a rebase of doc commits
+- Task 17: Ruling: docs state that helpers are configured but not started until T4.18/T4.19 change the text — cost if wrong: two doc edits
+- Task 17: Ruling: fix that defect in Phase 4 as its own commit after the Task 17 review (REQ-SEC-003, REQ-CFG-010, REQ-MIG-007), before Task 18; a document that says "no effect" is not enough because the CLI gives the instruction — cost if wrong: one small extra change
+- Task 17: Ruling: the code defects of earlier tasks (T4.1 key source, T4.2 hint, T4.3 pending list, T4.10 false no-op) are fixed now in own commits, so that the docs describe right behavior; no new v1 key — cost if wrong: four small reverts
+- Task 17: Ruling: the controller joined two local unpushed commits (b7bdc74, 08cf6e7) into c062f72 with the identical tree, because b7bdc74 held two private notes of the operator; files on disk unchanged, no remote had them, old commits stay in the reflog — cost if wrong: git reset to 08cf6e7
+- Task 17: Ruling: helpers.*.port/model stay in pending_restart: T4.18 makes that true in the next task — cost if wrong: one line and two tests
+- Task 17: Ruling: O2 promoted: hot-swap and interrogator clients honor HTTP_PROXY, so a key can leave the machine; T4.15 made the hot-swap send the key always, which makes it worse — fix now — cost if wrong: two lines
+- Task 17: Ruling: N1-N4 and O3 go into the same round 2: false statements to the operator — cost if wrong: small reverts
+- CI: Ruling: fix both right after the Task 18 implementer returns (one implementer in the tree at a time), no push before that; from now on look at the CI run after each push — cost if wrong: Task 18 waits
+- CI: Ruling: I1 (in-process tests read the host nvidia-smi, read-only) is deferred to the final review — it needs a seam in src/ and does not make CI red — cost if wrong: a test result can depend on the host GPU
+- INV-18: Ruling: fix now as a small separate change (orders inv18-orders.md), after Task 18 round 2: keys stay, unmeasured values become null with a reason; it does not block the CI push — cost if wrong: a client that expects a number on a host without a GPU sees null
+- INV-18: Ruling CHANGED: do not fix now. Evidence: docs/specs/vnext/evidence/G1-ledger.md:202 already defers exactly this to the P5/P6 oracle work, and src/proxy/tests.rs:247 (REQ-MIG-002, REQ-MIG-007) demands numbers in these fields, also on the CI host with no GPU. A null needs a CR that settles MIG-007 against INV-18. Bring it to the operator at the Phase 4 review; inv18-orders.md holds the draft — cost if wrong: a host without nvidia-smi sees 0.0 GB VRAM until P5
+- CI: Ruling: "OFFLINE: no daemon" for a read timeout of a live daemon (src/client/transport.rs:12,163) is a false statement to the operator — promoted: separate commit `T4.10` before Task 19: a timeout says that the daemon did not answer in time, exit code as documented in docs/cli.md; same commit takes m1 (file.unlock(), tests/common/daemon_proc.rs:210) and m2 (CLI stderr in the expiry message) — cost if wrong: one message changes
+- Task 18: Ruling: M-1..M-4 of re-review 2 and the client timeout message go as two small commits before Task 19 (pre19-orders.md) — M-1 is a test that asserts nothing, M-2 touches REQ-RT-023/AC2 — cost if wrong: small rework
+- Ruling: SV on 32ed3d5 stopped (fmt, lint, invariants, clippy rc=0) because the commit changes; full SV runs on the fixed head — costs nothing if wrong
+- Task 13: Ruling: the preset_globals leak into a derived baseline (REQ-PROF-006, Important, older mechanism) is fixed as commit C-2 before Task 19, not as round 2 — it is in untouched code and P4 has no baseline measurements yet — costs one late commit if wrong
+- Task 16: orders task-16-orders.md (first commit: REQ-PROF-008/AC2 status warning, never implemented; stable mark is P5, so P4 always warns — Ruling)
+- Ruling: fix wave in two serial tasks, sec-A-orders.md then sec-B-orders.md (Sonnet, TDD, review each) - all break an existing rule or tell the operator something false - cost if wrong: rework only
+- Ruling: RESEXHAUST-003 (buffered bodies), RESEXHAUST-004 (connection cap, header timeout) and CHANSTARVE-001 (stall limit) need new limits = security design beyond REQ-SEC-*, CLAUDE.md section 8 - file a CR, operator decides
+- Fix C orders written: sec-C-orders.md. Ruling: hyper-util may become a direct dependency for C-1 (already locked through axum; REQ-ARCH-008/AC1 is met by the reason in the commit) - cost if wrong: replace by an IO wrapper. Ruling: 503 above the body budget uses MODEL_BUSY - no new error code - cost if wrong: one code string
+- Security fix B: Ruling: M-2 stands (a dropped off_worker wait blocks one Tokio worker until one small write ends) - the caller's lock must cover the write, no deadlock found - cost if wrong: one worker is held on a hung disk
+- Security fix C: Ruling: no HTTP/2 without TLS on the TCP port (it was on only by feature unification; nothing in the repo uses it; hyper's head timer is HTTP/1 only) - cost if wrong: an h2c client must use HTTP/1.1; tell the operator
+- Security fix A: fix round 3/5 (5 addressed, 0 open; commits 84175a3..3c9d999). Older fault found by the reviewer, confirmed by my own read: R-3, the health monitor can write Up after a crash (key may be sent to a free port) -> orders sec-A-fix-4.md, after fix C round 1 leaves the tree. Ruling: same Sonnet implementer (operator allows no higher model; this is a new finding, not a stuck one)
+- Ruling: [profile.dev.package.sha2] opt-level 3 in Cargo.toml without a CR - test/dev build only, release unchanged - cost if wrong: remove three lines
+- Fix D review: spec PASS, quality PASS; 0 critical, 0 important, M-1..M-4. Ruling: M-1, M-2, M-3 and the false 413 for a malformed body promoted into round 1 - they break the approved limits or tell the client something false - cost if wrong: one extra round. M-4 minor (deferred): a head timeout can drop the unsent rest of an earlier answer for a pipelining client
+- Final: Ruling: a client request switches env group within the active runtime (design, REQ-PROF-011) but never the runtime itself; a profile of another runtime is refused with a message that names `profile apply` - the operator chooses the runtime - cost if wrong: extend the same switch call to other runtimes
+- Final: Ruling: minors 1, 2, 5, 6, 7, 8, 9 promoted into the wave (INV-09, a MUST AC with no caller, key hygiene, documents that do not work as written) - cost if wrong: a larger wave
+- Final: Ruling: R-1, R-2, R-4, R-5 are corrected together with the completion of item 4 (final-fix-2-orders.md), a small task and no second wave - each breaks my own ruling or states something false - cost if wrong: one more small review
+- Ruling: CFG-006/AC1 and SEC-002/AC2 non-loopback clause stays for T9.1/T9.2 — no non-loopback listener can be configured before [remote] has keys — cost if wrong: one validation check to add.
+- Ruling: PROF-009/AC1 model hash and runtime fingerprint in the resolved profile stay for T5.5/T5.7 — the hash cache and the store that use them are built there — cost if wrong: resolved_hash changes once more, nothing stored uses it yet except validation records.
+- Ruling: RT-005/AC1 met with a note — upstream has no llama-bench binary, codacus-testing does not exist — cost if wrong: one more operator capture.
+- Ruling: a credential-named flag followed by a dash token is refused — the two readings cannot be told apart, the refusal is safe — cost if wrong: a credential that starts with a dash must go through env.
+- Ruling: values that the help lists are enforced (D2) — INV-03 and docs/configuration.md say so — cost if wrong: a value the help forgets is refused until the check is relaxed.
+- Ruling: an unlisted LLAMA_ARG_* in a configured env warns and passes (D3) — RT-021 allows configured env, INV-03 forbids silence — cost if wrong: turn the warning into a refusal.
+- Ruling: a default runtime with no router starts with preload_profile, else with its only served profile (D4) — cost if wrong: one more start at daemon start.
+- Ruling (replaces the D4 ruling): DMN-012/AC1 is kept; a routerless default runtime starts with preload_profile, else on the first request; CR-23 withdrawn — the requirement already decides it — cost if wrong: one amendment and a start at daemon start. Orders: task-20/v-fix-orders-3.md, dispatch after SV b0rj2tos2 and the review.
+- Ruling: a failed request-driven first start ends the wait until the operator starts it — prevents a start loop — cost if wrong: one manual start.
+- Ruling: an override does not switch off a listed value check, so mtp with spec_type="mtp" is refused (M-7) — the help lists the values — cost if wrong: one value to allow.
+- Ruling: a literal credential in extra_args, preset_globals, env or process_env makes a v2 config invalid — REQ-SEC-003/AC3 and INV-16 say so — cost if wrong: a runtime cannot get HF_TOKEN through LazyLlama until a reference key exists (needs the operator: new config key).
+- Ruling: D5 is solved in the client without an admin API change — CLAUDE.md section 8 — cost if wrong: a window of milliseconds stays.
+- Ruling: LLAMA_ARG_* values that the help lists are judged like the flag (R1) — INV-03 — cost if wrong: a value the help forgets is refused.
+- Ruling: D5b counts as a defect — the later stop is the operator's last word — cost if wrong: the command must be given again.
+- Ruling (replaces the earlier PROF-009 ruling): the fingerprint enters resolved_hash now, only the model hash waits for P5 — T4.4 cites PROF-009 and T4.8 has the data — cost if wrong: one more reload after a runtime update.
+- Ruling: CFG-006/AC1 and SEC-002/AC2 for non-loopback listeners stay deferred to T9.2; needs a recorded entry: CR-25, operator approves with G4 — cost if wrong: one check.
+- Ruling: values under env, process_env, extra_args, preset_globals stay hidden in diagnostics although CFG-003/AC2 asks for the value found — INV-16 is an invariant — recorded in CR-25 as a clarification — cost if wrong: show them again.
+- Ruling: item 29 is done now — the cause of the late start is in the daemon, not in the test — cost if wrong: one small commit.
+- review 9 (items 32-34): accepted, 0 C/I, 7 Minor. Ruling: fix M1 + doc lines M3 M4 M7 now; M2 M5 M6 minor (deferred): M2 double failure of reread and put_back; M5 no dead-worker test for hot-swap/load_again/external; M6 no test for a profile moved to another runtime or removed. Cost if wrong: small. Wait for SV end first.
+
+## Deferred points (88 lines)
+
+- Task 1: minor (deferred): duplicated path_to_error→toml_error closure x3 (loader parse, parse_v2_raw, profile_files)
+- Task 1: minor (deferred): Profile #[serde(flatten)] params unchecked until T4.3 — T4.3 must reject unknown keys
+- Task 1: minor (deferred): semantic config errors carry no line:col (parse/unknown-key errors do)
+- Task 1: minor (deferred): v1 `config check` output with v2 section untested end-to-end; re-reads file
+- Task 1: minor (deferred): validate_security non-loopback rule is comment-only until [remote] keys (T9.1)
+- Task 1: minor (deferred): validate_v2 still labels every profile `config.toml [profiles.X]` (unreachable via load; wrong if called directly)
+- Task 2: minor (deferred): keys + require_auth swapped in two stores → µs window of mixed state on reload (one Snapshot behind one RwLock fixes it)
+- Task 2: minor (deferred): STARTUP_COPIES misses non-active runtimes, capability_overrides/channel/bench, helper threads/ctx_size/process_env — later consumers (T4.4, T4.7, T4.18) must add their paths
+- Task 2: minor (deferred): ReloadCtx::config() has no consumer; later tasks that make a setting live must read it and drop the path from STARTUP_COPIES
+- Task 2: minor (deferred): client= log line via tracing::info lacks a comment forbidding header/query fields
+- Task 3: minor (deferred): DEFAULT_ON duplicated in param_table.rs and test (make pub const for T4.7)
+- Task 3: minor (deferred): Kind::Path accepts empty string
+- Task 3: minor (deferred): async_cpu bool maps to negative flag --no-sched-async-cpu; comment for T4.10
+- Task 3: minor (deferred): alias config test covers only "-flag value" form; "--flag=value" covered by proptest only
+- Task 4: minor (deferred): Runtime::restart / WarmRequest unload take the main lock twice → concurrent start can make restart a no-op
+- Task 4: minor (deferred): fake-llama-server stale duplicate doc comment; stray cwd scenario.toml silently applied
+- Task 4: minor (deferred): CHANGELOG/operations.md name CUDA_VISIBLE_DEVICES but not LD_LIBRARY_PATH
+- Task 4: minor (deferred): env hash not length-prefixed (newline-in-value collision, theoretical)
+- Task 4: minor (deferred): admin_transport flake root cause unproven — record in PROGRESS
+- Task 4: minor (deferred): main tokio mutex held across backend start/stop → status reads block up to 2*grace+probe
+- Task 4: minor (deferred): after a timed-out stop, `stopping` stays true and health shows "stop failed" until a retry succeeds (intended degraded state)
+- Task 5: minor (deferred): router ready_ids silently ignores unknown status (log it)
+- Task 5: minor (deferred): persistently failing foreign unload flaps Degrade/Recover
+- Task 5: minor (deferred): ensure AlreadyResident silently adopts a foreign model (log it)
+- Task 5: minor (deferred): hotswap builds a new reqwest::Client per fallback
+- Task 5: minor (deferred): storage/presets.rs fixed temp file name (concurrent writers collide)
+- Task 5: minor (deferred): mutation gaps — state-dir location, INV-03 drop of process-scope/variant params
+- Task 5: minor (deferred → P6 leases): reconcile unload not serialized with ensure_lock — a foreign resident model claimed by begin() between the re-check and the POST can be unloaded
+- Task 5: minor (deferred): two concurrent loads of the same model can leave a stale registration (treated as ours — harmless direction)
+- Task 6: minor (deferred): AC2 generator lacks key case variants, [*]/short-alias collisions, extra list values; 64 cases only
+- Task 6: minor (deferred): backups ignore source file mode
+- Task 6: minor (deferred): config module imports runtime::resolved (layering)
+- Task 6: minor (deferred): no test pins strict vs lenient to_v2 equality on representable input (shared convert() path makes drift unlikely)
+- Task 6: minor (deferred → rust-review): INI redaction is a keyword denylist — a bare stray value line (e.g. `sk-abc`), `passphrase`/`auth` keys still echoed; consider allowlist (echo only known non-secret registry keys)
+- Task 7: deferred to T4.8: cache --help/--version/lib scan per binary fingerprint; variant flag names only in evidence line
+- Task 7: minor (deferred): probe kills its pgroup only on timeout — children of a normally exiting --help survive
+- Task 7: minor (deferred → T4.8): --help/--version serial (2×STARTUP_MS worst case) + lib scan each start — parallelize or cache by fingerprint
+- Task 7: minor (deferred): is_executable_file blocking metadata on async path (negligible)
+- Task 8: minor (deferred): one unreadable lib nulls the whole libs field; empty name for unnamed lib file; origin_url section match is case-sensitive
+- Task 8: minor (deferred): loose ref symlinked outside .git still read (content used only if hex commit); `https://host/path@v1` withheld as null (lossy, safe)
+- Task 9: minor (deferred): mem::forget tempdir in tests/cli_commands.rs
+- Task 9: minor (deferred): changed model path shows pending-restart for preset while availability follows at once; /v1/models 500 + `unavailable_error` on a failed availability task (re-review to judge)
+- Task 9: minor (deferred): CapabilityBoard keeps last probe until next start (documented); callers of api.ensure outside client routes not checked for serve=false; startup vs reload derivations of `managed` not proven equal
+- Task 10: minor (deferred): --force cancels streams before replan; no tuner-text test; no proxy test of guard release on disconnect/upstream error; `runtime use` of a non-router runtime always refused; no rollback when the new runtime fails to start (reported, documented)
+- Task 10: minor (deferred): STRIPPED lacks api-key, ssl-*, models-* keys (a [*] key of these fails every reload); facts stamp may mismatch if `server` changes during a drain; canonicalization mutation coarser than the long-key test name
+- Task 11: minor (deferred): status.helpers is a start-up snapshot while runtime list follows a reload; no single-flight around parallel probes
+- Task 11: minor (deferred, security-relevant): status.runtime.health (start error) and status.unavailable[].reason can show host paths to inference-scope clients; predates T4.11 — decide at the final review / rust-review
+- Task 12: minor (deferred): status residency state and reason use separate locks (predates T4.12); pid*100 port blocks can overlap between processes; runtime_parity duplicates the rig's private-fake setup
+- Task 14: minor (deferred): N4 no note when a target rebuilt in place is promoted to other paths (rare with one directory per commit); service stop can report success while a stuck scratch tree still runs; no test injects a panic
+- Task 14: minor (deferred): build script needs `git worktree prune` before the add (deleted source tree); doc comment of redact_args sits on secret_flag (src/runtime/channels.rs:143)
+- Task 15: minor (deferred): M4 no cancel for a waiting apply, which holds the ensure lock (P6 queue)
+- Task 17: minor (deferred): preset_globals can stay in pending_restart after a profile apply reread the preset; external mode lists server and env although status shows them at once; probe_api (capability_probe.rs:307, no caller, no bearer) and tools/fake-llama-server record.rs:80 have no no_proxy()
+- Task 17: minor (deferred): capability_overrides that change no argument are listed as pending while `runtime use` says nothing changes (src/runtime/pinned.rs:116-145)
+- Task 18: minor (deferred): M-4 a helper can restart during the shutdown drain; stop_all ends it (src/daemon/shutdown.rs:49-77)
+- Task 18: minor (deferred): five base flags of the helper argv are not checked against the help (main does the same); the env record is a log line only
+- CI: minor (deferred): M4 acceptance daemons use the host nvidia-smi (protected files, tests/acceptance/harness.rs:198,586): operator decision at the final review
+- CI: minor (deferred): tools/fake-llama-server/src/engine.rs is over 400 lines (older)
+- Task 18: minor (deferred): N-5 worst-case stop (30 s drain + 24 s helper stop) exceeds TimeoutStopSec=45 (src/runtime/helper_board.rs:244-262, docs/operations.md:139); systemd then kills, the guards end the trees
+- CI: minor (deferred): m3 fake copy inside the 2 s budget (tests/daemon_lifecycle.rs:122); m4 poll without timeout (hardening.rs:503); m5 `listed` prints no daemon log (hardening.rs:36)
+- Task 18: minor (deferred): no test for an `ss` that exits with an error
+- Task 18: minor (deferred): F-4 the foreign-listener test takes at least 30 s (tests/runtime_helpers.rs:1247)
+- Task 13: minor (deferred): M-4 T4.16 scan must allow runtime/mod.rs:18; M-5 async_cpu=true on a default-off or unknown-default build is accepted and writes nothing
+- Task 13: minor (deferred): runtime-env gap also fires for a value the baseline overrides or that is off (params.rs:216-226)
+- Task 19: minor (deferred): m-2 helper key reused across restarts; m-8 a GET closed with no answer says OFFLINE; m-9 no test for a POST timeout or the TUI unknown line; m-10 404 instead of 503 before helpers register
+- Task 19: minor (deferred): both-helps test is a word heuristic (m-1); dropping --fim-qwen-*-spec loses its batch/ctx/cache-reuse settings with no gap (m-2); a kept -ctk f16 in extra_args still lists the global it overrides (m-3); profile show gives stored params, not the running ones (m-4)
+- Task 16: minor (deferred): M-3 a marker needs no reason (older); M-4 the scan covers src/ only, not tools/ or build.rs; M-5 helper launch tests live in the fork module
+- Task 16: minor (deferred): N-1 the fixed reason text at src/daemon/reload.rs:41 must change when P5 sets the mark; the self-test passes for an unrelated wider allowlist entry such as src/proxy/
+- Fix 413: minor (deferred): the same broken pipe can hide a 401/403 on a large body (read, not tested); /v1/ensure keeps axum's 2 MB limit instead of max_body_bytes (older)
+- Fix 413: minor (deferred): m-1 the 128 MiB drain bound does not follow max_body_bytes; m-2 a sender that needs > 10 s still loses the 413; m-3 admin routes that never read their body no longer notice a disconnect while the handler runs; m-4 test gaps (expect-continue, admin route, upstream 413, idle timeout)
+- Security fix A: minor (deferred): M-10 runtime stdout and stderr lines can interleave in the log
+- Security fix B: minor (deferred): M-6 port audit says BLOCKED for an owner that ss does not show, and can say SECURE for a socket shared with an unseen process; M-7 other user's key file reports "permission denied", not the owner; M-8 harmless key names (allow_query_token, TOKENIZERS_*) have their value hidden in diagnostics; M-10 auth failure map has no cap within a window
+- Security fix A: minor (deferred): N-4 the tuner view can wait up to model_load_ms during a runtime start; N-7 drain + change wait (30 s + 30 s) can exceed TimeoutStopSec=45 (see T18); validation during Starting fails with "the key is not sent"; external mode: service stop does not end an orphaned load
+- Security fix B: minor (deferred): N-3 the port audit can show an old SECURE during a start or stop; external mode shows BLOCKED BY for a wrapper that runs another binary name, and after a reload that changes `server`; helper_probe_shutdown depends on the error text at capability_probe.rs:33
+- Security fix C: minor (deferred): M-1 stalled uploads can hold the body budget (operator decision, CR-21 to file: body idle limit); M-3 a slow reader loses connection reuse; M-5 Unix socket connection stays open for a client that does not read; M-6 a client at a few KB/s could be cut (estimate)
+- Security fix A: minor (deferred): a late reply of an ended runtime can still apply Degrade (reconcile.rs:91) or add old model ids to loaded_by_us (reconcile.rs:57); between an exit and the next check `ready` is still Up (known limit); no test pins the second locked section (monitor.rs:167-170)
+- Fix D: complete (18cf30c..8fc93d0, round 1 re-review clean). minor (deferred) N-1: a body the app drops unread is not reported as ended, so a pipelining client's partial next head can still get 120 s (Drop for Watched would fix it)
+- Final: minor (deferred): load_model/WarmRequest unload have no production caller; host paths in inference-scope status (before P9)
+- Final: minor (deferred): R-3 on a runtime without a router, a request for another profile of the same env is answered by the loaded model (older than Phase 4's wave); a waiting request-driven switch has no time limit and queues later requests; a hung guard is not killed by the daemon
+- Review of G4-fix-1: 0 Critical, 0 new Important; I-1 older (-hft not a credential). Items 9-12 added to v-fix-orders-3.md (I-1, M-2, M-4..M-8, M-10). minor (deferred): M-1 runtime_settings and external probe go beside the trait. For the operator: M-3 CLAUDE.md section 11 says crash dumps go to $HOME (outdated); one refused profile stops the start of its whole env group (older behavior, RT-008/AC2).
+- minor (deferred): M-6 config check does not know a credential spelling that only a probed help gives (no captured build has one); M-8 pinned backend counts miss several call sites.
+- minor (deferred): service stop after a crash replaces "exited: <reason>" with "stopped" in status; private_dir follows a symlinked state dir and sets its target 0700; a value of another flag that contains a credential flag word is refused; M-3 has no test (no hook).
+- minor (deferred): `--api-keVALUE` and a plural name (LLAMA_API_TOKENS) are printed by config check; `service restart` of one client refuses another's pending change with "stopped in the meantime"; a credential of the daemon's own environment that a runtime prints stays in the log (shown with the fake only).
+- minor (deferred): no line/column in diagnostics for profiles/ files and for key/token resolution errors (CFG-003/AC2; the path and key are named; 9cc9449 had none either).
+- minor (deferred): m-2 a rebuild that adds a capability: first apply refused, `service restart` helps; m-4 soft open-files limit is raised after the bind now.
+- minor (deferred): O2 a broken new binary: `profile apply` reloads in the old process and does not name the file, a later `service restart` stops the runtime and fails; O4 `pending_restart` stays null after a rebuild and `profile show` gives the file's build; O5 a change of the libraries alone is not in resolved_hash; contrived credential spellings under an ordinary key are said.
+- minor (deferred): on a runtime with no router, the preview of a tuner change that alters no argument and no env says "restart", the apply says "nothing changes".
+- minor (deferred): the TUI does not read the tuner view again after a rebuild while its screen is open (prompt says reload, daemon restarts); runtime with no router: a GGUF replaced at the same path needs `service restart`.
+- re-review item 35: APPROVED. minor (deferred): N1 the fallback listing (kernel without CONFIG_PROC_CHILDREN) is blocked by a process with a non-UTF-8 name; falls back to the 300 s limit. N2 the test covers known/all_dead only. N3 a doc comment sits on the wrong test in worker_watch.rs.

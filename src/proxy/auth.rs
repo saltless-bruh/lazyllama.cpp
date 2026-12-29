@@ -1,46 +1,21 @@
 //! One authentication layer for the whole router, driven by the Appendix A policy table
 //! (REQ-SEC-001/002/004/005/011/015, REQ-PRX-016). Handlers contain no auth logic.
+use super::failure_log::FailureLog;
+use super::helper_routes::ServedBy;
+use super::keys::KeyStore;
+use crate::config::KeyScope;
 use crate::error::{ApiError, ErrorCode};
 use crate::proxy::streaming::RequestId;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{Method, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use subtle::ConstantTimeEq;
 
-/// Removes known secret values and credential-shaped substrings from a log line (REQ-SEC-006/AC1).
-#[derive(Debug, Clone, Default)]
-pub struct Redactor {
-    secrets: Vec<String>,
-    bearer: Option<regex::Regex>,
-    query: Option<regex::Regex>,
-}
-impl Redactor {
-    pub fn new(secrets: Vec<String>) -> Self {
-        Self {
-            secrets: secrets.into_iter().filter(|s| !s.is_empty()).collect(),
-            bearer: regex::Regex::new(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+").ok(),
-            query: regex::Regex::new(r"([?&]token=)[^&\s]+").ok(),
-        }
-    }
-    pub fn redact(&self, line: &str) -> String {
-        let mut out = line.to_string();
-        for s in &self.secrets {
-            out = out.replace(s, "<redacted>");
-        }
-        if let Some(re) = &self.bearer {
-            out = re.replace_all(&out, "${1}<redacted>").into_owned();
-        }
-        if let Some(re) = &self.query {
-            out = re.replace_all(&out, "${1}<redacted>").into_owned();
-        }
-        out
-    }
-}
+pub use super::redact::Redactor;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Auth {
@@ -62,6 +37,17 @@ pub struct RoutePolicy {
     pub scope: Scope,
     /// `?token=` accepted only here, only on GET, only when `allow_query_token` (REQ-SEC-005/AC3).
     pub query_token_compat: bool,
+}
+
+/// A `POST` that needs a credential of the inference scope.
+const fn inference_post(path: &'static str) -> RoutePolicy {
+    RoutePolicy {
+        path,
+        methods: &[Method::POST],
+        auth: Auth::Required,
+        scope: Scope::Inference,
+        query_token_compat: false,
+    }
 }
 
 /// Appendix A, the P1 subset. A route exists only if it is listed here AND in
@@ -95,6 +81,8 @@ pub const POLICY: &[RoutePolicy] = &[
         scope: Scope::Inference,
         query_token_compat: false,
     },
+    inference_post("/v1/embeddings"),
+    inference_post("/v1/rerank"),
     RoutePolicy {
         path: "/v1/ensure",
         methods: &[Method::POST],
@@ -237,11 +225,13 @@ fn strip_query_token(uri: &Uri) -> Uri {
 
 pub struct AuthState {
     token: Option<String>,
+    /// Labeled keys (REQ-SEC-014), replaced live by a config reload.
+    keys: Arc<KeyStore>,
     /// The daemon's admin token; `None` on a listener without the admin API (nothing grants admin).
     admin_token: Option<String>,
     allow_query_token: bool,
     log: Box<dyn Fn(String) + Send + Sync>,
-    last_failure: Mutex<HashMap<IpAddr, Instant>>,
+    failures: Mutex<FailureLog>,
 }
 
 impl AuthState {
@@ -260,28 +250,40 @@ impl AuthState {
         allow_query_token: bool,
         log: impl Fn(String) + Send + Sync + 'static,
     ) -> Arc<Self> {
+        Self::with_keys(
+            token,
+            admin_token,
+            KeyStore::default().into(),
+            allow_query_token,
+            log,
+        )
+    }
+
+    /// Like `with_admin`, also accepting the labeled `keys`.
+    pub fn with_keys(
+        token: Option<String>,
+        admin_token: Option<String>,
+        keys: Arc<KeyStore>,
+        allow_query_token: bool,
+        log: impl Fn(String) + Send + Sync + 'static,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            keys,
             token,
             admin_token,
             allow_query_token,
             log: Box::new(log),
-            last_failure: Mutex::new(HashMap::new()),
+            failures: Mutex::default(),
         })
     }
 
     /// At most one line per peer per second (REQ-SEC-011/AC1); never the credential.
     fn log_failure(&self, peer: Option<SocketAddr>, method: &Method, path: &str, reason: &str) {
-        let ip = peer.map(|p| p.ip());
-        if let Some(ip) = ip
-            && let Ok(mut m) = self.last_failure.lock()
+        if let Some(ip) = peer.map(|p| p.ip())
+            && let Ok(mut failures) = self.failures.lock()
+            && !failures.admit(ip, Instant::now())
         {
-            let now = Instant::now();
-            if m.get(&ip)
-                .is_some_and(|t| now.duration_since(*t) < Duration::from_secs(1))
-            {
-                return;
-            }
-            m.insert(ip, now);
+            return;
         }
         let peer = peer.map_or_else(|| "unknown".to_string(), |p| p.to_string());
         (self.log)(format!(
@@ -315,18 +317,32 @@ pub async fn middleware(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(bearer_from_header);
-    let bearer_valid = bearer.is_some_and(|t| token_matches(auth.token.as_deref(), t));
-    let admin = if req.extensions().get::<ConnectInfo<UdsPeer>>().is_some() {
-        AdminCred::Uds
-    } else if bearer.is_some_and(|t| token_matches(auth.admin_token.as_deref(), t)) {
-        AdminCred::Token
+    // one look: the keys and `require_auth` of the same configuration
+    let table = auth.keys.snapshot();
+    let key = bearer.and_then(|t| table.find(t));
+    let control_valid = bearer.is_some_and(|t| token_matches(auth.token.as_deref(), t));
+    let bearer_valid = control_valid || key.is_some();
+    let admin_valid = bearer.is_some_and(|t| token_matches(auth.admin_token.as_deref(), t));
+    let (admin, client) = if req.extensions().get::<ConnectInfo<UdsPeer>>().is_some() {
+        (AdminCred::Uds, "uds".to_string())
+    } else if admin_valid {
+        (AdminCred::Token, "admin".to_string())
+    } else if let Some(k) = key {
+        let admin = if k.scope == KeyScope::Admin {
+            AdminCred::Token
+        } else {
+            AdminCred::None
+        };
+        (admin, k.label)
+    } else if control_valid {
+        (AdminCred::None, "control-token".to_string())
     } else {
-        AdminCred::None
+        (AdminCred::None, "anonymous".to_string())
     };
     let query_valid =
         query_token(req.uri()).is_some_and(|t| token_matches(auth.token.as_deref(), &t));
     let presented = Presented {
-        token_configured: auth.token.is_some(),
+        token_configured: auth.token.is_some() || !table.is_empty() || table.require_auth(),
         bearer_valid,
         query_valid,
         allow_query: auth.allow_query_token,
@@ -337,7 +353,14 @@ pub async fn middleware(
             if query_valid {
                 *req.uri_mut() = strip_query_token(req.uri());
             }
-            next.run(req).await
+            let resp = next.run(req).await;
+            if policy.auth == Auth::Required {
+                // REQ-SEC-014/AC2: the label is the client identity; never the secret.
+                let status = resp.status().as_u16();
+                let helper = ServedBy::suffix(&resp);
+                tracing::info!("request: {method} {path} client={client} status={status}{helper}");
+            }
+            resp
         }
         Err(ErrorCode::AuthRequired) => {
             let peer = req

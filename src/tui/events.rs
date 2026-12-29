@@ -25,6 +25,21 @@ pub fn apply_event(app: &mut App, event: Event) {
             );
             app.add_log(format!("API Strike: {ttft} | {pp} | {tg} | {final_msg}"));
         }
+        Event::Requests { prompt, counts } => {
+            if prompt == app.prompt && app.pending_disruption.is_some() {
+                app.requests = Some(counts);
+            }
+        }
+        Event::PromptMark {
+            prompt,
+            mark,
+            stopped,
+        } => {
+            if prompt == app.prompt && app.pending_disruption.is_some() {
+                app.prompt_mark = mark;
+                app.prompt_stopped = stopped;
+            }
+        }
         Event::ModelsFetched(models) => apply_models(app, models),
         Event::PortAudit(status) => {
             app.port_status = status;
@@ -55,16 +70,28 @@ pub fn apply_event(app: &mut App, event: Event) {
             app.cpu_history.push(cpu_load);
         }
         Event::LogLine(line) => {
+            // the daemon's only notice of a reload is this line
+            app.panels.stale |= line.starts_with("config reloaded:");
             app.add_log(line);
         }
+        Event::View(reply) => app.apply_view(*reply),
         Event::ActiveModelSet(m) => {
+            app.panels.stale = true;
             app.active_model = m.clone();
             app.add_log(format!(">>> EXTERNAL: resident model is now {}", m));
+        }
+        // the target of the panels stays: it is what the operator chose, not what is resident
+        Event::ActiveModelCleared => {
+            app.panels.stale = true;
+            app.add_log(">>> EXTERNAL: no model is resident now".to_string());
         }
         // Daemon-side bookkeeping: the TUI sees its effects through log lines and status.
         Event::TaskFailed { .. } | Event::LoadStarted { .. } | Event::LoadFinished { .. } => {}
         Event::Offline(tried) => app.offline = Some(tried),
-        Event::Online(session) => app.apply_session(&session),
+        Event::Online(session) => {
+            app.panels.stale = true;
+            app.apply_session(&session);
+        }
         Event::Error { source, message } => {
             if source == "interrogator" {
                 // Show why the strike failed in the deck instead of leaving "Sending payload...".
@@ -76,7 +103,7 @@ pub fn apply_event(app: &mut App, event: Event) {
             app.last_error = Some(format!("{source}: {message}"));
             app.add_log(format!(">>> ERROR [{source}]: {message}"));
         }
-        Event::Tick => {}
+        Event::Tick | Event::StartupResidency(_) => {}
     }
 }
 

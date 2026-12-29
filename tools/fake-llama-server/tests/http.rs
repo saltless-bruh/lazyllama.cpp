@@ -414,6 +414,52 @@ async fn client_disconnect_is_recorded() {
     assert_eq!(d[0]["path"], "/v1/chat/completions");
 }
 
+/// Verifies: REQ-TST-011/AC1 (a stream that the test releases; a client that leaves a held one)
+#[tokio::test]
+async fn a_held_stream_ends_only_when_its_release_file_exists() {
+    let gate = std::env::temp_dir().join(format!("fake-gate-{}", std::process::id()));
+    let _ = std::fs::remove_file(&gate);
+    let mut s = ab().with_chat_chunks(&["x"]);
+    s.hold_stream_until = Some(gate.clone());
+    let f = spawn(s).await;
+    let body = json!({"model": "A", "stream": true, "messages": []});
+    let start = || {
+        reqwest::Client::new()
+            .post(format!("{}/v1/chat/completions", f.base_url()))
+            .json(&body)
+            .send()
+    };
+    let mut held = start().await.unwrap();
+    let first = held
+        .chunk()
+        .await
+        .unwrap()
+        .expect("the piece before the last");
+    assert!(!String::from_utf8_lossy(&first).contains("[DONE]"));
+    let more = tokio::time::timeout(Duration::from_millis(300), held.chunk()).await;
+    assert!(
+        more.is_err(),
+        "the stream went on without the release: {more:?}"
+    );
+    std::fs::write(&gate, "").unwrap();
+    let (rest, error) = read_all(&mut held).await;
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(rest, "data: [DONE]\n\n");
+
+    std::fs::remove_file(&gate).unwrap();
+    let mut left = start().await.unwrap();
+    left.chunk().await.unwrap().expect("a piece");
+    drop(left);
+    let end = Instant::now() + Duration::from_secs(10);
+    while f.recorder.of_kind("disconnect").is_empty() {
+        assert!(
+            Instant::now() < end,
+            "the held stream did not see the client leave"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// Verifies: REQ-TST-011/AC1 (raw chunk fault; send timestamps; in-flight count; drop-detected disconnect)
 #[tokio::test]
 async fn raw_chunks_stream_verbatim_with_timestamps_and_track_in_flight() {
@@ -446,4 +492,56 @@ async fn raw_chunks_stream_verbatim_with_timestamps_and_track_in_flight() {
         0,
         "completed streams leave the counter where it was"
     );
+}
+
+/// Verifies: REQ-TST-011/AC1
+#[tokio::test]
+async fn embeddings_and_rerank_have_default_bodies_and_are_recorded() {
+    let f = spawn(ab()).await;
+    let (code, v) = post(
+        format!("{}/v1/embeddings", f.base_url()),
+        json!({"model": "embed", "input": "hi"}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(v["model"], "embed");
+    assert!(v["data"][0]["embedding"].is_array());
+    let (code, v) = post(
+        format!("{}/v1/rerank", f.base_url()),
+        json!({"model": "rank", "query": "q", "documents": ["d"]}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(v["model"], "rank");
+    assert!(v["results"][0]["relevance_score"].is_number());
+    let paths: Vec<String> = f
+        .recorder
+        .of_kind("request")
+        .iter()
+        .map(|e| e["path"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(paths, ["/v1/embeddings", "/v1/rerank"]);
+    let first = &f.recorder.of_kind("request")[0];
+    assert!(first["body"].as_str().unwrap().contains("\"input\""));
+}
+
+/// Verifies: REQ-TST-011/AC1
+#[tokio::test]
+async fn a_scenario_route_replaces_the_default_embeddings_body_byte_for_byte() {
+    let body = "{\"object\":\"list\",  \"data\":[ ],\"marker\":\"exact\"}";
+    let f = spawn(ab().with_fault(
+        "POST /v1/embeddings",
+        fake_llama_server::Fault::Status {
+            code: 200,
+            body: body.into(),
+        },
+    ))
+    .await;
+    let resp = reqwest::Client::new()
+        .post(format!("{}/v1/embeddings", f.base_url()))
+        .json(&json!({"model": "embed", "input": "x"}))
+        .send()
+        .await
+        .expect("request");
+    assert_eq!(resp.bytes().await.expect("body"), body.as_bytes());
 }

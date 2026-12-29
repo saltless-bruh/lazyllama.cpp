@@ -4,7 +4,7 @@ use crate::harness::{DAEMON_STATES, Site, Spec, proc_stat};
 
 /// Verifies: REQ-DMN-001/AC1
 ///
-/// `setsid saltnitor daemon </dev/null` with stdout and stderr in files (no pty): the daemon
+/// `setsid lazyllama daemon </dev/null` with stdout and stderr in files (no pty): the daemon
 /// has no controlling terminal, answers `GET /healthz` with 200, and `GET /v1/status` carries a
 /// `daemon_state`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

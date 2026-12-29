@@ -46,6 +46,6 @@ pub fn spawn_key_poller(tx_keys: mpsc::Sender<Event>) {
         });
     if let Err(e) = spawned {
         // The terminal cannot be read without this thread; say so rather than run deaf.
-        eprintln!("saltnitor: cannot start key poller thread: {e}");
+        eprintln!("lazyllama: cannot start key poller thread: {e}");
     }
 }

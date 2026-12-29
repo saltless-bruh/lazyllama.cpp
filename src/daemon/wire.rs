@@ -40,7 +40,8 @@ pub enum WireEvent {
         text: String,
     },
     ActiveModel {
-        profile: String,
+        /// `None`: no model is resident.
+        profile: Option<String>,
     },
     Error {
         source: String,
@@ -121,7 +122,10 @@ impl WireEvent {
             Event::LogLine(line) => WireEvent::Log { line: line.clone() },
             Event::ModelsFetched(ids) => WireEvent::Models { ids: ids.clone() },
             Event::PortAudit(text) => WireEvent::PortAudit { text: text.clone() },
-            Event::ActiveModelSet(p) => WireEvent::ActiveModel { profile: p.clone() },
+            Event::ActiveModelSet(p) => WireEvent::ActiveModel {
+                profile: Some(p.clone()),
+            },
+            Event::ActiveModelCleared => WireEvent::ActiveModel { profile: None },
             Event::Error { source, message } => WireEvent::Error {
                 source: source.clone(),
                 message: message.clone(),
@@ -135,7 +139,11 @@ impl WireEvent {
             | Event::LoadStarted { .. }
             | Event::LoadFinished { .. }
             | Event::Offline(_)
-            | Event::Online(_) => return None,
+            | Event::Online(_)
+            | Event::Requests { .. }
+            | Event::PromptMark { .. }
+            | Event::StartupResidency(_)
+            | Event::View(_) => return None,
         })
     }
 }

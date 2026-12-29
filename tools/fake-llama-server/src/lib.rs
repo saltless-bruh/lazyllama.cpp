@@ -1,4 +1,4 @@
-//! Scenario-driven stand-in for llama-server, for Saltnitor's tests (REQ-TST-011).
+//! Scenario-driven stand-in for llama-server, for LazyLlama's tests (REQ-TST-011).
 //!
 //! * In-process: [`spawn`] a [`Scenario`] on a loopback port and read what it saw from
 //!   [`Handle::recorder`].
@@ -7,7 +7,9 @@
 mod engine;
 pub mod record;
 mod recorder;
+mod router_preset;
 mod scenario;
+mod worker;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -15,6 +17,7 @@ use std::sync::Arc;
 pub use engine::CrashMode;
 pub use recorder::Recorder;
 pub use scenario::{Fault, ModelSpec, ModelsShape, OomRule, Scenario};
+pub use worker::WorkerLoad;
 
 /// A running in-process fake. Dropping it stops the server.
 pub struct Handle {

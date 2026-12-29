@@ -1,8 +1,11 @@
 //! Scenario: the data a test (or `FAKE_SCENARIO` TOML) gives the fake runtime.
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+
+use crate::worker::WorkerLoad;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +36,62 @@ pub struct Scenario {
     /// sets it from its argv; scenario files may set it too.
     #[serde(default)]
     pub api_key: Option<String>,
+    /// Like llama-server `--no-models-autoload`: a chat request for a model that is not loaded
+    /// is refused (and recorded as `autoload_refused`) instead of loading it. The binary sets
+    /// it from its argv; scenario files may set it too.
+    #[serde(default)]
+    pub no_autoload: bool,
+    /// Like llama-server `--models-preset`: the preset is cached at start and read again only on
+    /// `GET /models?reload=1`. The binary sets it from its argv.
+    #[serde(default)]
+    pub models_preset: Option<PathBuf>,
+    /// The real router's timing: `POST /models/unload` only signals (the model is gone a moment
+    /// later) and `POST /models/load` of a model whose instance still runs is a 400. Off by
+    /// default: a scenario asks for it.
+    #[serde(default)]
+    pub async_unload: bool,
+    /// The `--help` text the fake serves; the preset keys are listed by its spellings. The binary
+    /// sets it.
+    #[serde(default)]
+    pub help: Option<String>,
+    /// Values the router's own command line gives: they win over the preset in the listing.
+    #[serde(default)]
+    pub listing_override: BTreeMap<String, String>,
+    /// `?reload=1` is accepted and does nothing (a build without the reread).
+    #[serde(default)]
+    pub ignore_reload: bool,
+    /// `POST /models/load` of these is accepted and the child then dies: `failed` in the listing.
+    #[serde(default)]
+    pub fail_loads: Vec<String>,
+    /// What the worker process of `POST /models/load` of each of these does.
+    #[serde(default)]
+    pub worker_loads: BTreeMap<String, WorkerLoad>,
+    /// A server that does not check keys, although it is given one. Off by default.
+    #[serde(default)]
+    pub ignore_api_key: bool,
+    /// A `chunks` stream (and the default chat stream) holds back its last piece (for a chat,
+    /// `[DONE]`) until this file exists, so a test decides when the stream ends. A client that
+    /// goes away ends the wait. Off by default.
+    #[serde(default)]
+    pub hold_stream_until: Option<PathBuf>,
+    /// A `chunks` chat that does not stream is answered only once this file exists (after its
+    /// delay), so a test decides when a warm-up load ends. Off by default.
+    #[serde(default)]
+    pub hold_reply_until: Option<PathBuf>,
+    /// `POST /models/load` is accepted and the model stays `loading` until this file exists, so
+    /// a test decides when a load ends. Off by default.
+    #[serde(default)]
+    pub hold_loads_until: Option<PathBuf>,
+    /// Binary only: lines printed to stderr at each chat request. Off by default.
+    #[serde(default)]
+    pub log_on_chat: Vec<String>,
+    /// Binary only: SIGTERM is caught and does nothing, so only SIGKILL ends the fake. Off by
+    /// default.
+    #[serde(default)]
+    pub ignore_sigterm: bool,
+    /// Binary only: stay alive and never listen on the port. Off by default.
+    #[serde(default)]
+    pub no_listen: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -41,6 +100,9 @@ pub struct ModelSpec {
     pub id: String,
     #[serde(default)]
     pub loaded: bool,
+    /// `POST /models/load` is accepted, but the model stays `loading` for ever (a hung load).
+    #[serde(default)]
+    pub never_loads: bool,
 }
 
 /// How `/models` and `/v1/models` report load state.
@@ -50,7 +112,7 @@ pub enum ModelsShape {
     /// Current upstream router: `"status": {"value": "loaded"}`.
     #[default]
     StatusObject,
-    /// What Saltnitor's `router_loaded()` reads at c89f278: `"status": "loaded"`.
+    /// What LazyLlama's `router_loaded()` reads at c89f278: `"status": "loaded"`.
     Legacy,
 }
 
@@ -123,6 +185,7 @@ impl Scenario {
         self.models.push(ModelSpec {
             id: id.to_string(),
             loaded,
+            never_loads: false,
         });
         self
     }

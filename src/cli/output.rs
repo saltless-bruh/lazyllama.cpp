@@ -36,12 +36,12 @@ pub fn not_available(what: &str, json: bool) -> Exit {
 }
 
 /// Report a failure: with `--json` one `{"error","message"}` object on stdout and nothing on
-/// stderr (REQ-CLI-002/AC1); otherwise a `saltnitor: …` line on stderr.
+/// stderr (REQ-CLI-002/AC1); otherwise a `lazyllama: …` line on stderr.
 pub fn report(json: bool, label: &str, message: &str) {
     if json {
         outln(serde_json::json!({ "error": label, "message": message }));
     } else {
-        eprintln!("saltnitor: {message}");
+        eprintln!("lazyllama: {message}");
     }
 }
 
@@ -55,7 +55,7 @@ pub fn out(text: &str) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(Exit::Ok.code()),
         Err(e) => {
-            eprintln!("saltnitor: cannot write the output: {e}");
+            eprintln!("lazyllama: cannot write the output: {e}");
             std::process::exit(Exit::Error.code());
         }
     }

@@ -1,4 +1,4 @@
-//! Saltnitor library surface (CR-7, REQ-ARCH-002). Integration tests and the acceptance suite
+//! LazyLlama library surface (CR-7, REQ-ARCH-002). Integration tests and the acceptance suite
 //! import from here; `src/main.rs` only parses flags and calls `startup::run`.
 pub mod app;
 pub mod auth;

@@ -1,4 +1,4 @@
-//! `saltnitor runtime-guard` (hidden): owns the runtime's process tree for the daemon.
+//! `lazyllama runtime-guard` (hidden): owns the runtime's process tree for the daemon.
 //!
 //! The `llama-server` router forks one worker per loaded model, and the worker holds the VRAM.
 //! `PR_SET_PDEATHSIG` on the router alone would leave the worker running when the daemon dies.
@@ -10,10 +10,13 @@
 //!
 //! Then every remaining descendant (found under the guard in `/proc`) is killed by PID and reaped.
 use rustix::process::{Pid, Signal, getpid, getppid, kill_process, kill_process_group};
+use std::io::Write;
+use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
-/// The line the guard prints (stderr) with the runtime's process group, so the daemon can end
-/// the group itself if the guard is killed.
+/// The line the guard prints with the runtime's process group, so the daemon can end the group
+/// itself if the guard is killed. It goes to the guard's stdout, which carries nothing else: the
+/// runtime writes both of its streams to the guard's stderr, so its output cannot name a group.
 pub const GROUP_LINE: &str = "runtime-guard: group ";
 
 /// How often the guard checks the router while it waits for a graceful exit.
@@ -76,6 +79,13 @@ async fn supervise(a: GuardArgs) -> i32 {
     };
     let mut cmd = std::process::Command::new(&a.program);
     cmd.args(&a.args).process_group(0);
+    match std::io::stderr().as_fd().try_clone_to_owned() {
+        Ok(log) => cmd.stdout(log),
+        Err(e) => {
+            eprintln!("runtime-guard: cannot give the runtime its output: {e}");
+            return 1;
+        }
+    };
     // SAFETY: runs in the child between fork and exec and only makes the prctl syscall
     // (async-signal-safe). The guard forks from its main thread, which lives as long as it.
     unsafe {
@@ -94,7 +104,8 @@ async fn supervise(a: GuardArgs) -> i32 {
     let Some(group) = child.id().and_then(|id| Pid::from_raw(id as i32)) else {
         return 1;
     };
-    eprintln!("{GROUP_LINE}{}", group.as_raw_nonzero());
+    // ignored: a daemon that no longer reads cannot act on the group; the guard still ends it
+    let _ = writeln!(std::io::stdout(), "{GROUP_LINE}{}", group.as_raw_nonzero());
     let code = tokio::select! {
         status = child.wait() => {
             eprintln!("runtime-guard: runtime exited: {}", status.map(|s| s.to_string()).unwrap_or_else(|e| e.to_string()));

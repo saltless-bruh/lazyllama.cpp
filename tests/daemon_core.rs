@@ -37,7 +37,9 @@ async fn status_is_built_from_daemon_state() {
     );
     assert_eq!(v["startup_residency"], "on_first_request");
     assert!(v["tasks"].as_array().is_some_and(|t| !t.is_empty()), "{v}");
-    for later in ["oracle", "requests", "lab", "remote", "unavailable"] {
+    // `unavailable` arrived in P4 (T4.9): a list, empty when every profile is usable
+    assert_eq!(v["unavailable"], serde_json::json!([]), "{v}");
+    for later in ["oracle", "requests", "lab", "remote"] {
         assert!(
             v.get(later).is_none(),
             "`{later}` must be absent until its phase: {v}"

@@ -1,15 +1,15 @@
 # Security
 
-Saltnitor manages a local llama.cpp runtime and exposes an OpenAI-compatible control API
+LazyLlama manages a local llama.cpp runtime and exposes an OpenAI-compatible control API
 (default `127.0.0.1:8765`). This page states what it defends against in v0.2.0, what it does not,
 and how to report a problem.
 
 ## Threat model
 
-| Actor | What Saltnitor does | Evidence |
+| Actor | What LazyLlama does | Evidence |
 |---|---|---|
 | **Tailnet / network peers** that can reach the control port | When a control token is configured, every `/v1` route requires `Authorization: Bearer <token>`; failures are JSON envelopes, compared in constant time. `?token=` is off by default (`allow_query_token`). The control listener binds 127.0.0.1 only (BD-31: the address is not configurable yet); the raw llama-server stays on loopback. Client credentials are never forwarded upstream. | `tests/auth_policy.rs`, `tests/proxy_streaming.rs` |
-| **Other local users** on the machine | Token and key files must be mode 0600 and owned by you, otherwise the config is rejected. Tokens are redacted from logs and crash dumps. The process control (`x`/`X`) only signals processes you own, by exact PID, and refuses PID 1, Saltnitor, the runtime and thread ids. | `tests/secrets.rs`, `tests/process_control.rs` |
+| **Other local users** on the machine | Token and key files must be mode 0600 and owned by you, otherwise the config is rejected. Tokens are redacted from logs and crash dumps. The process control (`x`/`X`) only signals processes you own, by exact PID, and refuses PID 1, LazyLlama, the runtime and thread ids. | `tests/secrets.rs`, `tests/process_control.rs` |
 | **A misbehaving or hung runtime** | Connect, first-byte and idle timeouts, a request body limit (32 MiB by default), and client-disconnect propagation. | `tests/proxy_failures.rs` |
 | **Bad configuration** | Strict parsing: unknown keys and wrong types exit with status 2 and are never silently replaced by defaults. | `tests/config_strict.rs` |
 

@@ -15,24 +15,62 @@ pub struct OomInfo {
     pub total_ram_gb: f64,
 }
 
+/// The oracle's decision on one profile, with the numbers it used (REQ-PROF-005/AC1).
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct OracleVerdict {
+    pub ok: bool,
+    pub need_vram_gb: f64,
+    pub total_vram_gb: f64,
+    pub need_ram_gb: f64,
+    pub total_ram_gb: f64,
+    pub reserve_vram_gb: f64,
+    pub reserve_ram_gb: f64,
+}
+
+/// Whether `prof` fits: its estimate plus the reserve within the total, for VRAM and RAM.
+pub fn judge(
+    prof: &ProfileMeta,
+    total_vram_gb: f64,
+    total_ram_gb: f64,
+    reserve_vram_gb: f64,
+    reserve_ram_gb: f64,
+) -> OracleVerdict {
+    let (need_v, need_r) = estimate_footprint(prof);
+    OracleVerdict {
+        ok: need_v + reserve_vram_gb <= total_vram_gb && need_r + reserve_ram_gb <= total_ram_gb,
+        need_vram_gb: need_v,
+        total_vram_gb,
+        need_ram_gb: need_r,
+        total_ram_gb,
+        reserve_vram_gb,
+        reserve_ram_gb,
+    }
+}
+
 impl ControlApi {
+    pub(crate) async fn verdict(&self, prof: &ProfileMeta) -> OracleVerdict {
+        judge(
+            prof,
+            vram_total_gb().await,
+            total_ram_gb().await,
+            self.reserve_vram_gb,
+            self.reserve_ram_gb,
+        )
+    }
+
     /// Oracle: does `prof` fit once the incumbent is evicted? With --models-max 1
     /// the router evicts the resident model on load, so we check against TOTAL
     /// capacity minus a reserve — not current free.
     pub(crate) async fn oracle(&self, prof: &ProfileMeta) -> Result<(f64, f64), OomInfo> {
-        let (need_v, need_r) = estimate_footprint(prof);
-        let total_v = vram_total_gb().await;
-        let total_r = total_ram_gb().await;
-        let vram_ok = need_v + self.reserve_vram_gb <= total_v;
-        let ram_ok = need_r + self.reserve_ram_gb <= total_r;
-        if vram_ok && ram_ok {
-            Ok((need_v, need_r))
+        let v = self.verdict(prof).await;
+        if v.ok {
+            Ok((v.need_vram_gb, v.need_ram_gb))
         } else {
             Err(OomInfo {
-                need_vram_gb: need_v,
-                total_vram_gb: total_v,
-                need_ram_gb: need_r,
-                total_ram_gb: total_r,
+                need_vram_gb: v.need_vram_gb,
+                total_vram_gb: v.total_vram_gb,
+                need_ram_gb: v.need_ram_gb,
+                total_ram_gb: v.total_ram_gb,
             })
         }
     }
@@ -113,6 +151,11 @@ mod tests {
             offload,
             est_vram_gb: v,
             est_ram_gb: r,
+            serve: true,
+            server: None,
+            files_authoritative: false,
+            runtime: None,
+            profile: None,
         }
     }
 
@@ -120,7 +163,7 @@ mod tests {
     #[test]
     fn parse_params_b_reads_the_first_size_token() {
         for (name, want) in [
-            ("Qwen3-30B-A3B-Q4_K_M.gguf", Some(30.0)),
+            ("Model3-30B-A3B-Q4_K_M.gguf", Some(30.0)),
             ("llama-2-7b-chat.Q8_0.gguf", Some(7.0)),
             ("gemma-3-270M.gguf", None),
             ("mistral.gguf", None),
@@ -164,11 +207,11 @@ mod tests {
             (8.9, 0.0)
         );
         assert_eq!(
-            estimate_footprint(&meta("Qwen3-30B-A3B-Q4_K_M.gguf", true, None, None)),
+            estimate_footprint(&meta("Model3-30B-A3B-Q4_K_M.gguf", true, None, None)),
             (4.7, 15.5)
         );
         assert_eq!(
-            estimate_footprint(&meta("Qwen3-30B-A3B-Q4_K_M.gguf", true, Some(3.0), None)),
+            estimate_footprint(&meta("Model3-30B-A3B-Q4_K_M.gguf", true, Some(3.0), None)),
             (5.7, 15.5)
         );
         assert_eq!(

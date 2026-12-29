@@ -1,6 +1,6 @@
 [package]
-name = "saltnitor"
-version = "0.3.0"
+name = "lazyllama"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.95"   # sysinfo 0.39 requires 1.95; CI's msrv job builds with exactly this
 
@@ -16,11 +16,15 @@ tokio = { version = "1.52.3", features = ["full"] }
 clap = { version = "4.5", features = ["derive"] }
 jiff = "1.1"
 toml = "1.1.2"
+toml_edit = "0.25"   # T4.14 (REQ-RT-013, REQ-CFG-012/AC2): rewrite a runtime table keeping comments; MIT/Apache-2.0, already locked through toml
 thiserror = "2"   # typed internal errors (REQ-ERR-004, REQ-ARCH-008); MIT/Apache-2.0, already transitive
 serde_path_to_error = "0.1"   # dotted key path in config diagnostics (REQ-CFG-003/AC2); MIT/Apache-2.0
+sha2 = "0.10"   # T4.4 (REQ-RT-021, REQ-PROF-009): SHA-256 of the effective env and the resolved profile; MIT/Apache-2.0, already in the tree through pest
 
 # --- added for the headless control API (control_api.rs) ---
 axum = "0.8"            # default features include json + tokio + query (all needed)
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }   # T1.12 (REQ-PRX-010, CR-20): axum::serve has no time limit for a request head; MIT, already locked through axum
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }   # T1.12: TokioIo, TokioTimer and the tower adapter for that server; MIT, already locked through axum
 tokio-stream = { version = "0.1", features = ["time", "sync"] }    # ReceiverStream + StreamExt for the /v1/ensure/stream SSE body; sync: BroadcastStream for /admin/events (T3.4)
 subtle = "2"            # constant-time token comparison (REQ-SEC-004); BSD-3-Clause
 uuid = { version = "1", features = ["v7"] }   # request IDs, REQ-PRX-009; MIT/Apache-2.0
@@ -41,6 +45,7 @@ dbg_macro = "deny"
 unwrap_used = "deny"
 expect_used = "warn"
 too_many_lines = "deny"
+undocumented_unsafe_blocks = "deny"   # every unsafe block states why it is sound (SAFETY:)
 
 [lints]
 workspace = true
@@ -55,6 +60,12 @@ insta = "1.48.0"
 portable-pty = "0.9.0"
 proptest = "1.5"
 tempfile = "3"
+tokio = { version = "1.52.3", features = ["test-util"] }   # paused clock for deadline tests
+
+# Test builds hash the runtime binaries many times: without optimization one hash of the
+# fake runtime takes about 2 s. Release builds are not changed.
+[profile.dev.package.sha2]
+opt-level = 3
 
 # G1+ acceptance suite (REQ-TST-012, CR-7): one target, black-box, never part of `cargo test`.
 [[test]]

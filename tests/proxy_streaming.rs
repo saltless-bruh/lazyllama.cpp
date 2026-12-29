@@ -1,11 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
-//! The proxy streams byte-exact through Saltnitor's real router (REQ-PRX-001…005, -009; REQ-SEC-012).
+//! The proxy streams byte-exact through LazyLlama's real router (REQ-PRX-001…005, -009; REQ-SEC-012).
 mod common;
 use common::*;
 use fake_llama_server::Fault;
+use lazyllama::control_api::{ControlApi, serve};
+use lazyllama::proxy_stream::{ProxyLimits, is_hop_by_hop, request_id_for};
 use proptest::prelude::*;
-use saltnitor::control_api::{ControlApi, serve};
-use saltnitor::proxy_stream::{ProxyLimits, is_hop_by_hop, request_id_for};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -109,6 +109,7 @@ async fn client_credentials_are_stripped_and_the_body_is_forwarded_verbatim() {
         .header("authorization", "Bearer client-secret")
         .header("cookie", "a=b")
         .header("proxy-authorization", "Basic x")
+        .header("x-api-key", "client-secret")
         .body(body)
         .send()
         .await
@@ -126,30 +127,39 @@ async fn client_credentials_are_stripped_and_the_body_is_forwarded_verbatim() {
     assert!(
         chat["headers"].get("cookie").is_none()
             && chat["headers"].get("proxy-authorization").is_none()
+            && chat["headers"].get("x-api-key").is_none()
     );
 }
 
 /// Verifies: REQ-PRX-001/AC1
 #[tokio::test]
-async fn the_six_documented_routes_are_served() {
+async fn the_documented_routes_are_served() {
     let r = rig(scenario(raw(&["ok"], 0)), None, limits()).await;
     let routes = [
         ("GET", "/healthz"),
         ("GET", "/v1/models"),
         ("GET", "/v1/status"),
         ("POST", "/v1/chat/completions"),
+        ("POST", "/v1/embeddings"),
+        ("POST", "/v1/rerank"),
         ("POST", "/v1/ensure"),
         ("GET", "/v1/ensure/stream"),
     ];
-    let mut served: Vec<&str> = saltnitor::control_api::HANDLER_PATHS.to_vec();
+    let mut served: Vec<&str> = lazyllama::control_api::HANDLER_PATHS.to_vec();
     served.sort_unstable();
     let mut documented: Vec<&str> = routes.iter().map(|(_, p)| *p).collect();
     documented.sort_unstable();
     assert_eq!(
         served, documented,
-        "the route table is exactly REQ-PRX-001/AC1"
+        "the route table is exactly REQ-PRX-001/AC1 and REQ-PRX-021/AC1"
     );
+    // the helper routes answer 404 `ENDPOINT_NOT_SUPPORTED` without a helper
+    // (REQ-PRX-021/AC2): `tests/proxy_helpers.rs` covers them
+    let without_helpers = ["/v1/embeddings", "/v1/rerank"];
     for (method, path) in routes {
+        if without_helpers.contains(&path) {
+            continue;
+        }
         let url = format!("{}{path}?profile=A", r.base);
         let req = if method == "GET" {
             r.http.get(url)

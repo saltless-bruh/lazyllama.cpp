@@ -2,20 +2,29 @@
 //! Clients (TUI, CLI) only talk to it.
 pub mod actions;
 pub mod admin;
-pub mod events;
+pub mod detached;
+mod events;
+mod head_timer;
 pub mod lock;
 pub mod logging;
 pub mod paths;
 mod preload;
+mod profile_admin;
+pub mod reload;
+pub mod residency;
+pub mod runtime_admin;
+pub mod runtime_identity;
 pub mod server;
 pub mod shutdown;
 pub mod state;
 pub mod tasks;
+pub(crate) mod tcp_server;
 pub mod token;
 pub mod wire;
 
 use crate::cli::{Cli, Exit};
 use crate::events::Event;
+use crate::proxy::keys::KeyStore;
 use crate::runtime;
 use crate::startup::{self, HostScan, Settings};
 use server::{HostFacts, RuntimeModeName, Shared, hub};
@@ -43,7 +52,7 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
     let paths = match paths::RuntimePaths::from_env(&|k| std::env::var(k).ok()) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("saltnitor: {e}");
+            eprintln!("lazyllama: {e}");
             return Exit::Error;
         }
     };
@@ -60,7 +69,7 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
     {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("saltnitor: start-up failed: {e}");
+            eprintln!("lazyllama: start-up failed: {e}");
             return Exit::Error;
         }
     };
@@ -85,34 +94,41 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
     let rt = match make_runtime(&mode, scope, &mut settings, &shared, &paths) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("saltnitor: {e}");
+            eprintln!("lazyllama: {e}");
             return Exit::Error;
         }
     };
+    if let Some(e) = rt.external_probe() {
+        shared.enter_external(e);
+    }
     let (tx, rx) = mpsc::channel::<Event>(PRODUCER_QUEUE);
     tokio::spawn(hub(shared.clone(), rx));
-    let (served, api) = match serve(&paths, &settings, &tx, &shared, &rt).await {
+    let reload = reload::ReloadCtx::new(
+        settings.config_flag.clone(),
+        settings.toml_conf.clone(),
+        KeyStore::new(settings.keys.clone()),
+        shared.clone(),
+    );
+    if let Err(e) = reload::watch_sighup(reload.clone()) {
+        eprintln!("lazyllama: cannot watch SIGHUP: {e}");
+        return Exit::Error;
+    }
+    let (served, api) = match serve(&paths, &settings, &tx, &shared, &rt, &reload).await {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("saltnitor: {e}");
+            eprintln!("lazyllama: {e}");
             return Exit::Error;
         }
     };
-    spawn_producers(&settings, &scan, &shared, &tx, &rt);
+    spawn_producers(&settings, &scan, &shared, &tx, &rt, &reload);
     shared.apply(Input::Started);
     shared.log(format!(
-        "saltnitor: daemon ready on 127.0.0.1:{} and {}",
+        "lazyllama: daemon ready on 127.0.0.1:{} and {}",
         control_port(&settings),
         paths.socket.display()
     ));
-    if matches!(rt.mode, runtime::Mode::Managed { .. }) {
-        let r = rt.clone();
-        // ignored: start() logs and records every failure itself
-        tokio::spawn(async move {
-            let _ = r.start().await;
-        });
-    }
-    if let Some(p) = settings.toml_conf.preload_profile.clone() {
+    rt.start_in_background(&paths.dir, &tx);
+    if let Some(p) = settings.toml_conf.daemon.preload_profile.clone() {
         tokio::spawn(preload::preload(api, p, shared.clone()));
     }
     shutdown::wait_for_signal().await;
@@ -123,28 +139,28 @@ pub async fn run(cli: Cli, opts: DaemonOpts) -> Exit {
 /// The runtime dir and the single-instance lock (REQ-DMN-008), before anything binds.
 fn take_lock(paths: &paths::RuntimePaths) -> Result<lock::LockGuard, Exit> {
     if let Err(e) = paths.ensure_dir() {
-        eprintln!("saltnitor: cannot create {}: {e}", paths.dir.display());
+        eprintln!("lazyllama: cannot create {}: {e}", paths.dir.display());
         return Err(Exit::Error);
     }
     match lock::acquire(&paths.lock) {
         Ok(l) => Ok(l),
         Err(lock::LockError::Held { pid }) => {
             eprintln!(
-                "saltnitor: daemon already running (pid {}, socket {})",
+                "lazyllama: daemon already running (pid {}, socket {})",
                 pid.map_or("unknown".into(), |p| p.to_string()),
                 paths.socket.display()
             );
             Err(Exit::Error)
         }
         Err(lock::LockError::Io(e)) => {
-            eprintln!("saltnitor: cannot lock {}: {e}", paths.lock.display());
+            eprintln!("lazyllama: cannot lock {}: {e}", paths.lock.display());
             Err(Exit::Error)
         }
     }
 }
 
 fn control_port(s: &Settings) -> u16 {
-    s.toml_conf.control_port.unwrap_or(8765)
+    s.toml_conf.daemon.port
 }
 
 fn mode_name(m: &runtime::Mode) -> RuntimeModeName {
@@ -163,35 +179,40 @@ fn make_runtime(
     shared: &Arc<Shared>,
     paths: &paths::RuntimePaths,
 ) -> Result<Arc<runtime::Runtime>, String> {
-    let binary = match mode {
-        runtime::Mode::External { unit } => {
-            return Ok(runtime::Runtime::external(
-                unit.clone(),
-                scope,
-                shared.clone(),
-            ));
-        }
-        runtime::Mode::Managed { binary } => binary.clone(),
-    };
+    if let runtime::Mode::External { unit } = mode {
+        return Ok(runtime::Runtime::external(
+            unit.clone(),
+            scope,
+            shared.clone(),
+            settings.toml_conf.clone(),
+        ));
+    }
+    let runtime_id = settings
+        .toml_conf
+        .default_runtime()
+        .map(|(id, _)| id.to_string())
+        .ok_or("managed mode needs a default runtime")?;
     let api_key = token::random_hex().map_err(|e| format!("cannot make the upstream key: {e}"))?;
     let key_file = paths.dir.join("runtime.key");
     token::write_private(&key_file, &api_key)
         .map_err(|e| format!("cannot write {}: {e}", key_file.display()))?;
     let c = &mut settings.toml_conf;
-    c.infer_bearer = Some(api_key.clone());
-    if c.router_base.is_none() {
-        c.router_base = Some(format!("http://127.0.0.1:{}", settings.port));
+    c.legacy.infer_bearer = Some(api_key.clone());
+    if c.legacy.router_base.is_none() {
+        c.legacy.router_base = Some(format!("http://127.0.0.1:{}", settings.port));
     }
     let cfg = runtime::ManagedCfg {
-        binary,
-        router_ini: c.router_ini.clone(),
+        config: c.clone(),
+        runtime_id,
+        router_ini: c.legacy.router_ini.clone(),
+        state_dir: crate::storage::presets::state_dir(&|k| std::env::var(k).ok()),
         port: settings.port,
         api_key,
         key_file,
-        term_grace_ms: c.process.term_grace_ms,
+        term_grace_ms: c.daemon.process.term_grace_ms,
     };
     runtime::Runtime::managed(cfg, shared.clone())
-        .map_err(|e| format!("cannot start the runtime-spawner thread: {e}"))
+        .map_err(|e| format!("cannot set up the managed runtime: {e}"))
 }
 
 /// Bind loopback TCP (`/healthz`, `/v1/*`, `/admin/*`) and the admin socket, then serve both.
@@ -201,25 +222,20 @@ async fn serve(
     tx: &mpsc::Sender<Event>,
     shared: &Arc<Shared>,
     rt: &Arc<runtime::Runtime>,
+    reload: &Arc<reload::ReloadCtx>,
 ) -> Result<(shutdown::Served, Arc<crate::proxy::ControlApi>), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], control_port(settings)));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| format!("cannot bind {addr}: {e} (LISTENER_BIND_FAILED)"))?;
-    let (app, uds, api) = admin_side(paths, settings, tx, shared, rt)?;
+    let (app, uds, api) = admin_side(paths, settings, tx, shared, rt, reload)?;
     tracing::debug!(%addr, socket = %paths.socket.display(), "listeners bound");
     let (stop, stop_rx) = tokio::sync::watch::channel(false);
     let (done_tx, done) = mpsc::channel(2);
     let tcp_app = app.clone();
     let (rx1, d1) = (stop_rx.clone(), done_tx.clone());
     let proxy = tokio::spawn(async move {
-        // ignored: serve returns when drained or when the listener fails; the watcher reports the latter
-        let _ = axum::serve(
-            listener,
-            tcp_app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(shutdown::stopped(rx1))
-        .await;
+        tcp_server::serve(listener, tcp_app, tcp_server::Limits::FIXED, rx1).await;
         let _ = d1.send(()).await;
     });
     tasks::watch_once(shared.tasks.clone(), "proxy", tx.clone(), proxy);
@@ -260,6 +276,7 @@ fn admin_side(
     tx: &mpsc::Sender<Event>,
     shared: &Arc<Shared>,
     rt: &Arc<runtime::Runtime>,
+    reload: &Arc<reload::ReloadCtx>,
 ) -> Result<
     (
         axum::Router,
@@ -274,15 +291,20 @@ fn admin_side(
     let uds = admin::bind_socket(&paths.socket)
         .map_err(|e| fail(&format!("cannot bind {}", paths.socket.display()), e))?;
     let uid = rustix::process::getuid().as_raw();
-    let mut api = startup::control_api(settings, tx)?.status_source(shared.clone());
-    if let Some(rx) = rt.ready_rx() {
-        api = api.upstream_ready(rx);
-    }
+    let mut api = startup::control_api(settings, tx)?
+        .status_source(shared.clone())
+        .capability_board(shared.capabilities.clone())
+        .key_store(reload.keys());
+    reload.attach_catalog(api.catalog());
+    api = runtime_admin::bind_runtime(api, rt, reload);
     if let Some(w) = startup::query_token_warning(settings) {
         shared.log(w.to_string());
     }
-    let ctx = Arc::new(admin_ctx(settings, shared, rt, tx));
     let api = Arc::new(api);
+    let mut ctx = admin_ctx(settings, shared, rt, tx);
+    ctx.reload = Some(reload.clone());
+    ctx.api = Some(api.clone());
+    let ctx = Arc::new(ctx);
     let app =
         crate::proxy::app_with_admin(api.clone(), admin::routes(ctx), token.secret().to_string())?;
     Ok((app, admin::PeerCheckedUds::new(uds, uid), api))
@@ -297,6 +319,8 @@ fn admin_ctx(
     let c = &s.toml_conf;
     let managed = matches!(rt.mode, runtime::Mode::Managed { .. });
     admin::AdminCtx {
+        reload: None,
+        api: None,
         shared: shared.clone(),
         runtime: Some(rt.clone()),
         events_tx: tx.clone(),
@@ -307,10 +331,10 @@ fn admin_ctx(
                 s.host.clone()
             },
             port: s.port,
-            infer_bearer: c.infer_bearer.clone(),
+            infer_bearer: c.legacy.infer_bearer.clone(),
             managed,
             service_name: s.service_name.clone(),
-            router_ini: c.router_ini.clone(),
+            router_ini: c.legacy.router_ini.clone(),
         },
         settings: admin::ClientSettings {
             host: s.host.clone(),
@@ -318,21 +342,11 @@ fn admin_ctx(
             service_name: s.service_name.clone(),
             default_ngl: s.ngl,
             default_ctx: s.ctx,
-            router_ini: c.router_ini.clone(),
-            term_grace_ms: c.process.term_grace_ms,
-            control_port: c.control_port.unwrap_or(8765),
+            router_ini: c.legacy.router_ini.clone(),
+            term_grace_ms: c.daemon.process.term_grace_ms,
+            control_port: c.daemon.port,
         },
-        profiles: c
-            .profiles
-            .iter()
-            .map(|(id, p)| admin::ProfileInfo {
-                id: id.clone(),
-                model: p.model.clone(),
-                offload: p.offload,
-                est_vram_gb: p.est_vram_gb,
-                est_ram_gb: p.est_ram_gb,
-            })
-            .collect(),
+        profiles: admin::ProfileInfo::all(c),
     }
 }
 
@@ -342,6 +356,7 @@ fn spawn_producers(
     shared: &Arc<Shared>,
     tx: &mpsc::Sender<Event>,
     rt: &Arc<runtime::Runtime>,
+    reload: &Arc<reload::ReloadCtx>,
 ) {
     let reg = shared.tasks.clone();
     let (t, nv) = (tx.clone(), scan.has_nvidia);
@@ -349,13 +364,16 @@ fn spawn_producers(
         crate::telemetry::hw_poller::spawn_hw_poller(t.clone(), nv)
     });
     let (t, host, port) = (tx.clone(), s.host.clone(), s.port);
-    let key = s.toml_conf.infer_bearer.clone();
+    let (key, ready) = (s.toml_conf.legacy.infer_bearer.clone(), rt.ready_rx());
     supervise(reg.clone(), "models_poller", true, tx.clone(), move || {
-        crate::model::discovery::spawn_models_poller(t.clone(), host.clone(), port, key.clone())
+        let (t, host, key) = (t.clone(), host.clone(), key.clone());
+        crate::model::discovery::spawn_models_poller(t, host, port, key, ready.clone())
     });
-    let t = tx.clone();
+    let (t, rt2, reload2) = (tx.clone(), rt.clone(), reload.clone());
     supervise(reg.clone(), "port_audit", true, tx.clone(), move || {
-        crate::telemetry::port_audit::spawn_port_audit(t.clone(), port)
+        let (rt, reload) = (rt2.clone(), reload2.clone());
+        let expected = move || tasks::expected_listener(rt.clone(), reload.clone());
+        crate::telemetry::port_audit::spawn_port_audit(t.clone(), port, expected)
     });
     // External mode only: managed mode captures the runtime's own output (REQ-DMN-011).
     let runtime::Mode::External { unit } = &rt.mode else {

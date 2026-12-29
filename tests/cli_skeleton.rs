@@ -9,8 +9,8 @@ fn config_file(dir: &tempfile::TempDir, text: &str) -> PathBuf {
     path
 }
 
-fn saltnitor(dir: &tempfile::TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("saltnitor").unwrap();
+fn lazyllama(dir: &tempfile::TempDir) -> Command {
+    let mut cmd = Command::cargo_bin("lazyllama").unwrap();
     cmd.env("HOME", dir.path())
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_RUNTIME_DIR");
@@ -25,7 +25,7 @@ fn config_check_valid_exits_0_and_redacts_secrets() {
         &dir,
         "control_token = \"s3cret-tok\"\ninfer_bearer = \"up-key-9\"\nport = 8081\n",
     );
-    let out = saltnitor(&dir)
+    let out = lazyllama(&dir)
         .args(["config", "check", "--config"])
         .arg(&cfg)
         .output()
@@ -54,7 +54,7 @@ fn config_check_valid_exits_0_and_redacts_secrets() {
 fn config_check_invalid_exits_2_with_diagnostic() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = config_file(&dir, "port = \"x\"\n");
-    let out = saltnitor(&dir)
+    let out = lazyllama(&dir)
         .args(["config", "check", "--config"])
         .arg(&cfg)
         .output()
@@ -69,7 +69,7 @@ fn config_check_invalid_exits_2_with_diagnostic() {
 #[test]
 fn unbuilt_command_exits_1_not_available() {
     let dir = tempfile::tempdir().unwrap();
-    let out = saltnitor(&dir).args(["bench", "run"]).output().unwrap();
+    let out = lazyllama(&dir).args(["bench", "run"]).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("not available in this version"));
 }
@@ -79,7 +79,7 @@ fn unbuilt_command_exits_1_not_available() {
 fn json_flag_prints_json_only() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = config_file(&dir, "control_token = \"s3cret-tok\"\n");
-    let out = saltnitor(&dir)
+    let out = lazyllama(&dir)
         .args(["--json", "config", "check", "--config"])
         .arg(&cfg)
         .output()
@@ -96,7 +96,7 @@ fn json_flag_prints_json_only() {
 fn managed_mode_without_llama_server_is_invalid() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = config_file(&dir, "runtime_process_mode = \"managed\"\n");
-    let out = saltnitor(&dir)
+    let out = lazyllama(&dir)
         .args(["config", "check", "--config"])
         .arg(&cfg)
         .output()
@@ -105,7 +105,7 @@ fn managed_mode_without_llama_server_is_invalid() {
     assert_eq!(out.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains("llama_server"), "{stderr}");
     let ok = config_file(&dir, "llama_server = \"/opt/llama-server\"\n");
-    let out = saltnitor(&dir)
+    let out = lazyllama(&dir)
         .args(["config", "check", "--config"])
         .arg(&ok)
         .output()

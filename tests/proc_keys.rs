@@ -2,7 +2,7 @@
 //! Process-inspector key classification (REQ-TUI-010/AC1). Found at G1 D3: a terminal that
 //! reports Shift+x as `x` + SHIFT must still mean "kill (confirm)", never "terminate".
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use saltnitor::proc_keys::{ProcKey, classify};
+use lazyllama::proc_keys::{ProcKey, classify};
 
 fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
     KeyEvent::new(code, mods)

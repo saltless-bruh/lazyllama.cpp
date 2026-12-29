@@ -37,10 +37,27 @@ pub enum Event {
         status: String,
     },
 
+    /// The daemon's request counts, asked when a disruptive key is pressed (REQ-TUI-013).
+    /// `prompt` says which confirmation asked; `None` counts: they could not be fetched.
+    /// What the daemon said of its stops when the prompt `prompt` was opened (CR-24).
+    PromptMark {
+        prompt: u64,
+        mark: Option<String>,
+        stopped: bool,
+    },
+    Requests {
+        prompt: u64,
+        counts: Option<crate::proxy::RequestCounts>,
+    },
     ModelsFetched(Vec<String>),
     PortAudit(String),
     /// Control API → the currently-resident model changed (reflects headless swaps in the TUI)
     ActiveModelSet(String),
+    /// Client side: no model is resident any more.
+    ActiveModelCleared,
+    /// How the startup preload ended (REQ-DMN-012/AC2). It goes through the event channel so
+    /// that the resident profile is in the daemon state before "preloaded" is.
+    StartupResidency(Result<(), String>),
     /// A supervised daemon task ended (REQ-ERR-004/AC2); `restartable` says whether it restarts.
     TaskFailed {
         name: String,
@@ -59,11 +76,33 @@ pub enum Event {
     Offline(Vec<String>),
     /// Client side: (re)attached to the daemon.
     Online(Box<crate::daemon::admin::SessionInfo>),
+    /// Client side: the daemon's answer to a screen's request or to a tuner action.
+    View(Box<ViewReply>),
     /// A background failure the operator must see (REQ-ERR-005/AC1)
     Error {
         source: String,
         message: String,
     },
+}
+
+/// What the daemon answered; `Err` holds its message.
+#[derive(Debug)]
+pub enum ViewReply {
+    Runtimes(Result<serde_json::Value, String>),
+    Models(Result<serde_json::Value, String>),
+    /// `asked` is the profile that was asked for, so a late answer is not shown.
+    Tuner {
+        asked: Option<String>,
+        result: Result<serde_json::Value, String>,
+    },
+    /// `POST /admin/profile/{id}/params`, with what was asked: the answer may come long after.
+    Applied {
+        profile: String,
+        sent: std::collections::BTreeMap<String, Option<serde_json::Value>>,
+        result: Result<serde_json::Value, String>,
+    },
+    /// `POST /admin/profile/derive-baseline`.
+    Derived(Result<serde_json::Value, String>),
 }
 
 /// How a model load ended.

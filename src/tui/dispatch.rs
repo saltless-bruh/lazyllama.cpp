@@ -2,11 +2,11 @@
 //! admin API (REQ-ARCH-005/AC1, REQ-TUI-001); the daemon does the work and reports it on the
 //! event stream as the log lines the operator saw in v0.2. Only the interrogator talks to the
 //! inference endpoint, as a client, with the client key (REQ-TUI-007/AC1).
-use super::action::{Action, ServiceVerb};
+use super::action::{Action, Fetch, ServiceVerb};
 use super::bridge::ClientSlot;
 use super::state::App;
-use crate::daemon::actions::{CrashDump, HotSwap, ProcessRef, TunerApply};
-use crate::events::Event;
+use crate::daemon::actions::{CrashDump, HotSwap, ProcessRef};
+use crate::events::{Event, ViewReply};
 use crate::interrogate;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -35,17 +35,31 @@ pub fn dispatch(action: Action, app: &mut App, ctx: &DispatchCtx) {
             };
             post(ctx, format!("/admin/processes/{}/kill", t.pid), json!(r));
         }
-        Action::ApplyTuner { section, kv } => {
-            post(
-                ctx,
-                "/admin/tuner/apply".into(),
-                json!(TunerApply { section, kv }),
-            );
+        Action::ApplyTuner {
+            profile, params, ..
+        } => {
+            let path = format!("/admin/profile/{}/params", encoded(&profile));
+            let body = marked(json!({ "params": params }), app);
+            ask(ctx, Call::Apply(path, body), move |result| {
+                ViewReply::Applied {
+                    profile,
+                    sent: params,
+                    result,
+                }
+            });
         }
+        Action::DeriveBaseline { profile, new_id } => {
+            let body = json!({ "profile": profile, "as": new_id });
+            let path = "/admin/profile/derive-baseline".into();
+            ask(ctx, Call::Post(path, body), ViewReply::Derived);
+        }
+        Action::Fetch(what) => fetch(ctx, what),
         Action::HotSwap(model) => {
+            // the daemon sends the router its key only to a loopback router
             let body = HotSwap {
                 model,
-                use_key: app.api_key,
+                use_key: true,
+                stop_mark: app.prompt_mark.clone(),
             };
             post(ctx, "/admin/hotswap".into(), json!(body));
         }
@@ -65,12 +79,18 @@ pub fn dispatch(action: Action, app: &mut App, ctx: &DispatchCtx) {
                 ServiceVerb::Restart => "restart",
             };
             app.add_log(format!(">>> RUNTIME: {v} requested"));
-            post(ctx, format!("/admin/runtime/{v}"), Value::Null);
+            // only a restart was confirmed; a stop is never refused
+            let body = match verb {
+                ServiceVerb::Restart => marked(json!({}), app),
+                ServiceVerb::Start | ServiceVerb::Stop => Value::Null,
+            };
+            post(ctx, format!("/admin/runtime/{v}"), body);
         }
         Action::KillSwitch => {
             app.add_log(">>> TACTICAL KILL-SWITCH: emergency stop requested".to_string());
             post(ctx, "/admin/runtime/emergency-stop".into(), Value::Null);
         }
+        Action::AskRequests(prompt) => ask_requests(ctx, prompt),
         Action::CrashDump => {
             let timestamp = jiff::ZonedDateTime::now()
                 .strftime("%Y%m%d_%H%M%S")
@@ -83,6 +103,125 @@ pub fn dispatch(action: Action, app: &mut App, ctx: &DispatchCtx) {
             );
         }
     }
+}
+
+/// A profile ID as one URL segment or query value.
+fn encoded(id: &str) -> String {
+    id.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+fn fetch(ctx: &DispatchCtx, what: Fetch) {
+    match what {
+        Fetch::Runtimes => ask(
+            ctx,
+            Call::Get("/admin/runtimes".into()),
+            ViewReply::Runtimes,
+        ),
+        Fetch::Models => ask(ctx, Call::Get("/admin/models".into()), ViewReply::Models),
+        Fetch::Tuner(asked) => {
+            let id = asked.as_deref().map(encoded).unwrap_or_default();
+            let path = format!("/admin/tuner?profile={id}");
+            ask(ctx, Call::Get(path), move |result| ViewReply::Tuner {
+                asked,
+                result,
+            });
+        }
+    }
+}
+
+enum Call {
+    Get(String),
+    Post(String, Value),
+    /// A POST with no time limit: an apply waits for the active streams to end.
+    Apply(String, Value),
+}
+
+/// Make one call whose answer a screen shows; it comes back as a `View` event.
+fn ask(
+    ctx: &DispatchCtx,
+    call: Call,
+    reply: impl FnOnce(Result<Value, String>) -> ViewReply + Send + 'static,
+) {
+    let client = ctx.client.read().ok().and_then(|c| c.clone());
+    let tx = ctx.tx.clone();
+    tokio::spawn(async move {
+        let result = match client {
+            Some(c) => match &call {
+                Call::Get(path) => c.get(path).await,
+                Call::Post(path, body) => c.post(path, body).await,
+                Call::Apply(path, body) => c.post_unbounded(path, body).await,
+            }
+            .map_err(|e| e.to_string()),
+            None => Err("OFFLINE: not sent".to_string()),
+        };
+        // ignored: send fails only when the UI is gone, so there is no one left to tell
+        let _ = tx.send(Event::View(Box::new(reply(result)))).await;
+    });
+}
+
+/// Fetch the request counts for a confirmation prompt; they come back as an event. On failure
+/// the prompt keeps `n/a` and the error is logged.
+fn ask_requests(ctx: &DispatchCtx, prompt: u64) {
+    let client = ctx.client.read().ok().and_then(|c| c.clone());
+    let tx = ctx.tx.clone();
+    tokio::spawn(async move {
+        let result = match client {
+            Some(c) => c
+                .get("/admin/requests")
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|v| {
+                    let mark = v["stop_mark"].as_str().map(str::to_string);
+                    let stopped = v["stopped"] == true;
+                    serde_json::from_value(v)
+                        .map(|counts| (counts, mark, stopped))
+                        .map_err(|e| e.to_string())
+                }),
+            None => Err("OFFLINE: not asked".to_string()),
+        };
+        let counts = match result {
+            Ok((counts, mark, stopped)) => {
+                // before the counts: `y` is taken only once they are on screen.
+                // ignored: the send below finds the same closed channel
+                let _ = tx
+                    .send(Event::PromptMark {
+                        prompt,
+                        mark,
+                        stopped,
+                    })
+                    .await;
+                Some(counts)
+            }
+            Err(message) => {
+                let error = Event::Error {
+                    source: "daemon".into(),
+                    message: format!("/admin/requests: {message}"),
+                };
+                // ignored: the send below finds the same closed channel
+                let _ = tx.send(error).await;
+                None
+            }
+        };
+        let event = Event::Requests { prompt, counts };
+        // ignored: send fails only when the UI is gone, so there is no one left to tell
+        let _ = tx.send(event).await;
+    });
+}
+
+/// `body` with the stop mark of the prompt that confirmed it, when the daemon gave one.
+fn marked(mut body: Value, app: &App) -> Value {
+    if let Some(mark) = &app.prompt_mark {
+        body["stop_mark"] = json!(mark);
+    }
+    body
 }
 
 /// Send one admin call on a task; a failure (or being offline) comes back as an error line.

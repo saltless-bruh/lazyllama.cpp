@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
 //! T3.4: `/admin/events` never lets a slow client slow the daemon; the client is told `lagged`.
-use saltnitor::daemon::admin::{AdminCtx, ClientSettings, routes};
-use saltnitor::daemon::server::{EVENT_CAPACITY, HostFacts, RuntimeModeName, Shared};
+use lazyllama::daemon::admin::{AdminCtx, ClientSettings, routes};
+use lazyllama::daemon::server::{EVENT_CAPACITY, HostFacts, RuntimeModeName, Shared};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,8 +23,9 @@ async fn serve(shared: Arc<Shared>) -> String {
     let ctx = Arc::new(AdminCtx {
         shared,
         runtime: None,
+        api: None,
         events_tx: tokio::sync::mpsc::channel(1).0,
-        upstream: saltnitor::daemon::actions::Upstream {
+        upstream: lazyllama::daemon::actions::Upstream {
             host: "127.0.0.1".into(),
             port: 8080,
             infer_bearer: None,
@@ -43,6 +44,7 @@ async fn serve(shared: Arc<Shared>) -> String {
             control_port: 0,
         },
         profiles: vec![],
+        reload: None,
     });
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());

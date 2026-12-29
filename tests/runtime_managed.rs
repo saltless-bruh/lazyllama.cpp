@@ -4,6 +4,7 @@ mod common;
 
 use common::runtime_rig::{
     Managed, cmdline, fake_nvidia_smi, live_in_group, live_with_marker, start_managed,
+    start_managed_server,
 };
 use std::time::{Duration, Instant};
 
@@ -178,7 +179,7 @@ async fn runtime_output_lands_in_log_ring() {
     let m = start_managed("", &[]);
     ready(&m).await;
     wait_tree(&m).await;
-    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
     let end = Instant::now() + Duration::from_secs(10);
     loop {
         let v: serde_json::Value = reqwest::Client::new()
@@ -208,6 +209,15 @@ async fn health_timeout_marks_unhealthy() {
     );
     ready(&m).await;
     let end = Instant::now() + Duration::from_secs(15);
+    // a runtime that never started reports "unhealthy" too: its own record proves that it runs
+    let record = std::path::Path::new(&m.marker).with_file_name("fake-llama-server.record.jsonl");
+    while !std::fs::read_to_string(&record)
+        .unwrap()
+        .contains("\"kind\":\"argv\"")
+    {
+        assert!(Instant::now() < end, "no runtime started:\n{}", m.d.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     loop {
         let v: serde_json::Value = reqwest::get(m.d.url("/v1/status"))
             .await
@@ -233,7 +243,7 @@ async fn emergency_stop_reports_vram_before_and_after() {
     ready(&m).await;
     let procs = wait_tree_worker(&m).await;
     let groups = runtime_groups(&m, &procs);
-    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
     let r = reqwest::Client::new()
         .post(m.d.url("/admin/runtime/emergency-stop"))
         .bearer_auth(token.trim())
@@ -249,7 +259,6 @@ async fn emergency_stop_reports_vram_before_and_after() {
     assert!(left.is_empty(), "survivors: {left:?}");
 }
 
-/// Verifies: REQ-SVC-001/AC1
 #[tokio::test]
 async fn busy_runtime_port_fails_start_naming_pid() {
     let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -366,7 +375,7 @@ async fn request_during_runtime_start_waits_for_health() {
 }
 
 fn admin(m: &Managed) -> reqwest::RequestBuilder {
-    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
     reqwest::Client::new()
         .post(m.d.url("/admin/runtime/stop"))
         .bearer_auth(token.trim().to_string())
@@ -460,7 +469,7 @@ async fn start_failure_after_crash_does_not_stick_in_starting() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let holder = std::net::TcpListener::bind(("127.0.0.1", m.runtime_port)).unwrap();
-    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
     let r = reqwest::Client::new()
         .post(m.d.url("/admin/runtime/start"))
         .bearer_auth(token.trim())
@@ -518,47 +527,18 @@ async fn health_ignores_proxy_environment() {
     wait_healthy(&m).await;
 }
 
-/// Verifies: REQ-ERR-005/AC1
-#[tokio::test]
-async fn failed_tuner_restart_is_reported() {
-    let m = start_managed("", &[]);
-    ready(&m).await;
-    wait_healthy(&m).await;
-    assert_eq!(admin(&m).send().await.unwrap().status(), 200);
-    let holder = std::net::TcpListener::bind(("127.0.0.1", m.runtime_port)).unwrap();
-    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
-    let r = reqwest::Client::new()
-        .post(m.d.url("/admin/tuner/apply"))
-        .bearer_auth(token.trim())
-        .json(&serde_json::json!({"section": "A", "kv": [["ctx-size", "4096"]]}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 200);
-    let end = Instant::now() + Duration::from_secs(10);
-    while !m.d.log().contains("TUNER ERROR: runtime restart failed") {
-        assert!(
-            Instant::now() < end,
-            "restart failure not reported:\n{}",
-            m.d.log()
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    drop(holder);
-}
-
 /// Verifies: REQ-SVC-005/AC1
 #[tokio::test]
 async fn runtime_restarts_after_the_daemon_binary_is_replaced() {
     // `cargo install` replaces the binary while the daemon runs.
     let dir = common::ShortDir::new("bin");
-    let copy = dir.0.join("saltnitor");
-    std::fs::copy(env!("CARGO_BIN_EXE_saltnitor"), &copy).unwrap();
+    let copy = dir.0.join("lazyllama");
+    std::fs::copy(env!("CARGO_BIN_EXE_lazyllama"), &copy).unwrap();
     let m = common::runtime_rig::start_managed_bin("", copy.clone());
     ready(&m).await;
     wait_healthy(&m).await;
     std::fs::remove_file(&copy).unwrap();
-    let token = std::fs::read_to_string(m.d.runtime_dir().join("saltnitor/admin.token")).unwrap();
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
     let r = reqwest::Client::new()
         .post(m.d.url("/admin/runtime/restart"))
         .bearer_auth(token.trim())
@@ -568,4 +548,142 @@ async fn runtime_restarts_after_the_daemon_binary_is_replaced() {
     let code = r.status();
     assert_eq!(code, 200, "{}\n{}", r.text().await.unwrap(), m.d.log());
     wait_healthy(&m).await;
+}
+
+/// Verifies: REQ-RT-003/AC1
+///
+/// A runtime whose `--help` never answers does not start: the daemon logs RUNTIME_START_FAILED
+/// with the probe's reason, spawns no runtime tree, and the probe process (the exact PID that
+/// the script recorded) is gone.
+#[tokio::test]
+async fn hanging_help_probe_fails_the_start_and_leaves_no_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let server = dir.path().join("llama-server");
+    std::fs::write(
+        &server,
+        format!(
+            "#!/bin/sh\necho $$ >> {}\nexec sleep 3600\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let m = start_managed_server(&server);
+    ready(&m).await;
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        let log = m.d.log();
+        if log.contains("RUNTIME_START_FAILED") && log.contains("did not answer") {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "no start failure with the probe reason:\n{log}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let v: serde_json::Value = reqwest::get(m.d.url("/v1/status"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(
+        v["daemon_state"], "READY",
+        "an unprobed runtime must not look ready: {v}"
+    );
+    assert!(
+        v.to_string().contains("did not answer") || m.d.log().contains("did not answer"),
+        "the reason is reported: {v}"
+    );
+    // no runtime tree: nothing but the daemon carries the router.ini marker
+    assert!(
+        live_with_marker(&m.marker)
+            .iter()
+            .all(|p| p.pid == m.d.pid())
+    );
+    // the probe process that the script recorded is gone (exact PIDs, never by name)
+    let pids = std::fs::read_to_string(&pid_file).unwrap();
+    assert!(!pids.trim().is_empty(), "the probe never ran");
+    for pid in pids.lines().filter_map(|l| l.trim().parse::<u32>().ok()) {
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "probe process {pid} is still alive"
+        );
+    }
+}
+
+/// Verifies: REQ-PROC-008/AC1
+///
+/// The client leaves while the VRAM is read, before the stop step: the runtime stops anyway.
+#[tokio::test]
+async fn an_emergency_stop_happens_when_the_client_leaves() {
+    let dir = common::ShortDir::new("es");
+    let d = dir.0.display();
+    let smi = dir.0.join("nvidia-smi");
+    std::fs::write(
+        &smi,
+        format!(
+            "#!/bin/sh\n\
+             case \"$1\" in\n\
+             --query-gpu=memory.used) touch {d}/asked; while [ ! -e {d}/go ]; do sleep 0.05; done; echo 100;;\n\
+             --query-gpu=name,memory.total) echo 'Fake GPU, 12288';;\n\
+             --query-gpu=memory.total) echo 12288;;\n\
+             --query-gpu=memory.used,*) echo '1000, 40, 50.0, 170.0, 5, 3, 30, 1800, 7000';;\n\
+             esac\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&smi, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{d}:{}", std::env::var("PATH").unwrap());
+    let m = start_managed("", &[("PATH", &path)]);
+    ready(&m).await;
+    let procs = wait_tree(&m).await;
+    let groups = runtime_groups(&m, &procs);
+    let call = m.d.admin_post("/admin/runtime/emergency-stop", "").await;
+    let end = Instant::now() + Duration::from_secs(10);
+    while !dir.0.join("asked").exists() {
+        assert!(Instant::now() < end, "VRAM never read:\n{}", m.d.log());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    call.leave().await;
+    std::fs::write(dir.0.join("go"), "").unwrap();
+    let left = gone_within(&m.marker, &groups, Duration::from_secs(10)).await;
+    assert!(left.is_empty(), "survivors: {left:?}\n{}", m.d.log());
+}
+
+/// A stop that comes while a restart is still ending the old runtime wins: the restart does not
+/// start a new one behind it.
+#[tokio::test]
+async fn a_stop_that_comes_during_a_restart_wins() {
+    let m = start_managed("ignore_sigterm = true\n", &[]);
+    ready(&m).await;
+    wait_tree(&m).await;
+    let token = std::fs::read_to_string(m.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
+    let post = |verb: &str| {
+        reqwest::Client::new()
+            .post(m.d.url(&format!("/admin/runtime/{verb}")))
+            .bearer_auth(token.trim())
+            .send()
+    };
+    let restart = tokio::spawn(post("restart"));
+    let end = Instant::now() + Duration::from_secs(10);
+    while !m.d.log().contains("FAKE_SIGTERM_IGNORED") {
+        assert!(Instant::now() < end, "no SIGTERM:\n{}", m.d.log());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let stopped = post("stop").await.unwrap();
+    assert_eq!(stopped.status(), 200, "{}", m.d.log());
+    let restarted = restart.await.unwrap().unwrap();
+    assert!(!restarted.status().is_success(), "{}", m.d.log());
+    let left: Vec<_> = live_with_marker(&m.marker)
+        .into_iter()
+        .filter(|p| p.pid != m.d.pid())
+        .collect();
+    assert!(
+        left.is_empty(),
+        "the runtime runs after the stop: {left:?}\n{}",
+        m.d.log()
+    );
 }

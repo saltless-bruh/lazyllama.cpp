@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
 //! GPU telemetry never turns "could not measure" into a number (INV-18, REQ-TUI-006/AC1).
-use saltnitor::gpu::{parse_device, parse_sample};
+use lazyllama::gpu::{parse_device, parse_sample};
 
 const SAMPLE: &str = "6144, 55, 120.5, 170.0, 40, 12, 30, 1800, 7000\n";
 
@@ -44,7 +44,7 @@ fn the_device_probe_rejects_what_it_cannot_parse() {
 /// Verifies: REQ-TUI-006/AC1 — a failed poll marks the GPU numbers unmeasured; the next good one restores them
 #[test]
 fn a_failed_poll_marks_the_gpu_values_unmeasured() {
-    let mut app = saltnitor::app::App::new(
+    let mut app = lazyllama::app::App::new(
         "cpu".into(),
         1,
         1.0,
@@ -69,4 +69,19 @@ fn a_failed_poll_marks_the_gpu_values_unmeasured() {
         !app.gpu_measured,
         "a failing query must not leave the old numbers looking live"
     );
+}
+
+/// Verifies: REQ-TUI-006/AC1 — driver 620 prints the temperature with decimals: the sample stays
+#[test]
+fn a_temperature_with_decimals_is_rounded_and_the_sample_kept() {
+    let line = |t: &str| format!("5822, {t}, 127.44, 170.00, 62, 58, 32, 1942, 7301\n");
+    for (printed, celsius) in [("60.81", 61), ("60.41", 60), ("61", 61)] {
+        let s = parse_sample(&line(printed)).unwrap();
+        assert_eq!(s.temp_c, celsius, "{printed}");
+        assert_eq!(s.vram_used_gb, 5822.0 / 1024.0);
+    }
+    for bad in ["[N/A]", "nan", "inf"] {
+        let e = parse_sample(&line(bad)).unwrap_err();
+        assert!(e.contains("temperature.gpu"), "{e}");
+    }
 }

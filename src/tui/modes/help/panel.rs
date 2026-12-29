@@ -9,11 +9,9 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
-pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
-    let area = centered_rect_absolute(65, 23, screen);
-    f.render_widget(Clear, area);
-
-    let help_text = vec![
+/// The manual's text, one line per row of the popup.
+pub fn help_lines() -> Vec<Line<'static>> {
+    vec![
         Line::from(""),
         Line::from(Span::styled(
             " --- Navigation & Display ---",
@@ -24,8 +22,7 @@ pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
         Line::from("  [q] Quit        | [PgUp/PgDn] Scroll Logs"),
         Line::from("  [/] Search Logs | [Enter] Apply Search/Filter"),
         Line::from("  [g] GPU Metrics | [c] CPU & RAM Metrics"),
-        Line::from("  [F1] Overview   | [F6] Processes | [F7] Logs"),
-        Line::from(""),
+        Line::from("  [F1-F4] Overview/Runtime/Models/Tuner [F6] Procs [F7] Logs"),
         Line::from(Span::styled(
             " --- Orchestration & Tuning ---",
             Style::default()
@@ -33,7 +30,9 @@ pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from("  [Tab] Toggle Bottom Deck (Interrogator vs Hot-Swap)"), // <-- UPDATED
-        Line::from("  [t] Config Tuner (ngl, ctx, threads, batch, parallel)"),
+        Line::from("  [t]/[F4] Tuner (Enter applies, asks y/N)"),
+        Line::from("    [Del] default [b] baseline [p] profile [r] refresh"),
+        Line::from("    [PgUp/PgDn] messages"),
         Line::from("  [i] Focus Active Deck (Press Esc to cancel)"), // <-- UPDATED
         Line::from("  [Up/Dn] Cycle Logs / Payloads / Sniper Targets"), // <-- UPDATED
         Line::from("  [x] Terminate target (SIGTERM) | [X] Kill (asks y/N)"),
@@ -53,12 +52,17 @@ pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
         )),
         Line::from("  [Ctrl+D] Crash Dump (Snapshot telemetry to file)"),
         Line::from("  [Ctrl+K] Kill-Switch (Force-kill llama-server)"),
-    ];
+    ]
+}
 
-    let popup_block = Paragraph::new(help_text)
+pub fn render(f: &mut Frame, screen: Rect, _app: &mut App) {
+    let area = centered_rect_absolute(65, 24, screen);
+    f.render_widget(Clear, area);
+
+    let popup_block = Paragraph::new(help_lines())
         .block(
             Block::default()
-                .title(" Saltnitor Command Manual ")
+                .title(" LazyLlama Command Manual ")
                 .title_bottom(
                     Line::from(Span::styled(
                         " Press [h] or [Esc] to close ",

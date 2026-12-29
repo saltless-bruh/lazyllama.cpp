@@ -55,10 +55,28 @@ mod tests {
     fn offline_screen_lists_endpoints() {
         let mut app = fixture();
         app.offline = Some(vec![
-            "unix:/run/user/1000/saltnitor/saltnitor.sock".into(),
+            "unix:/run/user/1000/lazyllama/lazyllama.sock".into(),
             "http://127.0.0.1:8765".into(),
         ]);
         insta::assert_snapshot!(render(&mut app));
+    }
+
+    /// Verifies: REQ-TUI-001/AC2
+    #[test]
+    fn offline_screen_does_not_say_to_start_a_daemon_that_is_there() {
+        let mut app = fixture();
+        for said in [
+            "the daemon at unix:/s did not answer within 10 s",
+            "the answer of the daemon at unix:/s could not be read: cut",
+        ] {
+            app.offline = Some(vec![said.into()]);
+            let screen = render(&mut app);
+            assert!(!screen.contains("Start it with"), "{screen}");
+            assert!(
+                screen.contains("journalctl --user -u lazyllama"),
+                "{screen}"
+            );
+        }
     }
 
     /// Verifies: REQ-TUI-003/AC1, REQ-TUI-009/AC1

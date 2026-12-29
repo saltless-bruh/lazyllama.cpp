@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
 //! The Processes screen acts on the PID the operator selected, not on a list index
 //! (REQ-TUI-010/AC1, REQ-PROC-004/AC1). The rows re-sort on every poll.
-use saltnitor::app::{App, ProcPane};
-use saltnitor::process::ProcessInfo;
+use lazyllama::app::{App, ProcPane};
+use lazyllama::process::ProcessInfo;
 use std::collections::HashMap;
 
 fn row(pid: u32, name: &str, mem_mib: u64) -> ProcessInfo {

@@ -1,12 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
 //! Cancellation, timeouts, upstream failures and request limits of the streaming proxy
-//! (REQ-PRX-006, -008, -010, -011, -017, -018), through Saltnitor's real router and the fake runtime.
+//! (REQ-PRX-006, -008, -010, -011, -017, -018), through LazyLlama's real router and the fake runtime.
 mod common;
 use common::*;
 use fake_llama_server::Fault;
-use saltnitor::control_api::{ControlApi, serve};
-use saltnitor::events::Event;
-use saltnitor::proxy_stream::ProxyLimits;
+use lazyllama::control_api::{ControlApi, serve};
+use lazyllama::events::Event;
+use lazyllama::proxy_stream::ProxyLimits;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -91,7 +91,8 @@ async fn chat_against_bare_runtime(chat_reply: Option<&'static [u8]>) -> reqwest
                 let mut buf = vec![0u8; 8192];
                 let n = sock.read(&mut buf).await.unwrap_or(0);
                 if buf[..n].starts_with(b"GET /v1/models") {
-                    let body = r#"{"object":"list","data":[{"id":"A","loaded":true}]}"#;
+                    let body =
+                        r#"{"object":"list","data":[{"id":"A","status":{"value":"loaded"}}]}"#;
                     let head = format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                         body.len()

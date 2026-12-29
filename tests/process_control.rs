@@ -1,12 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests may unwrap: a panic is the failure signal
 //! Real processes, exact PIDs (REQ-PROC-001…007).
-use proptest::prelude::*;
-use saltnitor::error::ErrorCode;
-use saltnitor::process::{
+use lazyllama::error::ErrorCode;
+use lazyllama::process::{
     Guard, Outcome, ProcessError, ProcessInfo, Target, check, classify_pidfd_errno, identity, kill,
     kill_guarded, open_pidfd, parse_compute_apps, snapshot_from_sysinfo, table, terminate,
     terminate_guarded,
 };
+use proptest::prelude::*;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -107,7 +107,7 @@ fn protected_targets_are_refused_with_a_reason() {
     let my = identity(std::process::id()).unwrap();
     let me = ProcessInfo {
         pid: std::process::id(),
-        name: "saltnitor".into(),
+        name: "lazyllama".into(),
         memory_bytes: 0,
         gpu_memory_bytes: None,
         gpu_memory_reason: None,
@@ -123,6 +123,7 @@ fn protected_targets_are_refused_with_a_reason() {
         own_uids: vec![],
         self_pid: std::process::id(),
         runtime_pids: vec![],
+        helper_pids: Default::default(),
     };
     assert!(
         matches!(check(&Target::select(&info(&c)), &g), Err(ProcessError::Protected(r)) if r.contains("owned by uid"))
@@ -131,6 +132,7 @@ fn protected_targets_are_refused_with_a_reason() {
         own_uids: own_guard().own_uids,
         self_pid: std::process::id(),
         runtime_pids: vec![c.id()],
+        helper_pids: Default::default(),
     };
     assert!(
         matches!(check(&Target::select(&info(&c)), &g), Err(ProcessError::Protected(r)) if r.contains("runtime"))
@@ -193,7 +195,7 @@ fn snapshot_of_a_missing_pid_is_a_changed_error() {
     assert!(e.to_string().contains("does not exist"), "{e}");
 }
 
-/// Verifies: REQ-PROC-005/AC1 — the unguarded entry points still refuse PID 1 and saltnitor itself
+/// Verifies: REQ-PROC-005/AC1 — the unguarded entry points still refuse PID 1 and lazyllama itself
 #[test]
 fn default_guard_refuses_pid_1_and_self() {
     let me = Target::snapshot(std::process::id()).unwrap();
@@ -308,9 +310,9 @@ fn process_table_has_one_row_per_pid_and_no_thread_rows() {
     let _ = stop.send(());
 }
 
-/// Verifies: REQ-PROC-005/AC1 — a thread of saltnitor itself is not a target (no self-guard bypass)
+/// Verifies: REQ-PROC-005/AC1 — a thread of lazyllama itself is not a target (no self-guard bypass)
 #[test]
-fn a_thread_of_saltnitor_is_refused_not_signalled() {
+fn a_thread_of_lazyllama_is_refused_not_signalled() {
     let (tids, stop) = spawn_threads(1);
     let tid = tids[0];
     let e = Target::snapshot(tid).unwrap_err();
@@ -335,6 +337,7 @@ fn a_thread_of_a_runtime_process_is_protected_as_the_runtime() {
         own_uids: own_guard().own_uids,
         self_pid: 1, // pretend we are not this process: only the runtime list names it
         runtime_pids: vec![std::process::id()],
+        helper_pids: Default::default(),
     };
     let t = Target::without_pidfd(&info_for(tids[0]));
     let e = check(&t, &g).unwrap_err();

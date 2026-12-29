@@ -2,8 +2,8 @@
 //! The interrogator reports why a strike failed instead of fabricating a status (INV-18,
 //! REQ-ERR-005/AC1, REQ-TUI-006/AC1).
 use axum::{Router, http::StatusCode, routing::post};
-use saltnitor::events::Event;
-use saltnitor::interrogate::strike;
+use lazyllama::events::Event;
+use lazyllama::interrogate::strike;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
@@ -124,9 +124,9 @@ async fn invalid_json_is_rejected_locally_without_a_request() {
 /// Verifies: REQ-ERR-005/AC1 — a history file that cannot be written is an error, not a silent loss
 #[test]
 fn a_history_write_failure_is_reported_and_a_success_creates_the_directory() {
-    use saltnitor::interrogate::save_history;
+    use lazyllama::interrogate::save_history;
     let d = tempfile::tempdir().unwrap();
-    let ok = d.path().join("state/saltnitor/history");
+    let ok = d.path().join("state/lazyllama/history");
     save_history(&ok, "a\nb").unwrap();
     assert_eq!(std::fs::read_to_string(&ok).unwrap(), "a\nb");
 

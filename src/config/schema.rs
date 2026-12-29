@@ -5,14 +5,50 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub const SCHEMA_VERSION: u32 = 1;
+/// The v2 schema version a v2 file declares (REQ-CFG-005/AC3).
+pub const SCHEMA_VERSION_V2: u32 = 2;
+/// §6 `daemon.port`: LazyLlama's own loopback listener (REQ-REM-001/AC1).
+pub const DEFAULT_CONTROL_PORT: u16 = 8765;
+/// §6 `upstream.port`: the runtime's loopback listener (REQ-REM-001/AC1).
+pub const DEFAULT_UPSTREAM_PORT: u16 = 8080;
 /// §6 default for `max_body_bytes` (32 MiB); consumed by the proxy body limit (REQ-PRX-017).
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 33_554_432;
+/// How much of a refused, over-limit body is still read and thrown away, so that a client which
+/// reads only after it has sent all gets its 413 and not a broken pipe (REQ-PRX-017/AC1): four
+/// times the default limit.
+pub const REFUSED_BODY_DRAIN_BYTES: u64 = 4 * DEFAULT_MAX_BODY_BYTES;
+/// The longest time that such a body is read for, so that a slow client cannot hold the request.
+pub const REFUSED_BODY_DRAIN_MS: u64 = 10_000;
 /// §6 `shutdown_grace_ms`: how long in-flight requests may finish after SIGTERM (REQ-PRX-012).
 pub const SHUTDOWN_GRACE_MS: u64 = 30_000;
+/// §6 `listener.max_connections`: open connections on the TCP listener.
+pub const MAX_CONNECTIONS: usize = 256;
+/// §6 `listener.request_head_ms`: time to receive a request head on the TCP listener.
+pub const REQUEST_HEAD_MS: u64 = 10_000;
+/// §6 `listener.idle_connection_ms`: a kept-alive connection with no next request is closed.
+pub const IDLE_CONNECTION_MS: u64 = 120_000;
+/// §6 `listener.request_body_idle_ms`: a request body that sends no data for this long is ended.
+pub const REQUEST_BODY_IDLE_MS: u64 = 30_000;
+/// §6 `proxy.max_buffered_bytes`: request bodies in memory, all requests together.
+pub const MAX_BUFFERED_BYTES: u64 = 268_435_456;
+/// §6 `proxy.client_stall_ms`: a client that takes no response data for this long is given up.
+pub const CLIENT_STALL_MS: u64 = 300_000;
 /// §6 `timeouts.health_probe_ms`: one runtime `/health` probe (REQ-RT-016).
 pub const HEALTH_PROBE_MS: u64 = 2_000;
+/// Characters of the server's SHA-256 that `/v1/status` shows (REQ-PRX-015/AC1).
+pub const HASH_PREFIX_CHARS: usize = 12;
 /// §6 `timeouts.model_load_ms`: how long a runtime start may take to become healthy.
 pub const MODEL_LOAD_MS: u64 = 300_000;
+/// `max_tokens` of the validation chat: enough for one delta, also from a reasoning model.
+pub const SMOKE_MAX_TOKENS: u32 = 32;
+/// Ports tried for a scratch runtime when another process takes the chosen one.
+pub const SCRATCH_PORT_ATTEMPTS: u32 = 3;
+/// Pause between two `/health` probes while a scratch runtime starts.
+pub const SCRATCH_HEALTH_POLL_MS: u64 = 100;
+/// §6 recovery.backoff_initial_ms: first wait before a crashed runtime restarts.
+pub const RECOVERY_BACKOFF_INITIAL_MS: u64 = 2_000;
+/// §6 recovery.backoff_max_ms: the cap on that wait.
+pub const RECOVERY_BACKOFF_MAX_MS: u64 = 60_000;
 /// §6 `nfr.startup_ms`: daemon start to first accepted connection (REQ-NFR-004).
 pub const STARTUP_MS: u64 = 2_000;
 /// §6 `nfr.tui_input_latency_ms`: key press to render (REQ-NFR-003).
@@ -100,8 +136,17 @@ pub struct ProfileV1 {
     pub model: String,
     #[serde(default)]
     pub offload: bool,
+    #[serde(default, deserialize_with = "super::schema_v2_defs::estimate")]
     pub est_vram_gb: Option<f64>,
+    #[serde(default, deserialize_with = "super::schema_v2_defs::estimate")]
     pub est_ram_gb: Option<f64>,
+}
+
+/// Which file schema a config was written in; both load into `ConfigV2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaVersion {
+    V1,
+    V2,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +173,8 @@ impl Source {
     reason = "path/source are read by tests and by the daemon status work in later tasks; main logs `notes`"
 )]
 pub struct Loaded {
-    pub config: ConfigV1,
+    pub config: super::schema_v2::ConfigV2,
+    pub version: SchemaVersion,
     pub path: PathBuf,
     pub source: Source,
     /// Lines the caller logs at startup (resolved path, defaults notice, deprecations).
