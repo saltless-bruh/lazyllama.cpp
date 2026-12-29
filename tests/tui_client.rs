@@ -138,3 +138,83 @@ fn tui_offline_spawns_nothing() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// Every file of `dir` with its bytes, by name.
+fn contents(dir: &std::path::Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            (e.file_name(), std::fs::read(e.path()).unwrap())
+        })
+        .collect()
+}
+
+/// Verifies: REQ-MIG-008/AC3
+///
+/// The real TUI reads the history of the old name, and on quit saves it under the new name; the
+/// old directory is not written.
+#[test]
+fn quitting_saves_old_history_under_the_new_name_and_leaves_the_old_directory() {
+    let home = ShortDir::new("hh");
+    let run = ShortDir::new("hr");
+    let port = free_control_port();
+    std::fs::create_dir_all(home.0.join(".config/lazyllama")).unwrap();
+    std::fs::write(
+        home.0.join(".config/lazyllama/config.toml"),
+        format!("control_port = {port}\n"),
+    )
+    .unwrap();
+    let old = home.0.join(".local/state/saltnitor"); // invariants: allow old-name — REQ-MIG-008 test
+    std::fs::create_dir_all(&old).unwrap();
+    // the blank line is dropped on a save, so a save to the old file would show
+    std::fs::write(old.join("history"), "first prompt\n\nsecond prompt\n").unwrap();
+    let before = contents(&old);
+    let pty = native_pty_system()
+        .openpty(PtySize {
+            rows: 30,
+            cols: 100,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_lazyllama"));
+    cmd.arg("tui");
+    cmd.env("HOME", &home.0);
+    cmd.env("XDG_RUNTIME_DIR", &run.0);
+    cmd.env_remove("XDG_CONFIG_HOME");
+    cmd.env_remove("XDG_STATE_HOME");
+    let mut child = pty.slave.spawn_command(cmd).unwrap();
+    let mut reader = pty.master.try_clone_reader().unwrap();
+    let screen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let s2 = screen.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            s2.lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+    });
+    let end = Instant::now() + Duration::from_secs(10);
+    while !screen.lock().unwrap().contains("OFFLINE") {
+        assert!(Instant::now() < end, "the TUI did not draw");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut w = pty.master.take_writer().unwrap();
+    std::io::Write::write_all(&mut w, b"q").unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < end, "q did not quit the TUI");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(contents(&old), before, "the old directory was written");
+    let new = home.0.join(".local/state/lazyllama/history");
+    assert_eq!(
+        std::fs::read_to_string(new).unwrap(),
+        "first prompt\nsecond prompt"
+    );
+}
