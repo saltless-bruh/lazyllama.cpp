@@ -161,6 +161,7 @@ pub(crate) mod tests {
             read_only: read_only.map(str::to_string),
             resident: Some(true),
             resident_reason: None,
+            restarts_on_change: false,
             controls: controls_of(&profile, &caps, &["/m/a.gguf".to_string()]),
         })
     }

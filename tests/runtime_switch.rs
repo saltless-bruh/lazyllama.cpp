@@ -3225,3 +3225,31 @@ async fn a_rebuild_with_a_changed_value_restarts() {
     assert!(w.cli(&["config", "reload"]).status.success());
     assert_eq!(w.change_of("M1"), "restart_process", "{}", w.d.log());
 }
+
+/// Verifies: REQ-PROF-003/AC2
+///
+/// After a rebuild the tuner's answer says that a change of the resident profile restarts, so
+/// that the TUI can ask for it in those words.
+#[tokio::test]
+async fn the_tuner_view_says_that_a_change_restarts_after_a_rebuild() {
+    let w = world("").await;
+    assert_eq!(w.change_of("M1"), "reload_model");
+    let restarts = async || {
+        let token =
+            std::fs::read_to_string(w.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
+        let v: Value = reqwest::Client::new()
+            .get(w.d.url("/admin/tuner?profile=M1"))
+            .bearer_auth(token.trim())
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(v["resident"], true, "{v}");
+        v["restarts_on_change"].clone()
+    };
+    assert_eq!(restarts().await, Value::Null);
+    w.rebuild();
+    assert_eq!(restarts().await, true, "{}", w.d.log());
+}

@@ -115,6 +115,22 @@ impl Instances {
         })
     }
 
+    /// Whether a change of the resident profile `id` restarts the runtime for a rebuild, as
+    /// `change_for` will say of a changed value.
+    pub async fn rebuild_restarts(&self, id: &str) -> bool {
+        let Some(current) = self.current_unit().await else {
+            return false;
+        };
+        let applied = self.applied().await;
+        let hash = applied
+            .as_ref()
+            .filter(|(profile, _)| profile == id)
+            .map(|(_, h)| h.as_str());
+        new_build(self, &current.runtime, hash, Change::ReloadModel)
+            .await
+            .is_some()
+    }
+
     /// Give a running router the new values of `id`, which it does not hold. Nothing that is
     /// loaded may change: when the reread would unload a model (its own settings were changed
     /// in the config too), it is refused.

@@ -41,6 +41,7 @@ async fn view(State(ctx): State<Arc<AdminCtx>>, Query(q): Query<ViewQuery>) -> R
         read_only: read_only(&ctx, &reload, &cfg).await,
         resident: None,
         resident_reason: None,
+        restarts_on_change: false,
         controls: Vec::new(),
     };
     if let Some((id, p)) = id.and_then(|id| cfg.profiles.get_key_value(&id)) {
@@ -60,6 +61,12 @@ async fn view(State(ctx): State<Arc<AdminCtx>>, Query(q): Query<ViewQuery>) -> R
                 Err(e) => out.resident_reason = Some(format!("cannot list the runtime: {e}")),
             },
             None => out.resident_reason = Some("this daemon does not run the runtime".into()),
+        }
+        if let (Some(true), Some(i)) = (
+            out.resident,
+            ctx.runtime.as_ref().and_then(|r| r.instances()),
+        ) {
+            out.restarts_on_change = i.rebuild_restarts(id).await;
         }
         out.controls = controls_of(p, &caps, &models);
     }

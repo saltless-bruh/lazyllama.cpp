@@ -83,7 +83,7 @@ These have no CLI command. All need the admin scope.
 
 | Route | Answer |
 |---|---|
-| `GET /admin/tuner?profile=<id>` | `{"profile","profiles","runtime","read_only","resident","resident_reason","controls":[{"param","page","kind","step","min","max","scope","value","enabled","reason","note","choices"}]}`; an unknown ID gives the first profile; `value` is `null` when the profile does not set the param |
+| `GET /admin/tuner?profile=<id>` | `{"profile","profiles","runtime","read_only","resident","resident_reason","controls":[{"param","page","kind","step","min","max","scope","value","enabled","reason","note","choices"}]}`, and `"restarts_on_change":true` when the runtime was rebuilt since the process of the resident profile started, so that a change restarts it; an unknown ID gives the first profile; `value` is `null` when the profile does not set the param |
 | `POST /admin/profile/<id>/params` with `{"params":{"<name>":value or null},"dry_run","force"}` | `{"profile","dry_run","written","applied","resident","change","statement","scope","file","backup","active_at_start","cancelled","oracle"}`; `dry_run` answers with `active` and `queued` and writes nothing; `null` removes a param. A refusal writes nothing. `scope` is `runtime_restart` on a runtime with no router. `false` for a switch that writes no flag is refused. When the file holds the values already, `written` is `false` and `backup` is `null`, and the runtime is still brought to them. An error with `details.applied = false` means the file holds the values and the runtime does not (`details.written`: whether this request wrote it) |
 | `GET /admin/models` | `[{"id","runtime","model","serve","available","code","reason","oracle","oracle_note"}]` |
 

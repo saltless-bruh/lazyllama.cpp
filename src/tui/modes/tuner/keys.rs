@@ -112,10 +112,11 @@ fn apply(app: &mut App) -> Option<Action> {
         return None;
     }
     let view = tuner.view()?;
-    let restart = view
-        .controls
-        .iter()
-        .any(|c| params.contains_key(&c.param) && c.scope == "runtime_restart");
+    let restart = view.restarts_on_change
+        || view
+            .controls
+            .iter()
+            .any(|c| params.contains_key(&c.param) && c.scope == "runtime_restart");
     Some(Action::ApplyTuner {
         profile: view.profile.clone()?,
         resident: view.resident,

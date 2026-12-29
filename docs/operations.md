@@ -105,6 +105,10 @@ After a config reload that moves its `server`, `pending_restart` lists `runtimes
 that the executable differs from the one that ran before. A model reload (`profile apply`) and the
 restore after a validation stay with the running executable.
 
+A rebuild at the same path is different, because the old file is gone. The first `profile apply`
+after it restarts the runtime, the preview and the tuner prompt say so, and the restore after a
+validation starts the new file.
+
 Once the runtime is healthy, the daemon also asks its API once (`GET /models`, `GET /metrics`,
 with its key). `runtime list` shows the result with provenance `probe:api`, a log line says it,
 and no command line changes because of it.

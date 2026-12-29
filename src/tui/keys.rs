@@ -485,6 +485,19 @@ mod tests {
         }
     }
 
+    /// Verifies: REQ-PROF-003/AC2
+    ///
+    /// The daemon says that a change restarts, though the value alone would only reload.
+    #[test]
+    fn the_prompt_says_restart_when_the_daemon_says_that_a_change_restarts() {
+        let mut app = tuner_fixture(None);
+        view_with(&mut app, |v| v["restarts_on_change"] = true.into());
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Enter);
+        let screen = screen_text(&mut app, 100, 30);
+        assert!(screen.contains("restart the runtime ("), "{screen}");
+    }
+
     /// Enter on the fixture with `ngl` changed to 34, confirmed.
     fn sent_an_apply(app: &mut App) {
         press(app, KeyCode::Right);

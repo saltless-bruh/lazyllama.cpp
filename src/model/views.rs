@@ -67,5 +67,9 @@ pub struct TunerView {
     /// Why `resident` is not known.
     #[serde(default)]
     pub resident_reason: Option<String>,
+    /// A change of the resident profile restarts the runtime, whatever its value: the runtime
+    /// was rebuilt since the process started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restarts_on_change: bool,
     pub controls: Vec<ControlView>,
 }

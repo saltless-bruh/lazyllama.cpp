@@ -188,15 +188,20 @@ pub(crate) fn preflight() {
     }
 }
 
-/// Pre-flight hardware scan: CPU, RAM and the NVIDIA GPU.
-pub(crate) async fn scan_host() -> HostScan {
-    // sysinfo reads /proc and /sys synchronously: run it on the blocking pool.
-    let info = tokio::task::spawn_blocking(|| {
-        // Get Dynamic CPU & RAM
-        host_info(&host_system())
+/// CPU and RAM, and the number of processes that the read of them listed: none. sysinfo reads
+/// /proc and /sys synchronously: it runs on the blocking pool.
+async fn read_host() -> (HostInfo, usize) {
+    tokio::task::spawn_blocking(|| {
+        let sys = host_system();
+        (host_info(&sys), sys.processes().len())
     })
     .await
-    .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()));
+    .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+}
+
+/// Pre-flight hardware scan: CPU, RAM and the NVIDIA GPU.
+pub(crate) async fn scan_host() -> HostScan {
+    let (info, _) = read_host().await;
 
     // Probing for NVIDIA GPU. `has_nvidia` only when the card's name and total VRAM were
     // actually read; otherwise the reason is logged and the GPU panes say n/a (INV-18).
@@ -262,4 +267,17 @@ pub(crate) fn query_token_warning(s: &Settings) -> Option<&'static str> {
     s.toml_conf.daemon.allow_query_token.then_some(
         "lazyllama: security: allow_query_token=true — ?token= is accepted on GET /v1/ensure/stream only; the value is redacted in logs",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    /// Verifies: REQ-NFR-004/AC1
+    ///
+    /// The read that the daemon makes before it binds lists no process.
+    #[tokio::test]
+    async fn the_host_read_of_the_start_up_scan_lists_no_process() {
+        let (info, processes) = super::read_host().await;
+        assert_eq!(processes, 0);
+        assert!(!info.cpu_name.is_empty());
+    }
 }
