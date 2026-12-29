@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format follows
   hides such values, and they are taken out of runtime output.
 
 ### Fixed
+- A `LLAMA_ARG_*` env variable that the help names for an option is judged like the flag of that
+  option. Before this change, a value that the help does not list reached the runtime.
 - A stop or an emergency stop while `runtime use`, `profile apply` or `runtime validate` showed
   its preview, or while the TUI asked you to confirm a restart, was undone by the change.
 - A mistyped flag that holds its value (`--hf-token:VALUE`, a quoted `"--api-key" VALUE`) was

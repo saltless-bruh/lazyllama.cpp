@@ -508,6 +508,24 @@ async fn a_process_env_that_would_show_a_gpu_refuses_that_helper() {
     run.main_healthy().await;
 }
 
+/// Verifies: REQ-RT-008/AC2, REQ-RT-023/AC3
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helper_env_value_that_the_help_does_not_list_refuses_that_helper() {
+    let site = Site::new(PLAIN);
+    let mut helpers = one_embed(&site, free_port());
+    let extra = "process_env = { LLAMA_ARG_FLASH_ATTN = \"sometimes\" }";
+    helpers.push_str(&site.helper("odd", "embedding", free_port(), extra));
+    let run = site.start("", &helpers);
+    run.ready("embed").await;
+    let h = run
+        .helper("odd", "refused", |h| h["state"] == "unavailable")
+        .await;
+    let why = h["reason"].as_str().unwrap();
+    assert!(why.contains("LLAMA_ARG_FLASH_ATTN"), "{why}");
+    assert!(!why.contains("sometimes"), "{why}");
+    assert!(run.site.h.start_of("odd").is_none(), "it was started");
+}
+
 /// Verifies: REQ-RT-023/AC3
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn missing_role_flag_no_spawn_main_runs() {

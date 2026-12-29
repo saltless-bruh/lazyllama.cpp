@@ -5,6 +5,7 @@ use super::capability::CapabilitySet;
 use super::helper_instances::Helper;
 use super::helper_launch::{helper_env, refusal, role_args};
 use super::launch::{LaunchSpec, single_model_args};
+use super::validate::ServeMode;
 use crate::config::{self, ConfigV2, availability};
 use crate::error::ErrorCode;
 use std::sync::Arc;
@@ -74,6 +75,19 @@ impl Helper {
             retry: Retry::DaemonRestart,
         })?;
         self.report_dropped(&env.dropped);
+        // what this process gets of the two env tables is judged as a main start's env is
+        let def = &self.def.process_env;
+        let declared = |name: &str| {
+            def.contains_key(name)
+                || cfg
+                    .runtimes
+                    .get(runtime)
+                    .is_some_and(|r| r.env.contains_key(name))
+        };
+        let given = env.env.vars().iter().filter(|(n, _)| declared(n));
+        let given = given.map(|(n, v)| (n.clone(), v.clone())).collect();
+        super::validate::runtime_settings(None, given, &caps, ServeMode::Single)
+            .map_err(|e| needs(e.to_string()))?;
         if let Err(holder) = super::health::port_free(self.def.port).await {
             let by = holder.map_or_else(|| "an unknown process".into(), |p| format!("pid {p}"));
             let why = format!("port {} is held by {by}", self.def.port);

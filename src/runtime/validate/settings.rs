@@ -108,7 +108,13 @@ pub(super) fn check_values(
     let mut env = def.map(|d| d.env.clone()).unwrap_or_default();
     env.extend(process_env.clone());
     for (name, value) in &env {
-        if let Some(why) = refused_value(caps, name, value) {
+        // llama.cpp reads a `LLAMA_ARG_*` variable as the flag of its option
+        let judge = if name.starts_with("LLAMA_ARG_") {
+            refused_setting
+        } else {
+            refused_value
+        };
+        if let Some(why) = judge(caps, name, value) {
             out.capability(false, name, why);
         }
     }

@@ -16,7 +16,7 @@ use lazyllama::runtime::capability::{CapabilitySet, from_help};
 use lazyllama::runtime::instances::{Instances, MainCfg};
 use lazyllama::runtime::llama_cpp::LlamaCpp;
 use lazyllama::runtime::process::Spawner;
-use lazyllama::runtime::validate::{self, ServeMode};
+use lazyllama::runtime::validate::{self, ServeMode, runtime_settings};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -1032,6 +1032,43 @@ async fn an_env_name_that_the_help_does_not_list_is_warned_at_each_start() {
         assert!(line.contains("\"r1\""), "{line}");
         assert!(!line.contains("s3cretvalue"), "{line}");
     }
+}
+
+/// Verifies: REQ-RT-008/AC2
+///
+/// A variable that the help names for an option takes what the option takes, from a profile's
+/// `process_env` and from the runtime's `env` alike.
+#[test]
+fn an_env_value_is_judged_like_the_flag_of_its_option() {
+    let caps = upstream_caps();
+    let judged = |name: &str, value: &str, of_runtime: bool| {
+        let env = BTreeMap::from([(name.to_string(), value.to_string())]);
+        let text = "schema_version = 2\n[runtimes.r1]\ntype = \"llama.cpp\"\nserver = \"/s\"\n";
+        let env_of = |k: &str| (k == "HOME").then(|| "/home/t".to_string());
+        let cfg = parse_v2(text, Path::new("/cfg/c.toml"), &env_of).unwrap();
+        let mut def = cfg.runtimes["r1"].clone();
+        let process_env = if of_runtime {
+            def.env = env;
+            BTreeMap::new()
+        } else {
+            env
+        };
+        runtime_settings(Some(&def), process_env, &caps, ServeMode::Single)
+    };
+    for of_runtime in [false, true] {
+        let why = judged("LLAMA_ARG_FLASH_ATTN", "sometimes", of_runtime)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("LLAMA_ARG_FLASH_ATTN"), "{why}");
+        assert!(why.contains("on, off, auto"), "{why}");
+        assert!(!why.contains("sometimes"), "{why}");
+        for taken in ["on", "0", "true"] {
+            judged("LLAMA_ARG_FLASH_ATTN", taken, of_runtime).unwrap();
+        }
+    }
+    // not a name the help gives to any option, and no `LLAMA_ARG_` name: neither is judged
+    judged("LLAMA_ARG_NO_SUCH_OPTION", "sometimes", false).unwrap();
+    judged("flash-attn", "sometimes", false).unwrap();
 }
 
 // ───────────────────── a refused entry is never echoed ─────────────────────

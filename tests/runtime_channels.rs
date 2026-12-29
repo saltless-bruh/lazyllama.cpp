@@ -602,6 +602,15 @@ async fn a_client_disconnect_restores_the_runtime() {
     w.apply_p1();
     let mut child = w.spawn_cli(&["runtime", "validate", "cand", "--json"]);
     w.wait_count("cand", "/v1/chat/completions", 1).await;
+    // the scratch directory holds the run's key: its owner alone reads it (REQ-SEC-006/AC1)
+    let scratch = std::fs::read_dir(w.dir.0.join("state/lazyllama/scratch"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&scratch.path()), 0o700);
+    assert_eq!(mode(&scratch.path().join("runtime.key")), 0o600);
     child.kill().unwrap();
     child.wait().unwrap();
     w.restored().await;
@@ -787,6 +796,27 @@ async fn a_build_that_changes_during_validation_fails() {
 
 /// Verifies: REQ-RT-012/AC1, REQ-CLI-001/AC1
 ///
+/// Verifies: REQ-RT-008/AC2
+///
+/// An env variable that the help names for an option is judged by the option's listed values.
+#[tokio::test]
+async fn validate_refuses_an_env_value_that_the_help_does_not_list() {
+    let w = World::up(Opts {
+        // the build in use does not name the variable, so P1 runs there as before
+        extra: "[profiles.P1.process_env]\nLLAMA_ARG_PACE = \"sometimes\"\n",
+        cand_help: "--pace [on|off|auto]                     pacing\n\
+                    \x20                                       (env: LLAMA_ARG_PACE)\n",
+        ..Opts::default()
+    })
+    .await;
+    let (code, v) = w.json(&["runtime", "validate", "cand", "--json"]);
+    assert_eq!(code, 5, "{v}");
+    let why = v["message"].as_str().unwrap();
+    assert!(why.contains("LLAMA_ARG_PACE"), "{v}");
+    assert!(!why.contains("sometimes"), "{v}");
+    assert_eq!(w.count("cand", "argv", ""), 0);
+}
+
 /// What can refuse does so before anything stops: an unknown runtime, or no usable profile.
 #[tokio::test]
 async fn refusals_leave_the_runtime_running() {

@@ -179,7 +179,12 @@ another value is refused in the same way, for a typed param, a flag in `extra_ar
 `preset_globals`. The error gives the list. Where the list holds `on` and `off`, `true`, `false`,
 `1`, `0`, `enabled` and `disabled` are taken too, as llama.cpp reads them. A value of an option
 that takes a comma-separated list is judged part by part. An option whose help gives no list is
-not judged, and neither is an env variable (except for the `turbo*` types below).
+not judged.
+
+A `LLAMA_ARG_*` variable of a runtime's `env` or a profile's or helper's `process_env` that the
+help names for an option is judged like the flag of that option: a value that the help does not
+list refuses the start and `runtime validate`, and names the variable, not the value. An env
+variable of another name is not judged (except for the `turbo*` types below).
 
 A `LLAMA_ARG_*` variable of a runtime's `env` or a profile's `process_env` that the help lists
 for no option is passed on, and the daemon log has one `ENV:` warning at each start of that
