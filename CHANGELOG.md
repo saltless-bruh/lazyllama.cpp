@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- The generated router presets, their `.bak`, the validation scratch directory and the console
+  history were readable by other users. They can hold a credential: the files are now 0600 and
+  the directories 0700, also for files that are already there, from their next write.
 - A credential in an `extra_args` entry with white space, or a value with no flag before it,
   could be shown in status, the log, `profile show` and `config check`. A log line could keep
   the end of a credential that another one begins.

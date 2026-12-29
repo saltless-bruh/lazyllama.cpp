@@ -76,6 +76,11 @@ A default runtime with no router (single-model mode) serves one profile per proc
 - The hot-swap changes nothing on such a runtime: for another profile it says to run
   `lazyllama profile apply <id>`.
 
+The files that LazyLlama generates and that can hold a credential (router presets, validation
+records, crash dumps, the console history) are readable by their owner only. A backup of your own
+config or router INI, and a config that `config migrate` or the tuner rewrites, keep the mode
+that your file has: if it holds a credential, run `chmod 600` on it and on its `*.bak*` files.
+
 Every load the daemon makes (a request, `ensure`, the preload, the hot-swap) is recorded as its own; a
 router that refuses a request for an unloaded model is asked through `POST /models/load` instead, and
 a load that is not READY at `timeouts.model_load_ms` is an error (`RUNTIME_START_FAILED`). On each

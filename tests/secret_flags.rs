@@ -7,6 +7,7 @@ mod common;
 use common::daemon_proc::{DaemonProc, ShortDir, free_port};
 use common::runtime_rig::fake_bin;
 use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -187,6 +188,15 @@ async fn the_short_form_of_a_credential_is_never_shown_or_stored() {
     holding(&w.d.home.0, SECRET, &mut files);
     holding(&w.dir.0.join("state"), SECRET, &mut files);
     assert!(files.is_empty(), "{files:?}\n{validated}");
+    // what does hold it is the owner's alone
+    let presets = w.d.home.0.join(".local/state/lazyllama/presets");
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&presets), 0o700);
+    let files: Vec<_> = std::fs::read_dir(&presets).unwrap().flatten().collect();
+    assert!(!files.is_empty());
+    for f in &files {
+        assert_eq!(mode(&f.path()), 0o600, "{}", f.path().display());
+    }
     // there is a record to look at
     let records = w.d.home.0.join(".local/state/lazyllama");
     let mut hidden = Vec::new();

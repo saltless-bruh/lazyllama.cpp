@@ -70,7 +70,7 @@ fn job(ctx: &AdminCtx, i: &Instances, b: ValidateBody, chosen: Chosen) -> std::i
     let scratch_dir = crate::storage::presets::state_dir(&env)
         .join("scratch")
         .join(token::random_hex()?);
-    std::fs::create_dir_all(&scratch_dir)?;
+    crate::storage::presets::private_dir(&scratch_dir)?;
     let key = token::random_hex()?;
     let key_file = scratch_dir.join("runtime.key");
     token::write_private(&key_file, &key)?;
