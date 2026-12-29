@@ -13,4 +13,5 @@ benchmark-results/
 .vscode/
 .obsidian/
 .claude/settings.local.json
+.claude/worktrees/
 __pycache__/
