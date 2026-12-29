@@ -31,9 +31,9 @@ pub enum ResolveError {
     #[error("the resolved snapshot of the profile cannot be serialized: {0}")]
     Snapshot(#[from] serde_json::Error),
     #[error(
-        "extra_args entry {found:?} cannot be written to a router preset: a value needs the flag before it"
+        "extra_args entry {at} cannot be written to a router preset: a value needs the flag before it"
     )]
-    BadExtraArg { found: String },
+    BadExtraArg { at: usize },
     #[error("extra_args flag {flag} {why}")]
     RefusedExtraArg { flag: String, why: &'static str },
     #[error("profile param {param:?} has a value that cannot be written as an argument: {found}")]
@@ -115,12 +115,15 @@ fn extra_preset(
         let flag = flag.into();
         return Err(ResolveError::RefusedExtraArg { flag, why });
     }
+    let mut next = 1; // the place of a flag's first token, counted from 1
     extra_args::split(extra, caps)
         .into_iter()
         .map(|a| {
+            let at = next;
+            next += a.tokens.len();
             if !extra_args::is_flag(a.flag) {
-                let found = a.flag.into();
-                return Err(ResolveError::BadExtraArg { found });
+                // never echoed: it may be a credential
+                return Err(ResolveError::BadExtraArg { at });
             }
             let key = a.flag.trim_start_matches('-').to_string();
             Ok((key, a.value.unwrap_or("true").to_string()))

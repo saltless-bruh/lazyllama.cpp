@@ -124,9 +124,9 @@ fn resolve_problem(e: &ResolveError) -> (Option<String>, String, bool) {
             "has a value that cannot be written as an argument (the value is not shown)".into(),
             false,
         ),
-        ResolveError::BadExtraArg { .. } => (
+        ResolveError::BadExtraArg { at } => (
             None,
-            "an extra_args entry is a value with no flag before it".into(),
+            format!("extra_args entry {at} is a value with no flag before it"),
             false,
         ),
         ResolveError::RefusedExtraArg { flag, why } => (Some(flag.clone()), (*why).into(), false),

@@ -183,7 +183,9 @@ fn a_setting_the_preset_cannot_carry_is_an_error_not_a_silent_drop() {
     let cfg = one_profile(r#"["--seed", "1", "stray"]"#);
     let p = &cfg.profiles["X"];
     let e = resolve_args(p).unwrap_err();
-    assert!(e.to_string().contains("stray"), "{e}");
+    // by its place, never by its text: it may be a credential
+    let e = e.to_string();
+    assert!(e.contains("entry 3") && !e.contains("stray"), "{e}");
     // the same key twice: the router would keep one
     let cfg = one_profile(r#"["--seed", "1", "--seed", "2"]"#);
     let r = resolved(&cfg);

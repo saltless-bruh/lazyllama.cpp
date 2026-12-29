@@ -225,6 +225,29 @@ async fn a_refused_credential_is_refused_without_its_text() {
         ("[\"-hft\", \"-abcSECRET\"]", "-abcSECRET", "-hft"),
         ("[\"--api-key sk-123SECRET\"]", "sk-123SECRET", "--api-key"),
         ("[\" -hft hf_SECRET1\"]", "hf_SECRET1", "-hft"),
+        // the credential flag is not the first word of its entry
+        (
+            "[\"--no-mmap --api-key sk-2SECRET\"]",
+            "sk-2SECRET",
+            "--api-key",
+        ),
+        (
+            "[\"--alias=x --api-key sk-3SECRET\"]",
+            "sk-3SECRET",
+            "--api-key",
+        ),
+        (
+            "[\"--verbose\\t--hf-token=hf_4SECRET\"]",
+            "hf_4SECRET",
+            "--hf-token",
+        ),
+        (
+            "[\"--alias\", \"x --api-key sk-5SECRET\"]",
+            "sk-5SECRET",
+            "--api-key",
+        ),
+        // a token that belongs to no flag is named by its place, never echoed
+        ("[\"--api-key=\", \"sk-6SECRET\"]", "sk-6SECRET", "entry 2"),
     ] {
         let w = world(&upstream_help(), extra, "ready").await;
         w.settled().await;
@@ -236,4 +259,22 @@ async fn a_refused_credential_is_refused_without_its_text() {
         let log = w.d.log();
         assert!(log.contains(why), "{extra}: the flag is named:\n{log}");
     }
+}
+
+/// Verifies: REQ-SEC-006/AC1
+///
+/// One value begins another: nothing of the longer one stays in a log line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_value_that_begins_another_leaves_nothing_of_it() {
+    let extra = "[\"--hf-token\", \"sk-Zpre\", \"--ssl-key-file\", \"sk-ZpreTAILSECRET\"]";
+    let w = world(&upstream_help(), extra, "it says sk-ZpreTAILSECRET").await;
+    w.settled().await;
+    let (code, body) = w.chat().await;
+    assert_eq!(code, 200, "{body}\n{}", w.d.log());
+    let end = Instant::now() + Duration::from_secs(10);
+    while !w.d.log().contains("it says ") {
+        assert!(Instant::now() < end, "{}", w.d.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_hidden(&[("daemon log".into(), w.d.log())], "TAILSECRET");
 }

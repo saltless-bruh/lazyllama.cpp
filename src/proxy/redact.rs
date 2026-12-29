@@ -8,9 +8,12 @@ pub struct Redactor {
     query: Option<regex::Regex>,
 }
 impl Redactor {
-    pub fn new(secrets: Vec<String>) -> Self {
+    pub fn new(mut secrets: Vec<String>) -> Self {
+        secrets.retain(|s| !s.is_empty());
+        // the longest first: a value that begins another must not leave the rest of it
+        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
         Self {
-            secrets: secrets.into_iter().filter(|s| !s.is_empty()).collect(),
+            secrets,
             bearer: regex::Regex::new(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+").ok(),
             query: regex::Regex::new(r"([?&]token=)[^&\s]+").ok(),
         }

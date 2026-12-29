@@ -36,10 +36,20 @@ pub(crate) fn secret(flag: &str, caps: Option<&CapabilitySet>) -> bool {
     secret_option(flag) || caps.is_some_and(|c| c.is_secret_spelling(flag))
 }
 
-/// `"--api-key sk-1"` in one entry: the credential flag and the text after it.
+/// An entry with white space in which a word, also after `=`, is a credential flag, as
+/// `"--api-key sk-1"` or `"--alias=x --api-key sk-1"`: that flag and the text after it.
 fn one_entry<'a>(token: &'a str, caps: Option<&CapabilitySet>) -> Option<(&'a str, &'a str)> {
-    let (head, rest) = token.trim_start().split_once(char::is_whitespace)?;
-    (!head.contains('=') && secret(head, caps)).then(|| (head, rest.trim()))
+    if !token.contains(char::is_whitespace) {
+        return None;
+    }
+    let between = |c: char| c.is_whitespace() || c == '=';
+    let flag = token
+        .split(between)
+        .find(|w| is_flag(w) && secret(w, caps))?;
+    // the word is a slice of the token
+    let after = flag.as_ptr() as usize - token.as_ptr() as usize + flag.len();
+    let rest = token.get(after..).unwrap_or_default();
+    Some((flag, rest.trim_matches(between)))
 }
 
 /// `extra_args` flag by flag: `flag value` or `flag=value`. The token after a credential flag
@@ -66,7 +76,8 @@ pub(crate) fn split<'a>(extra: &'a [String], caps: Option<&CapabilitySet>) -> Ve
         let hidden = flagged && secret(flag, caps);
         let next = extra
             .get(at + 1)
-            .filter(|n| flagged && inline.is_none() && (hidden || !is_flag(n)));
+            .filter(|_| flagged && inline.is_none())
+            .filter(|n| hidden || (!is_flag(n) && one_entry(n, caps).is_none()));
         let len = 1 + usize::from(next.is_some());
         out.push(ExtraArg {
             flag,
@@ -104,7 +115,8 @@ pub(crate) fn redact(
 ) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     for a in split(args, caps) {
-        let Some(value) = a.value.filter(|_| hidden(a.flag, caps)) else {
+        let hide = hidden(a.flag, caps) || a.refused == Some(ONE_ENTRY);
+        let Some(value) = a.value.filter(|_| hide) else {
             out.extend_from_slice(a.tokens);
             continue;
         };
@@ -117,6 +129,32 @@ pub(crate) fn redact(
         }
     }
     out
+}
+
+/// The list as `profile show` and `config check` print it. A list that no start takes (a
+/// refused credential, or a token that belongs to no flag) may hold a credential anywhere:
+/// only its plain flags are shown.
+pub(crate) fn shown(args: &[String], caps: Option<&CapabilitySet>) -> Vec<String> {
+    let split = split(args, caps);
+    let runs = split.iter().all(|a| a.refused.is_none() && is_flag(a.flag));
+    if runs {
+        return redact(args, caps, &mut Vec::new());
+    }
+    let plain = |a: &str| is_flag(a) && !a.contains(|c: char| c.is_whitespace() || c == '=');
+    let tokens = split.iter().flat_map(|a| {
+        // the token after a credential flag is its value, also when it looks like a flag
+        let hide = move |(at, t): (usize, &String)| {
+            let value = at > 0 && secret(a.flag, caps);
+            if plain(t) && !value {
+                t.as_str()
+            } else {
+                REDACTED
+            }
+            .to_string()
+        };
+        a.tokens.iter().enumerate().map(hide)
+    });
+    tokens.collect()
 }
 
 /// Every credential value that the config hands to a runtime: in `extra_args` and in the
@@ -133,5 +171,7 @@ pub(crate) fn config_secrets(cfg: &ConfigV2, caps: Option<&CapabilitySet>) -> Ve
             .map(|(_, v)| v.clone()),
     );
     out.retain(|v| !v.is_empty());
+    // the longest first: a value that begins another must not leave the rest of it
+    out.sort_by_key(|v| std::cmp::Reverse(v.len()));
     out
 }

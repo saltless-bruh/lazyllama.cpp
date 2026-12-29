@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- A credential in an `extra_args` entry with white space, or a value with no flag before it,
+  could be shown in status, the log, `profile show` and `config check`. A log line could keep
+  the end of a credential that another one begins.
 - A stop or an emergency stop while the daemon still probed its runtime at start-up was
   ignored, and the runtime started afterwards. A router runtime is again probed once there.
 - On a runtime with no router, a request for another profile was answered by the model that

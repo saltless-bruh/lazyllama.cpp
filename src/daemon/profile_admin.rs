@@ -4,7 +4,7 @@ use super::admin::AdminCtx;
 use super::runtime_admin::{api_error, managed};
 use crate::error::{ApiError, ErrorCode};
 use crate::runtime::backend::StartError;
-use crate::runtime::extra_args::redact;
+use crate::runtime::extra_args::{redact, shown};
 use crate::runtime::facts::RuntimeFacts;
 use crate::runtime::switch::SwitchError;
 use axum::extract::{Path, State};
@@ -170,7 +170,7 @@ async fn show(State(ctx): State<Arc<AdminCtx>>, Path(id): Path<String>) -> Respo
             (k.clone(), json!(shown))
         })
         .collect();
-    let mut extra_args = redact(&p.extra_args, None, &mut Vec::new());
+    let mut extra_args = shown(&p.extra_args, None);
     let (resolved, note) = match ctx.runtime.as_ref().and_then(|r| r.instances()) {
         None => (
             Value::Null,
@@ -182,7 +182,7 @@ async fn show(State(ctx): State<Arc<AdminCtx>>, Path(id): Path<String>) -> Respo
                 Ok(r) => (
                     {
                         let caps = Some(&f.caps);
-                        extra_args = redact(&p.extra_args, caps, &mut Vec::new());
+                        extra_args = shown(&p.extra_args, caps);
                         json!({ "args": redact(&r.args, caps, &mut Vec::new()), "env_hash": crate::runtime::env::hex(&r.env.hash()),
                             "resolved_hash": r.resolved_hash })
                     },

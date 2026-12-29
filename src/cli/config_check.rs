@@ -206,7 +206,7 @@ fn invalid(diagnostic: &str, json_out: bool) -> Exit {
 fn redacted(cfg: &ConfigV2) -> Value {
     let mut clean = cfg.clone();
     for p in clean.profiles.values_mut() {
-        p.extra_args = extra_args::redact(&p.extra_args, None, &mut Vec::new());
+        p.extra_args = extra_args::shown(&p.extra_args, None);
     }
     for r in clean.runtimes.values_mut() {
         for (key, value) in &mut r.preset_globals {
