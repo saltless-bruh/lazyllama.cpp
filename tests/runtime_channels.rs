@@ -146,7 +146,9 @@ impl World {
             me = env("main", o.main_faults),
             ce = env("cand", o.cand_faults),
             m = q(&root.join("m/p1.gguf")),
-            extra = o.extra,
+            extra = o
+                .extra
+                .replace("@MODEL@", &root.join("m/p1.gguf").display().to_string()),
         );
         let smi = fake_nvidia_smi(&[1000]);
         let path = format!(
@@ -1211,4 +1213,29 @@ async fn a_promotion_finishes_when_the_client_leaves() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_ne!(w.config_text(), before);
+}
+
+/// Verifies: REQ-RT-021/AC2
+///
+/// The scratch start of a validation is a start too: a `LLAMA_ARG_*` name that the help lists
+/// for no option is warned there (INV-03).
+#[tokio::test]
+async fn the_validation_start_warns_of_an_env_name_the_help_does_not_list() {
+    let w = World::up(Opts {
+        extra: "[profiles.C]\nruntime = \"cand\"\nmodel = \"@MODEL@\"\nctx_size = 1024\n\
+                process_env = { LLAMA_ARG_NO_SUCH_OPTION = \"s3cretvalue\" }\n",
+        ..Opts::default()
+    })
+    .await;
+    // whether the check passes is not the point: the candidate is started either way
+    let (_, v) = w.json(&["runtime", "validate", "cand", "--json"]);
+    assert_eq!(v["profile"], "C", "{v}");
+    let log = w.d.log();
+    let warned: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("LLAMA_ARG_NO_SUCH_OPTION is not listed"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{log}");
+    assert!(warned[0].contains("\"cand\""), "{}", warned[0]);
+    assert!(!warned[0].contains("s3cretvalue"), "{}", warned[0]);
 }

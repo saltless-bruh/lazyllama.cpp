@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- A crash dump never overwrites a file or follows a symbolic link: a taken name gets a number.
+- `runtime validate` logs the `LLAMA_ARG_*` warning for the candidate's start too.
 - A capability override no longer switches off the check of a typed param's value against the
   list in the runtime's help. It allows only what it names.
 - A credential under a short spelling (`-hft` is `--hf-token`, and any spelling that the

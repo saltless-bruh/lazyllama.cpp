@@ -172,7 +172,7 @@ not judged, and neither is an env variable (except for the `turbo*` types below)
 
 A `LLAMA_ARG_*` variable of a runtime's `env` or a profile's `process_env` that the help lists
 for no option is passed on, and the daemon log has one `ENV:` warning at each start of that
-runtime. It names the variable and the runtime, never the value.
+runtime, the scratch start of `runtime validate` included. It names the variable and the runtime, never the value.
 
 A switch whose `false` writes no flag (`mlock`, `no_mmap`, `jinja`, `cont_batching`, `ctx_shift`)
 cannot turn off a feature that the runtime has on by default. The tuner cannot turn these off.

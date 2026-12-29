@@ -133,6 +133,8 @@ pub(super) async fn prepare(i: &Arc<Instances>, job: &Job) -> Result<Ready, Vali
             max_body: cfg.daemon.max_body_bytes,
         },
     };
+    // the candidate's start is a start like any other (INV-03)
+    i.warn_unlisted_env(&job.runtime, &scratch.env, &job.chosen.caps);
     Ok(Ready {
         scratch: Arc::new(scratch),
         build,
