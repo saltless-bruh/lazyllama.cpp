@@ -6,20 +6,28 @@ mod common;
 
 use common::daemon_proc::{ShortDir, free_port};
 use common::runtime_rig::{Gate, cmdline, fake_bin, first_line, live_with_marker};
-use lazyllama::config::{ConfigV2, Env, parse_v2};
+use lazyllama::config::{ConfigV2, Env, Profile, RuntimeDef, parse_v2};
 use lazyllama::daemon::server::{HostFacts, RuntimeModeName, Shared};
 use lazyllama::proxy::{InFlight, StatusSource, UpstreamState};
-use lazyllama::runtime::backend::{Backend, BoxFuture, Health, Running, StartError, StopError};
+use lazyllama::runtime::backend::{
+    Backend, BoxFuture, CapabilityProbeError, Health, Running, StartError, StopError,
+};
+use lazyllama::runtime::capability::CapabilitySet;
+use lazyllama::runtime::env::EffectiveEnv;
+use lazyllama::runtime::fingerprint::Fingerprint;
 use lazyllama::runtime::instances::{Instances, MainCfg};
 use lazyllama::runtime::launch::LaunchSpec;
 use lazyllama::runtime::llama_cpp::LlamaCpp;
 use lazyllama::runtime::process::Spawner;
+use lazyllama::runtime::resolved::ResolvedArgs;
 use lazyllama::runtime::switch::{Change, SwitchError, SwitchReport, execute};
 use lazyllama::runtime::switch_target::{Prepared, prepare_profile, prepare_runtime};
+use lazyllama::runtime::validate::{CapabilityError, ServeMode};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 const KEY: &str = "test-key";
@@ -1954,6 +1962,29 @@ impl Backend for SlowStop {
     fn executable(&self) -> &Path {
         self.0.executable()
     }
+    fn capabilities<'a>(
+        &'a self,
+        env: &'a EffectiveEnv,
+        def: Option<&'a RuntimeDef>,
+    ) -> BoxFuture<'a, Result<CapabilitySet, CapabilityProbeError>> {
+        self.0.capabilities(env, def)
+    }
+    fn fingerprint<'a>(
+        &'a self,
+        def: &'a RuntimeDef,
+        caps: &'a CapabilitySet,
+    ) -> BoxFuture<'a, Fingerprint> {
+        self.0.fingerprint(def, caps)
+    }
+    fn validate_profile(
+        &self,
+        p: &Profile,
+        def: Option<&RuntimeDef>,
+        caps: &CapabilitySet,
+        mode: ServeMode,
+    ) -> Result<ResolvedArgs, CapabilityError> {
+        self.0.validate_profile(p, def, caps, mode)
+    }
     fn start<'a>(&'a self, spec: &'a LaunchSpec) -> BoxFuture<'a, Result<Running, StartError>> {
         self.0.start(spec)
     }
@@ -2965,4 +2996,119 @@ async fn a_reload_during_the_wait_cannot_make_a_request_change_the_runtime() {
     assert_eq!(w.status().await["runtime"]["id"], "r1");
     assert_eq!(w.chat("M1").await, 200, "{}", w.d.log());
     assert_eq!(w.starts1(), starts, "the runtime was restarted");
+}
+
+#[derive(Default)]
+struct Calls {
+    capabilities: AtomicUsize,
+    fingerprint: AtomicUsize,
+    validate: AtomicUsize,
+    refuse: AtomicBool,
+}
+
+/// The real backend, counting what the manager asks it; `refuse` makes it refuse every profile.
+struct Counting(Arc<dyn Backend>, Arc<Calls>);
+
+impl Backend for Counting {
+    fn id(&self) -> &str {
+        self.0.id()
+    }
+    fn executable(&self) -> &Path {
+        self.0.executable()
+    }
+    fn capabilities<'a>(
+        &'a self,
+        env: &'a EffectiveEnv,
+        def: Option<&'a RuntimeDef>,
+    ) -> BoxFuture<'a, Result<CapabilitySet, CapabilityProbeError>> {
+        self.1.capabilities.fetch_add(1, SeqCst);
+        self.0.capabilities(env, def)
+    }
+    fn fingerprint<'a>(
+        &'a self,
+        def: &'a RuntimeDef,
+        caps: &'a CapabilitySet,
+    ) -> BoxFuture<'a, Fingerprint> {
+        self.1.fingerprint.fetch_add(1, SeqCst);
+        self.0.fingerprint(def, caps)
+    }
+    fn validate_profile(
+        &self,
+        p: &Profile,
+        def: Option<&RuntimeDef>,
+        caps: &CapabilitySet,
+        mode: ServeMode,
+    ) -> Result<ResolvedArgs, CapabilityError> {
+        self.1.validate.fetch_add(1, SeqCst);
+        if self.1.refuse.load(SeqCst) {
+            return Err(CapabilityError {
+                code: "RUNTIME_CAPABILITY_MISSING",
+                params: vec!["veto".into()],
+                reasons: vec!["veto: the backend refuses".into()],
+            });
+        }
+        self.0.validate_profile(p, def, caps, mode)
+    }
+    fn start<'a>(&'a self, spec: &'a LaunchSpec) -> BoxFuture<'a, Result<Running, StartError>> {
+        self.0.start(spec)
+    }
+    fn stop<'a>(&'a self, r: &'a Running) -> BoxFuture<'a, Result<(), StopError>> {
+        self.0.stop(r)
+    }
+    fn health<'a>(&'a self, r: &'a Running) -> BoxFuture<'a, Health> {
+        self.0.health(r)
+    }
+}
+
+fn counted() -> (Rig, Arc<Calls>) {
+    let calls = Arc::new(Calls::default());
+    let c = calls.clone();
+    let r = rig_wrapped("", move |b| Arc::new(Counting(b, c.clone())));
+    (r, calls)
+}
+
+/// Verifies: REQ-RT-001/AC1
+///
+/// Capabilities, fingerprint and profile validation reach the manager through the backend, and
+/// a probe that is still valid is not run again.
+#[tokio::test]
+async fn the_manager_probes_and_validates_through_the_backend() {
+    let (r, calls) = counted();
+    r.apply("M1").await;
+    assert!(calls.capabilities.load(SeqCst) > 0);
+    assert!(calls.fingerprint.load(SeqCst) > 0);
+    assert!(calls.validate.load(SeqCst) > 0);
+    let probes = (
+        calls.capabilities.load(SeqCst),
+        calls.fingerprint.load(SeqCst),
+    );
+    let facts = r.inst.runtime_facts("r1").await.unwrap();
+    assert!(facts.fingerprint.server_sha256.value.is_some());
+    assert_eq!(
+        probes,
+        (
+            calls.capabilities.load(SeqCst),
+            calls.fingerprint.load(SeqCst)
+        ),
+        "a cached probe is not run again"
+    );
+    r.stop().await;
+}
+
+/// Verifies: REQ-RT-001/AC1
+///
+/// The backend's refusal of a profile is the manager's: nothing is started.
+#[tokio::test]
+async fn a_profile_the_backend_refuses_is_not_started() {
+    let (r, calls) = counted();
+    calls.refuse.store(true, SeqCst);
+    let e = prepare_profile(&r.inst, "M1")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("veto: the backend refuses"), "{e}");
+    let unit = r.inst.unit_for("r1", Some("M1")).unwrap();
+    let e = r.inst.start_main(unit).await.unwrap_err().to_string();
+    assert!(e.contains("veto: the backend refuses"), "{e}");
+    assert_eq!(r.starts("r1"), 0);
 }

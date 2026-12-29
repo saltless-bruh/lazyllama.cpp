@@ -5,7 +5,7 @@ use super::backend::StartError;
 use super::capability::CapabilitySet;
 use super::instances::Instances;
 use super::switch::{Change, SwitchError, Target, plan};
-use super::validate::{self, ServeMode};
+use super::validate::ServeMode;
 use std::sync::Arc;
 use tokio::sync::watch;
 
@@ -89,7 +89,8 @@ pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, S
     if router && i.main_cfg.router_ini.is_some() {
         return Err(SwitchError::OperatorPreset);
     }
-    validate::profile_on(p, cfg.runtimes.get(&p.runtime), &caps, mode(router))?;
+    let backend = i.backend_of(&p.runtime).map_err(refuse)?;
+    backend.validate_profile(p, cfg.runtimes.get(&p.runtime), &caps, mode(router))?;
     let unit = i.unit_for(&p.runtime, Some(id)).map_err(refuse)?;
     i.preflight_unit(&unit, &caps).map_err(refuse)?;
     let resolved = i.resolve_with(id, &caps)?;
@@ -146,13 +147,15 @@ pub async fn prepare_runtime(i: &Arc<Instances>, runtime: &str) -> Result<Prepar
     }
     let facts = i.runtime_facts(runtime).await.map_err(refuse)?;
     let router = facts.caps.has("native_router");
+    let backend = i.backend_of(runtime).map_err(refuse)?;
     for (id, p) in cfg
         .profiles
         .iter()
         .filter(|(_, p)| p.runtime == runtime && p.serve)
     {
         let def = cfg.runtimes.get(runtime);
-        validate::profile_on(p, def, &facts.caps, mode(router)).map_err(|mut e| {
+        let checked = backend.validate_profile(p, def, &facts.caps, mode(router));
+        checked.map_err(|mut e| {
             for r in &mut e.reasons {
                 *r = format!("profile {id:?}: {r}");
             }

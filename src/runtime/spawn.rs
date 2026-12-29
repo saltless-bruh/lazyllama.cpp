@@ -67,7 +67,7 @@ impl Instances {
             _ => None,
         };
         let planned = self
-            .plan_argv(&unit, &env, cfg, backend.executable(), known)
+            .plan_argv(&unit, &env, cfg, backend.as_ref(), known)
             .await;
         let (argv, caps, fingerprint) = match planned {
             Ok(a) => a,

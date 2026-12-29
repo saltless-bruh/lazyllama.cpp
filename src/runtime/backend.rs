@@ -1,7 +1,13 @@
 //! The runtime backend interface (REQ-RT-001): what the runtime manager needs from a kind of
-//! runtime. `capabilities`, `fingerprint` and `validate_profile` join it with the tasks that
-//! produce them (T4.7, T4.8, T4.9); a method with no real source is not added early.
+//! runtime. The manager probes, identifies and validates through it. A probe is kept by the
+//! manager (`facts.rs`), not by the backend, so each call here reads the files again.
+use super::capability::{CapabilitySet, ProbeError, UnknownCapability};
+use super::env::EffectiveEnv;
+use super::fingerprint::Fingerprint;
 use super::launch::LaunchSpec;
+use super::resolved::ResolvedArgs;
+use super::validate::{CapabilityError, ServeMode};
+use crate::config::{Profile, RuntimeDef};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -30,6 +36,16 @@ pub enum StartError {
         "RUNTIME_START_FAILED: the previous runtime did not stop ({0}); not starting a second one"
     )]
     PreviousTreeAlive(#[from] StopError),
+}
+
+/// Why the capabilities of a runtime are not known.
+#[derive(Debug, thiserror::Error)]
+pub enum CapabilityProbeError {
+    #[error(transparent)]
+    Probe(#[from] ProbeError),
+    /// `capability_overrides` names something that is no capability.
+    #[error(transparent)]
+    Override(#[from] UnknownCapability),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -101,6 +117,27 @@ pub trait Backend: Send + Sync {
     fn rebound(&self, _executable: &Path) -> Option<std::sync::Arc<dyn Backend>> {
         None
     }
+    /// What the server file can do when run with `env`: its probe, then the
+    /// `capability_overrides` of `def` (REQ-RT-003).
+    fn capabilities<'a>(
+        &'a self,
+        env: &'a EffectiveEnv,
+        def: Option<&'a RuntimeDef>,
+    ) -> BoxFuture<'a, Result<CapabilitySet, CapabilityProbeError>>;
+    /// Which build the server file is, with `caps` as probed (REQ-RT-006).
+    fn fingerprint<'a>(
+        &'a self,
+        def: &'a RuntimeDef,
+        caps: &'a CapabilitySet,
+    ) -> BoxFuture<'a, Fingerprint>;
+    /// The arguments of `p` on a runtime with `caps`, or why it cannot take them (REQ-RT-008).
+    fn validate_profile(
+        &self,
+        p: &Profile,
+        def: Option<&RuntimeDef>,
+        caps: &CapabilitySet,
+        mode: ServeMode,
+    ) -> Result<ResolvedArgs, CapabilityError>;
     /// Spawn the runtime with `spec` under its own guard and process group.
     fn start<'a>(&'a self, spec: &'a LaunchSpec) -> BoxFuture<'a, Result<Running, StartError>>;
     /// End the tree: SIGTERM the guard, which ends the group and kills what is left.

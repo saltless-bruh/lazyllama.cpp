@@ -1,10 +1,10 @@
 //! The command line of the main instance: router mode when the runtime has a router
 //! (REQ-RT-022/AC1), single-model mode when it has none (REQ-RT-009/AC2). What the runtime can
 //! do is read from its own probed capabilities (INV-02, REQ-RT-003).
-use super::backend::StartError;
-use super::capability::{self, CapabilitySet};
+use super::backend::{Backend, CapabilityProbeError, StartError};
+use super::capability::CapabilitySet;
 use super::env::{self, EffectiveEnv};
-use super::fingerprint::{self, Fingerprint};
+use super::fingerprint::Fingerprint;
 use super::instances::{Instances, ResidentUnit};
 use super::launch::{router_args, single_model_args};
 use super::pinned::Pinned;
@@ -15,32 +15,29 @@ use crate::config::ConfigV2;
 use std::ffi::OsString;
 
 impl Instances {
-    /// What the runtime of `unit` can do: its probed capabilities, then the runtime's
-    /// `capability_overrides`. A runtime that cannot be probed is not started, and the reason
-    /// goes into the start error.
+    /// What the runtime of `unit` can do, and which build it is, both asked of `backend`. A
+    /// runtime that cannot be probed is not started, and the reason goes into the start error.
     pub(super) async fn capabilities(
         &self,
-        runtime: &str,
-        exe: &std::path::Path,
+        backend: &dyn Backend,
         env: &EffectiveEnv,
         cfg: &ConfigV2,
     ) -> Result<(CapabilitySet, Option<Fingerprint>), StartError> {
+        let runtime = backend.id();
         let def = cfg.runtimes.get(runtime);
-        let trace = def.and_then(|d| d.moe_trace.as_deref());
-        let bench = def.and_then(|d| d.bench.as_deref());
-        let mut caps = capability::probe(exe, env, bench, trace)
-            .await
-            .map_err(|e| StartError::Unit(format!("runtime {runtime:?} cannot be probed: {e}")))?;
+        let caps = backend.capabilities(env, def).await.map_err(|e| {
+            StartError::Unit(match e {
+                CapabilityProbeError::Probe(e) => {
+                    format!("runtime {runtime:?} cannot be probed: {e}")
+                }
+                CapabilityProbeError::Override(e) => format!("runtime {runtime:?}: {e}"),
+            })
+        })?;
         let Some(d) = def else {
             return Ok((caps, None));
         };
-        caps.apply_overrides(&d.capability_overrides)
-            .map_err(|e| StartError::Unit(format!("runtime {runtime:?}: {e}")))?;
-        // of the file that was probed, which a pinned restore may not find in the config
-        let mut of_exe = d.clone();
-        of_exe.server = exe.to_path_buf();
-        let fp = fingerprint::compute(runtime, &of_exe, caps.clone()).await;
-        if of_exe.server == d.server {
+        let fp = backend.fingerprint(d, &caps).await;
+        if backend.executable() == d.server {
             self.remember_facts(runtime, &caps, &fp);
         }
         Ok((caps, Some(fp)))
@@ -52,15 +49,12 @@ impl Instances {
         unit: &ResidentUnit,
         env: &EffectiveEnv,
         cfg: &ConfigV2,
-        executable: &std::path::Path,
+        backend: &dyn Backend,
         pin: Option<&Pinned>,
     ) -> Result<(Vec<OsString>, CapabilitySet, Option<Fingerprint>), StartError> {
         let (caps, fingerprint) = match pin {
             Some(p) => (p.caps.clone(), p.fingerprint.clone()),
-            None => {
-                self.capabilities(&unit.runtime, executable, env, cfg)
-                    .await?
-            }
+            None => self.capabilities(backend, env, cfg).await?,
         };
         // Published before validation, so a start that validation refuses still lets
         // `/v1/status` say why (REQ-PRX-014/AC2).
@@ -114,7 +108,8 @@ impl Instances {
                 .cloned()
                 .ok_or_else(|| StartError::Unit(format!("unknown profile {id:?}")))?;
             let def = cfg.runtimes.get(&unit.runtime);
-            let args = validate::profile_on(&p, def, caps, ServeMode::Single)?;
+            let backend = self.backend_of(&unit.runtime)?;
+            let args = backend.validate_profile(&p, def, caps, ServeMode::Single)?;
             single_model_args(&p.model.to_string_lossy(), id, &args.args, port, &key_file)
         };
         Ok(argv.into_iter().map(Into::into).collect())
@@ -165,7 +160,9 @@ impl Instances {
                 continue; // another env group: it gets its own preset and its own start
             }
             let def = cfg.runtimes.get(&unit.runtime);
-            let a = validate::profile_on(p, def, caps, ServeMode::Router).map_err(|mut e| {
+            let backend = self.backend_of(&unit.runtime)?;
+            let checked = backend.validate_profile(p, def, caps, ServeMode::Router);
+            let a = checked.map_err(|mut e| {
                 for reason in &mut e.reasons {
                     *reason = format!("profile {id:?}: {reason}");
                 }
@@ -213,7 +210,8 @@ impl Instances {
             .cloned()
             .ok_or_else(|| StartError::Unit(format!("unknown profile {id:?}")))?;
         let def = cfg.runtimes.get(&unit.runtime);
-        validate::profile_on(&p, def, caps, ServeMode::Single)?;
+        self.backend_of(&unit.runtime)?
+            .validate_profile(&p, def, caps, ServeMode::Single)?;
         Ok(())
     }
 

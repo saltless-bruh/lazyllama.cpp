@@ -133,15 +133,9 @@ impl Instances {
         if let Some(known) = self.facts.get(runtime, def) {
             return Ok(known);
         }
-        let backend = self.backend(runtime).ok_or_else(|| {
-            StartError::Unit(format!(
-                "runtime {runtime:?} was added by a config reload: restart the daemon to use it"
-            ))
-        })?;
+        let backend = self.backend_of(runtime)?;
         let (env, _) = self.env_of(&cfg, runtime, None)?;
-        let (caps, fingerprint) = self
-            .capabilities(runtime, backend.executable(), &env, &cfg)
-            .await?;
+        let (caps, fingerprint) = self.capabilities(backend.as_ref(), &env, &cfg).await?;
         // the board answers for the process that runs, so a probe must not replace that
         if self.live(runtime).is_none() {
             self.shared.capabilities.publish(runtime, caps.clone());

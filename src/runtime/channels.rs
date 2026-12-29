@@ -7,7 +7,7 @@ use super::fingerprint::{Build, Fingerprint, build_identity};
 use super::instances::Instances;
 use super::resolved::resolve_profile_with;
 use super::scratch::Check;
-use super::validate::{self, ServeMode};
+use super::validate::ServeMode;
 use crate::config::{ConfigV2, profile_check, secret_key};
 use crate::storage::records::{self, NoPass};
 use serde::Serialize;
@@ -75,6 +75,7 @@ pub async fn choose(i: &Arc<Instances>, runtime: &str) -> Result<Chosen, ChooseE
         .get(runtime)
         .ok_or_else(|| ChooseError::UnknownRuntime(runtime.into()))?;
     let facts = i.runtime_facts(runtime).await.map_err(ChooseError::Probe)?;
+    let backend = i.backend_of(runtime).map_err(ChooseError::Probe)?;
     let mode = if facts.caps.has("native_router") {
         ServeMode::Router
     } else {
@@ -90,7 +91,7 @@ pub async fn choose(i: &Arc<Instances>, runtime: &str) -> Result<Chosen, ChooseE
         let Some(p) = cfg.profiles.get(&id).filter(|p| p.serve) else {
             continue;
         };
-        if let Err(e) = validate::profile_on(p, Some(def), &facts.caps, mode) {
+        if let Err(e) = backend.validate_profile(p, Some(def), &facts.caps, mode) {
             capability.push(format!("profile {id:?}: {}", e.reasons.join("; ")));
         } else if let Err(e) = profile_check(&p.model, Some(&def.server)) {
             model.push(format!("profile {id:?}: {}", e.reason));

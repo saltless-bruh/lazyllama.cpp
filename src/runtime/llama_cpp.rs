@@ -1,10 +1,18 @@
 //! The llama.cpp backend: starts any llama.cpp build under a `lazyllama runtime-guard`, which
 //! owns the process tree (see `guard.rs`). The guard and its runtime get exactly the hermetic
 //! env of the launch spec (REQ-RT-021) and signals go to exact PIDs only (INV-09).
-use super::backend::{Backend, BoxFuture, Health, Running, StartError, StopError};
+use super::backend::{
+    Backend, BoxFuture, CapabilityProbeError, Health, Running, StartError, StopError,
+};
+use super::capability::{self, CapabilitySet};
+use super::env::EffectiveEnv;
+use super::fingerprint::{self, Fingerprint};
 use super::launch::{LaunchSpec, LineSink};
 use super::process::Spawner;
+use super::resolved::ResolvedArgs;
+use super::validate::{self, CapabilityError, ServeMode};
 use super::{guard, health};
+use crate::config::{Profile, RuntimeDef};
 use rustix::process::Pid;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -138,6 +146,45 @@ impl Backend for LlamaCpp {
             term_grace_ms: self.term_grace_ms,
             http: self.http.clone(),
         }))
+    }
+
+    fn capabilities<'a>(
+        &'a self,
+        env: &'a EffectiveEnv,
+        def: Option<&'a RuntimeDef>,
+    ) -> BoxFuture<'a, Result<CapabilitySet, CapabilityProbeError>> {
+        Box::pin(async move {
+            let trace = def.and_then(|d| d.moe_trace.as_deref());
+            let bench = def.and_then(|d| d.bench.as_deref());
+            let mut caps = capability::probe(&self.executable, env, bench, trace).await?;
+            if let Some(d) = def {
+                caps.apply_overrides(&d.capability_overrides)?;
+            }
+            Ok(caps)
+        })
+    }
+
+    fn fingerprint<'a>(
+        &'a self,
+        def: &'a RuntimeDef,
+        caps: &'a CapabilitySet,
+    ) -> BoxFuture<'a, Fingerprint> {
+        Box::pin(async move {
+            // of the file that is run, which a pinned restore may not find in the config
+            let mut of_exe = def.clone();
+            of_exe.server = self.executable.clone();
+            fingerprint::compute(&self.id, &of_exe, caps.clone()).await
+        })
+    }
+
+    fn validate_profile(
+        &self,
+        p: &Profile,
+        def: Option<&RuntimeDef>,
+        caps: &CapabilitySet,
+        mode: ServeMode,
+    ) -> Result<ResolvedArgs, CapabilityError> {
+        validate::profile_on(p, def, caps, mode)
     }
 
     fn start<'a>(&'a self, spec: &'a LaunchSpec) -> BoxFuture<'a, Result<Running, StartError>> {

@@ -1,5 +1,6 @@
 //! Everything a validation prepares before anything is stopped (REQ-RT-012/AC1): hashes,
 //! the record's snapshot, the scratch preset and the command line.
+use super::backend::Backend;
 use super::channels;
 use super::fingerprint::{Build, build_identity, hash_file};
 use super::instances::Instances;
@@ -7,7 +8,7 @@ use super::launch::{router_args, single_model_args};
 use super::preset::{self, PresetEntry, PresetFormat};
 use super::scratch::Scratch;
 use super::smoke::Limits;
-use super::validate::{self, ServeMode};
+use super::validate::ServeMode;
 use super::validation_run::{Job, ValidateError};
 use crate::config::ConfigV2;
 use crate::proxy::auth::Redactor;
@@ -32,7 +33,11 @@ pub(super) fn refuse(e: impl std::fmt::Display) -> ValidateError {
 type Argv = Box<dyn Fn(u16) -> Vec<OsString> + Send + Sync>;
 
 /// The command line of the candidate with the chosen profile, and the preset it names.
-async fn command_line(cfg: &ConfigV2, job: &Job) -> Result<Argv, ValidateError> {
+async fn command_line(
+    cfg: &ConfigV2,
+    job: &Job,
+    backend: &dyn Backend,
+) -> Result<Argv, ValidateError> {
     let id = job.chosen.profile.clone();
     let caps = &job.chosen.caps;
     let p = cfg
@@ -47,7 +52,9 @@ async fn command_line(cfg: &ConfigV2, job: &Job) -> Result<Argv, ValidateError> 
         ServeMode::Single
     };
     let def = cfg.runtimes.get(&job.runtime);
-    let args = validate::profile_on(p, def, caps, mode).map_err(refuse)?;
+    let args = backend
+        .validate_profile(p, def, caps, mode)
+        .map_err(refuse)?;
     if !router {
         let model = p.model.to_string_lossy().into_owned();
         let argv = move |port| {
@@ -107,7 +114,7 @@ pub(super) async fn prepare(i: &Arc<Instances>, job: &Job) -> Result<Ready, Vali
     secrets.push(job.key.clone());
     secrets.push(i.main_cfg.api_key.clone());
     let redactor = Arc::new(Redactor::new(secrets.clone()));
-    let argv = command_line(&cfg, job).await?;
+    let argv = command_line(&cfg, job, backend.as_ref()).await?;
     let t = &cfg.daemon.timeouts;
     let scratch = Scratch {
         redactor,

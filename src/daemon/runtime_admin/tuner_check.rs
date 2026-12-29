@@ -10,8 +10,9 @@ use crate::error::{ApiError, ErrorCode};
 use crate::model::params::{self, Scope};
 use crate::runtime::capability::CapabilitySet;
 use crate::runtime::instances::Instances;
+use crate::runtime::switch::SwitchError;
 use crate::runtime::tuner_controls::{effective_scope, false_writes_nothing};
-use crate::runtime::validate::{self, ServeMode};
+use crate::runtime::validate::ServeMode;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -127,7 +128,12 @@ pub(super) async fn check_change(
         ServeMode::Single
     };
     let def = cfg.runtimes.get(&profile.runtime);
-    validate::profile_on(&profile, def, &caps, mode).map_err(|e| api_error(e.into()))?;
+    let backend = i
+        .backend_of(&p.runtime)
+        .map_err(|e| api_error(SwitchError::Refused(e)))?;
+    backend
+        .validate_profile(&profile, def, &caps, mode)
+        .map_err(|e| api_error(e.into()))?;
     let oracle = consult(ctx, id).await?;
     let resident = i.holds(id).await.map_err(|e| {
         ApiError::new(

@@ -144,7 +144,7 @@ impl Helper {
             .map_err(|e| failed(e.to_string()))?;
         let (caps, _) = self
             .inst
-            .capabilities(runtime, backend.executable(), &env, cfg)
+            .capabilities(backend.as_ref(), &env, cfg)
             .await
             .map_err(|e| failed(e.to_string()))?;
         Ok((backend, caps))

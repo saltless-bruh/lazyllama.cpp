@@ -44,6 +44,15 @@ impl Instances {
         Some(moved.unwrap_or_else(|| have.clone()))
     }
 
+    /// `backend`, for work that cannot go on without one.
+    pub(crate) fn backend_of(&self, runtime: &str) -> Result<Arc<dyn Backend>, StartError> {
+        self.backend(runtime).ok_or_else(|| {
+            StartError::Unit(format!(
+                "runtime {runtime:?} was added by a config reload: restart the daemon to use it"
+            ))
+        })
+    }
+
     pub(super) fn env_of(
         &self,
         cfg: &ConfigV2,

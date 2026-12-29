@@ -5,15 +5,19 @@ mod common;
 
 use common::daemon_proc::{ShortDir, free_port};
 use common::runtime_rig::{fake_bin, live_with_marker};
-use lazyllama::config::{ConfigV2, Env, parse_v2};
+use lazyllama::config::{ConfigV2, Env, Profile, RuntimeDef, parse_v2};
 use lazyllama::daemon::server::{HostFacts, RuntimeModeName, Shared};
 use lazyllama::proxy::UpstreamState;
-use lazyllama::runtime::backend::{Backend, Health};
+use lazyllama::runtime::backend::{Backend, BoxFuture, CapabilityProbeError, Health};
+use lazyllama::runtime::capability::CapabilitySet;
 use lazyllama::runtime::env;
+use lazyllama::runtime::fingerprint::Fingerprint;
 use lazyllama::runtime::instances::{Instances, LoadPath, MainCfg, ResidentUnit};
 use lazyllama::runtime::llama_cpp::LlamaCpp;
 use lazyllama::runtime::process::Spawner;
+use lazyllama::runtime::resolved::ResolvedArgs;
 use lazyllama::runtime::resolved::resolve_profile;
+use lazyllama::runtime::validate::{CapabilityError, ServeMode};
 use proptest::prelude::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -403,6 +407,29 @@ impl Backend for StuckStop {
     }
     fn executable(&self) -> &Path {
         self.inner.executable()
+    }
+    fn capabilities<'a>(
+        &'a self,
+        env: &'a env::EffectiveEnv,
+        def: Option<&'a RuntimeDef>,
+    ) -> BoxFuture<'a, Result<CapabilitySet, CapabilityProbeError>> {
+        self.inner.capabilities(env, def)
+    }
+    fn fingerprint<'a>(
+        &'a self,
+        def: &'a RuntimeDef,
+        caps: &'a CapabilitySet,
+    ) -> BoxFuture<'a, Fingerprint> {
+        self.inner.fingerprint(def, caps)
+    }
+    fn validate_profile(
+        &self,
+        p: &Profile,
+        def: Option<&RuntimeDef>,
+        caps: &CapabilitySet,
+        mode: ServeMode,
+    ) -> Result<ResolvedArgs, CapabilityError> {
+        self.inner.validate_profile(p, def, caps, mode)
     }
     fn start<'a>(
         &'a self,
