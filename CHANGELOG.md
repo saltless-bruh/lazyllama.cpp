@@ -11,8 +11,9 @@ All notable changes to this project are documented here. The format follows
   hides such values, and they are taken out of runtime output.
 
 ### Fixed
-- A config diagnostic no longer repeats a value of the file: a wrong value gives the key and the
-  type that was found. Such a message could show a secret in the log and in `/v1/status`.
+- A config diagnostic no longer repeats a value that can be a secret (by its place or its
+  form): it gives the type. Such a message could show a secret in the log and in `/v1/status`.
+  An error of meaning (a range, a reference, a profile param) now names its line and column.
 - A credential word at the end of a name part counts too (`TS_AUTHKEY`, `OPENAIKEY`,
   `API_KEY2`). `config check` printed again a mistyped flag that held its value. The writer of a
   derived profile now judges a name as the loader does.

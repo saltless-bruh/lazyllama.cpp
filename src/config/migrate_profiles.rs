@@ -173,7 +173,7 @@ fn model_path(
             k.line,
             &format!("[{section}] model"),
             "a plain model path (v2 expands `~` and `$VAR`, the router does not)",
-            "an empty value, or one with `~` or `$`",
+            super::found::text("model", &k.value),
         ));
     }
     let p = Path::new(&k.value);

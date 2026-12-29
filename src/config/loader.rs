@@ -1,10 +1,10 @@
 //! Config loading: path resolution, TOML parsing entry points, path expansion, secrets.
 
+use super::found;
 use super::migrate::{self, RouterIni};
 use super::profile_files::read_profile_files;
 use super::schema::{ConfigV1, Loaded, SCHEMA_VERSION_V2, SchemaVersion, Source};
 use super::schema_v2::ConfigV2;
-use super::validation::shown_variable;
 use super::validation::{ConfigError, toml_error, validate};
 use super::validation_v2::{IdEntry, check_ids, expand_paths, validate_v2};
 use std::path::{Path, PathBuf};
@@ -100,7 +100,8 @@ fn parse_any(
                         .to_string(),
                 );
             }
-            Ok((to_v2_in_memory(&v1, file, notes)?, SchemaVersion::V1))
+            let v2 = to_v2_in_memory(&v1, file, notes).map_err(|e| found::locate(e, text))?;
+            Ok((v2, SchemaVersion::V1))
         }
     }
 }
@@ -149,8 +150,9 @@ fn parse_v2_raw(text: &str, file: &Path) -> Result<ConfigV2, ConfigError> {
 /// Parse and validate v2 text. Inline profiles only; `load` also reads `profiles/*.toml`.
 pub fn parse_v2(text: &str, file: &Path, env: Env) -> Result<ConfigV2, ConfigError> {
     let mut cfg = parse_v2_raw(text, file)?;
-    expand_paths(&mut cfg, file, env)?;
-    validate_v2(&cfg, file)?;
+    expand_paths(&mut cfg, file, env)
+        .and_then(|()| validate_v2(&cfg, file))
+        .map_err(|e| found::locate(e, text))?;
     Ok(cfg)
 }
 
@@ -179,11 +181,12 @@ pub(crate) fn load_v2(text: &str, file: &Path, env: Env) -> Result<ConfigV2, Con
             location: format!("{name} [helpers.{id}]"),
         }))
         .collect();
-    check_ids(file, &entries)?;
+    check_ids(file, &entries).map_err(|e| found::locate(e, text))?;
     cfg.profiles
         .extend(files.into_iter().map(|f| (f.id, f.profile)));
-    expand_paths(&mut cfg, file, env)?;
-    validate_v2(&cfg, file)?;
+    expand_paths(&mut cfg, file, env)
+        .and_then(|()| validate_v2(&cfg, file))
+        .map_err(|e| found::locate(e, text))?;
     Ok(cfg)
 }
 
@@ -196,7 +199,7 @@ pub fn parse(text: &str, file: &Path, env: Env) -> Result<ConfigV1, ConfigError>
         };
         toml_error(file, text, &key, e.inner())
     })?;
-    validate(&mut cfg, file, env)?;
+    validate(&mut cfg, file, env).map_err(|e| found::locate(e, text))?;
     Ok(cfg)
 }
 
@@ -227,9 +230,7 @@ pub fn expand_path(raw: &str, base: &Path, env: Env) -> Result<String, String> {
         if name.is_empty() {
             return Err("`$` must be followed by a variable name".to_string());
         }
-        let value = env(name);
-        let unknown = || format!("undefined variable {}", shown_variable(name));
-        out.push_str(&value.ok_or_else(unknown)?);
+        out.push_str(&env(name).ok_or_else(|| format!("undefined variable {name}"))?);
         i += off + 1 + consumed;
     }
     out.push_str(&s[i..]);

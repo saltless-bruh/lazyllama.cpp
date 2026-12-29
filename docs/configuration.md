@@ -73,11 +73,19 @@ says what the program does then.
 
 ## Diagnostics
 
-An invalid file names the file, the line, the column, the key, what was expected and the type
-that was found. It does not repeat the value, which can be a secret. The exceptions cannot hold
-one: a number with a short unit (`"9gb"`), an ID that a key refers to, a port, and a host name
-or address. A syntax error shows no source line. `config check` prints the value after an
-`extra_args` flag only when the runtime's help or LazyLlama knows the flag.
+An invalid file names the file, the line, the column, the key, what was expected and what was
+found (`profiles.qwen36.ctx_size: expected integer >= 0, found string "32768k"`). The value is
+not shown, only its type, where it can be a secret:
+
+- in `extra_args`, `env`, `process_env`, `preset_globals` and `[security]`;
+- under a key with a credential name (a key, token or secret setting);
+- when the value itself has the form of a credential: a URL with a user part or a `token=` or
+  `key=` query value, `user:password@host`, an `Authorization` or `Bearer` line, or a credential
+  flag with its value.
+
+A syntax error shows no source line. An error in a file of `profiles/` names no line.
+`config check` prints the value after an `extra_args` flag only when the runtime's help or
+LazyLlama knows the flag.
 
 ## `[security]` and `[[security.keys]]`
 

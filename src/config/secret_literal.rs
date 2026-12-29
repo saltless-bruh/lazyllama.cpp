@@ -88,7 +88,7 @@ const CREDENTIAL_WORDS: &[&str] = &[
 
 /// Is `name` a credential's? A flag is judged by `secret_option`. An env variable or a preset
 /// key is judged by its words, so that `TIKTOKEN_CACHE_DIR` or `SSLKEYLOGFILE` are none.
-fn credential_name(name: &str) -> bool {
+pub(super) fn credential_name(name: &str) -> bool {
     if name.starts_with('-') {
         return secret_option(name);
     }
@@ -104,6 +104,27 @@ fn credential_word(word: &str) -> bool {
     word == "hft"
         || word.contains("secretkey")
         || CREDENTIAL_WORDS.iter().any(|w| word.ends_with(w))
+}
+
+/// Has `value` itself the form of a credential, whatever key holds it: a URL or a proxy form
+/// with a credential, a header line, or a credential flag with its value?
+pub(super) fn credential_form(value: &str) -> bool {
+    let flag_with_value = || {
+        let mut words = value.split_whitespace().peekable();
+        while let Some(word) = words.next() {
+            let (flag, inline) = word
+                .split_once('=')
+                .map_or((word, false), |(f, _)| (f, true));
+            if flag.starts_with('-') && secret_option(flag) && (inline || words.peek().is_some()) {
+                return true;
+            }
+        }
+        false
+    };
+    url_credential(value)
+        || proxy_password("proxy", value)
+        || header_credential("header", value)
+        || flag_with_value()
 }
 
 /// Does a value of `name`, a flag, a preset key or an env variable, carry a secret?

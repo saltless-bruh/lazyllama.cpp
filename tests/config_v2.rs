@@ -619,9 +619,9 @@ fn a_secret_named_value_is_not_echoed_in_any_case() {
         assert!(!e.to_string().contains("987654321"), "{e}");
         assert!(e.found.contains("integer"), "{e}");
     }
-    // no name keeps its value: any value can be a secret (REQ-CFG-006)
+    // an env table is a place of secrets, whatever the name
     let e = parse(&with("[runtimes.rt.env]\nTHREADS = 987654321")).unwrap_err();
-    assert_eq!(e.found, "integer", "{e}");
+    assert_eq!(e.found, "integer (value not shown)", "{e}");
 }
 
 /// A FIFO with no writer is refused at once: the open does not wait for one.
@@ -888,51 +888,104 @@ fn a_name_that_only_looks_like_a_secret_stays_valid() {
     }
 }
 
+/// Verifies: REQ-CFG-003/AC2
+///
+/// The example of the criterion, word for word.
+#[test]
+fn the_example_of_a_wrong_type_is_reported_as_specified() {
+    let head =
+        "schema_version = 2\n\n[runtimes.r]\ntype = \"llama.cpp\"\nserver = \"llama-server\"\n";
+    let head = format!("{head}{}", "# .\n".repeat(39 - head.lines().count()));
+    let text = format!(
+        "{head}[profiles.qwen36]\nruntime = \"r\"\nctx_size = \"32768k\"\nmodel = \"/m\"\n"
+    );
+    assert_eq!(text.lines().nth(41), Some("ctx_size = \"32768k\""));
+    let said = parse(&text).map(drop).unwrap_err().to_string();
+    for part in [
+        "config.toml:42",
+        "profiles.qwen36.ctx_size",
+        "expected integer",
+        "found string \"32768k\"",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+}
+
+fn profile_line(line: &str) -> String {
+    format!("{BASE}{line}\n")
+}
+
+fn runtime_line(line: &str) -> String {
+    BASE.replace("llama-server\"\n", &format!("llama-server\"\n{line}\n"))
+}
+
+fn daemon_line(line: &str) -> String {
+    format!("{BASE}\n[daemon]\n{line}\n")
+}
+
+/// Verifies: REQ-CFG-003/AC2, REQ-CFG-006/AC1
+///
+/// The diagnostic names the value found, also a number, an enumeration and a reference.
+#[test]
+fn a_diagnostic_names_the_value_found() {
+    for (text, found) in [
+        (profile_line(r#"ctx_size = "big""#), r#"string "big""#),
+        (profile_line("ctx_size = -5"), "-5"),
+        (profile_line(r#"serve = "sometimes""#), "sometimes"),
+        (runtime_line(r#"channel = "nightly""#), "nightly"),
+        (daemon_line(r#"port = "eighty""#), r#"string "eighty""#),
+        (daemon_line("port = 99999"), "99999"),
+        (daemon_line("port = 0"), "0"),
+        (daemon_line(r#"default_runtime = "gone""#), r#""gone""#),
+        (
+            daemon_line(r#"preload_profile = "gone too""#),
+            r#""gone too""#,
+        ),
+        (daemon_line(r#"runtime_process_mode = "auto""#), "auto"),
+    ] {
+        let e = parse(&text).map(drop).expect_err(&text);
+        assert!(e.found.contains(found), "{found}: {e}");
+        assert!(e.line.is_some() && e.col.is_some(), "{e}");
+    }
+}
+
 /// Verifies: REQ-CFG-006/AC1, REQ-CFG-003/AC2, REQ-SEC-006/AC1
 ///
-/// No diagnostic repeats a value of the file: the type that was found is said, never the text.
+/// Where the value can be a secret, by its place or by its form, only its type is said.
 #[test]
-fn no_diagnostic_repeats_a_value_of_the_file() {
-    let profile = |line: &str| format!("{BASE}{line}\n");
-    let runtime =
-        |line: &str| BASE.replace("llama-server\"\n", &format!("llama-server\"\n{line}\n"));
-    let daemon = |line: &str| format!("{BASE}\n[daemon]\n{line}\n");
-    let cases = [
-        profile(r#"extra_args = "--hf-token ZZPLANTED""#),
-        profile(r#"process_env = "HF_TOKEN=ZZPLANTED""#),
-        runtime(r#"env = "HF_TOKEN=ZZPLANTED""#),
-        runtime(r#"preset_globals = "hf-token=ZZPLANTED""#),
-        profile(r#"hf_token = "ZZPLANTED""#),
-        profile(r#"control_token = "ZZPLANTED""#),
-        profile(r#"ctx_size = "--hf-token ZZPLANTED""#),
-        profile(r#"ctx_size = "http://u:ZZPLANTED@h""#),
-        profile(r#"serve = "ZZPLANTED""#),
-        profile(r#"tags = [{ a = "ZZPLANTED" }]"#),
-        runtime(r#"channel = "ZZPLANTED""#),
-        runtime(r#"type = "ZZPLANTED:x""#).replacen("type = \"llama.cpp\"\n", "", 1),
-        runtime(r#"capability_overrides = { moe_cache = "ZZPLANTED" }"#),
-        daemon(r#"port = "ZZPLANTED""#),
-        daemon(r#"port = 99999777"#).replace("99999777", "987654321"),
-        daemon(r#"default_runtime = "ZZPLANTED/x y""#),
-        daemon(r#"preload_profile = "ZZPLANTED y""#),
-        daemon(r#"runtime_process_mode = "ZZPLANTED""#),
-        // syntax errors: no source line
-        profile(r#"description = "ZZPLANTED"#),
-        profile("description = ZZPLANTED"),
-        profile("ZZ PLANTED = 1"),
+fn a_diagnostic_hides_a_value_that_can_be_a_secret() {
+    let by_place = [
+        profile_line(r#"extra_args = "ZZPLANTED""#),
+        profile_line(r#"process_env = "ZZPLANTED""#),
+        runtime_line(r#"env = "ZZPLANTED""#),
+        runtime_line(r#"preset_globals = "ZZPLANTED""#),
+        profile_line(r#"hf_token = "ZZPLANTED""#),
+        daemon_line(r#"api_key = "ZZPLANTED""#),
+        format!("{BASE}\n[security]\nrequire_auth = \"ZZPLANTED\"\n"),
+        format!("{BASE}\n[security]\ncontrol_token_env = 987654321\n"),
     ];
-    for text in cases {
-        let e = parse(&text).map(drop).expect_err(&text);
+    let by_form = [
+        profile_line(r#"ctx_size = "--hf-token ZZPLANTED""#),
+        profile_line(r#"ctx_size = "x --api-key=ZZPLANTED""#),
+        profile_line(r#"ctx_size = "http://u:ZZPLANTED@h""#),
+        profile_line(r#"serve = "Bearer ZZPLANTED""#),
+        daemon_line(r#"port = "https://h/?token=ZZPLANTED""#),
+        daemon_line(r#"default_runtime = "u:ZZPLANTED@h""#),
+    ];
+    // syntax errors show no source line
+    let syntax = [
+        profile_line(r#"description = "ZZPLANTED"#),
+        profile_line("description = ZZPLANTED"),
+        profile_line("ZZ PLANTED = 1"),
+    ];
+    for text in by_place.iter().chain(&by_form).chain(&syntax) {
+        let e = parse(text).map(drop).expect_err(text);
         let said = format!("{e} {e:?}");
         assert!(
             !said.contains("PLANTED") && !said.contains("987654321"),
             "{text}: {said}"
         );
     }
-    let e = parse(&profile(r#"ctx_size = "ZZPLANTED""#))
-        .map(drop)
-        .unwrap_err();
-    assert!(e.found == "string" && e.line.is_none_or(|l| l > 0), "{e}");
 }
 
 /// Verifies: REQ-SEC-003/AC3

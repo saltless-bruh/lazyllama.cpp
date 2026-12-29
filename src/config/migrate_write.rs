@@ -1,4 +1,5 @@
 //! `config migrate`: the file side of the migration (REQ-CFG-010/AC3, REQ-CFG-012/AC1).
+use super::found;
 use super::loader::{Env, parse};
 use super::migrate::{RouterIni, to_v2};
 use super::schema::ConfigV1;
@@ -86,7 +87,7 @@ pub fn write(
         .as_deref()
         .zip(ini_text.as_deref())
         .map(|(path, text)| RouterIni { text, path });
-    let (mut cfg, notes) = to_v2(&v1, path, ri)?;
+    let (mut cfg, notes) = to_v2(&v1, path, ri).map_err(|e| found::locate(e, &text))?;
     if cfg.runtimes.is_empty() && !cfg.profiles.is_empty() {
         let mut e = ConfigError::at(
             path,

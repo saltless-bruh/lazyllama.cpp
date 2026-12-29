@@ -217,8 +217,8 @@ pub fn check(name: &str, value: &toml::Value) -> Result<(), String> {
         return Ok(());
     }
     Err(match spec.kind {
-        Kind::Int { min, max } if max == i64::MAX => format!("an integer >= {min}"),
-        Kind::Int { min, max } => format!("an integer from {min} to {max}"),
+        Kind::Int { min, max } if max == i64::MAX => format!("integer >= {min}"),
+        Kind::Int { min, max } => format!("integer from {min} to {max}"),
         Kind::Float => "a number".into(),
         Kind::Bool => "a boolean".into(),
         Kind::Enum => "a string".into(),

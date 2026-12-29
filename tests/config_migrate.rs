@@ -763,11 +763,11 @@ fn router_ini_problems_are_errors_that_name_the_line() {
             "ctx-size",
             4,
         ),
-        ("[A]\nmodel = /m/a.gguf\njust-a-word\n", "key = value", 3),
+        ("[A]\nmodel = /m/a.gguf\njust-a-word\n", "just-a-word", 3),
         ("[A]\nmodel = /m/a.gguf\n[A]\nmodel = /m/a.gguf\n", "A", 3),
         ("[bad name]\nmodel = /m/a.gguf\n", "bad name", 1),
         ("[A]\nctx-size = 1\n", "model", 1),
-        ("[A\nmodel = /m/a.gguf\n", "section header", 1),
+        ("[A\nmodel = /m/a.gguf\n", "[A", 1),
         ("[A]\nmodel = /m/a.gguf\nctx-size = 12x\n", "ctx-size", 3),
     ];
     for (ini, needle, line) in cases {
@@ -1035,7 +1035,7 @@ fn a_router_ini_the_reader_cannot_parse_is_a_warning_on_load_and_an_error_on_mig
         loaded
             .notes
             .iter()
-            .any(|n| n.contains("router.ini") && n.contains("key = value")),
+            .any(|n| n.contains("router.ini") && n.contains("just-a-word")),
         "{:?}",
         loaded.notes
     );
@@ -1491,35 +1491,59 @@ fn a_secret_in_the_router_ini_is_named_where_it_stands() {
     }
 }
 
-/// Verifies: REQ-CFG-006/AC1, REQ-SEC-006/AC1
+/// Verifies: REQ-CFG-003/AC2
 ///
-/// The diagnostics of a v1 file and of its router INI repeat no value either.
+/// The diagnostics of a v1 file and of its router INI name the value found.
 #[test]
-fn a_v1_diagnostic_repeats_no_value() {
-    for config in [
-        "port = \"ZZPLANTED\"\n",
-        "router_base = \"ftp://ZZPLANTED\"\n",
-        "[profiles.a]\nmodel = \"m\"\nest_vram_gb = \"ZZPLANTED\"\n",
-        "host = \"ZZPLANTED\"\n",
+fn a_v1_diagnostic_names_the_value_found() {
+    for (config, found) in [
+        ("port = \"eighty\"\n", "string \"eighty\""),
+        ("router_base = \"ftp://h\"\n", "ftp://h"),
+        ("host = \"box.LAN\"\n", "box.LAN"),
+        ("preload_profile = \"no such\"\n", "no such"),
     ] {
-        let e = lazyllama::config::parse(config, Path::new("/cfg/config.toml"), ENV)
-            .map(|c| to_v2_of(&c))
-            .and_then(|r| r);
-        let e = e.expect_err(config);
+        // through the loader, which knows where the key stands
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("config.toml");
+        std::fs::write(&path, config).unwrap();
+        let e = lazyllama::config::load(Some(&path), ENV)
+            .map(drop)
+            .unwrap_err();
+        assert!(e.found.contains(found), "{config}: {e}");
+        assert!(e.line == Some(1) && e.col.is_some(), "{config}: {e}");
+    }
+    let e = to_v2("", Some("[B]\nmodel = $HOME/b.gguf\n"))
+        .map(drop)
+        .unwrap_err();
+    assert!(e.found.contains("$HOME/b.gguf"), "{e}");
+}
+
+/// Verifies: REQ-SEC-006/AC1, REQ-CFG-003/AC2
+///
+/// A value that can be a secret, by its place or by its form, is not said.
+#[test]
+fn a_v1_diagnostic_hides_a_value_that_can_be_a_secret() {
+    for config in [
+        "control_token = [\"ZZPLANTED\"]\n",
+        "router_base = \"ftp://u:ZZPLANTED@h\"\n",
+        "host = \"u:ZZPLANTED@h\"\n",
+        "port = \"--api-key ZZPLANTED\"\n",
+    ] {
+        let e = v1_error(config);
         assert!(!format!("{e} {e:?}").contains("PLANTED"), "{config}: {e}");
     }
     for ini in [
-        "ZZPLANTED\n",
-        "[B\nZZPLANTED\n",
-        "[ZZPLANTED\n",
-        "[B]\nmodel = $ZZPLANTED\n",
-        "[B]\nmodel = /m\n--hf ZZPLANTED = 1\n",
+        "--api-key ZZPLANTED\n",
+        "api-key ZZPLANTED\n",
+        "[B]\nmodel = /m\n--hf-token ZZPLANTED = 1\n",
     ] {
         let e = to_v2("", Some(ini)).map(drop).expect_err(ini);
         assert!(!format!("{e} {e:?}").contains("PLANTED"), "{ini:?}: {e}");
     }
 }
 
-fn to_v2_of(c: &ConfigV1) -> Result<(), ConfigError> {
-    migrate::to_v2(c, Path::new("/cfg/config.toml"), None).map(drop)
+fn v1_error(config: &str) -> ConfigError {
+    lazyllama::config::parse(config, Path::new("/cfg/config.toml"), ENV)
+        .and_then(|c| migrate::to_v2(&c, Path::new("/cfg/config.toml"), None).map(drop))
+        .expect_err(config)
 }
