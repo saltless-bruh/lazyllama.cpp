@@ -4,7 +4,7 @@
 use super::schema_v2::ConfigV2;
 use super::validation::ConfigError;
 use super::{secret_key, secret_option};
-use crate::runtime::extra_args::{is_flag, split};
+use crate::runtime::extra_args::{flag_name, is_flag, split};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -71,7 +71,9 @@ pub(crate) fn literal(name: &str, value: &str) -> bool {
 fn in_extra_args(extra: &[String]) -> Option<String> {
     let mut next = 1;
     let mut after_credential = false;
-    for a in split(extra, None) {
+    // quotes around or inside a flag hide nothing
+    let unquoted: Vec<String> = extra.iter().map(|t| t.replace(['"', '\''], "")).collect();
+    for a in split(&unquoted, None) {
         let at = next;
         next += a.tokens.len();
         let at = format!("entry {at}");
@@ -83,15 +85,16 @@ fn in_extra_args(extra: &[String]) -> Option<String> {
             after_credential = false;
             continue;
         }
-        let plain = a
-            .flag
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-            .map_or(a.flag, |end| &a.flag[..end]);
+        let plain = flag_name(a.flag);
         after_credential = a.value.is_none_or(str::is_empty) && secret_option(plain);
         // `--hf-token:VALUE`, `--api-key"VALUE`, `-hftVALUE`
         let attached = a.flag[plain.len()..].trim_matches(['"', '\'', ':', ' ']);
         let short = plain.len() > HF_SHORT.len() && plain.starts_with(HF_SHORT);
-        if (secret_option(plain) && literal(plain, attached)) || short {
+        // `--api-keyVALUE`: a credential option with its value stuck to it
+        let stuck = ["--api-key", "--hf-token"]
+            .iter()
+            .any(|known| plain.starts_with(known) && plain != *known && !plain.ends_with("-file"));
+        if (secret_option(plain) && literal(plain, attached)) || short || stuck {
             return Some(format!("a credential option at {at}"));
         }
         if let Some(value) = a.value.filter(|v| literal(plain, v)) {

@@ -8,12 +8,13 @@
 mod settings;
 
 use super::capability::CapabilitySet;
+use super::extra_args::{is_flag, listed_name, near, place, split};
 use super::resolved::{self, ResolveError, ResolvedArgs, resolve_args_with};
 use crate::config::{Check, Profile, RuntimeDef, Unavailable};
 use crate::model::params::{self, FlagSpec, OffValue, ParamSpec};
 use settings::{check_values, extra_pairs, refused_setting};
 pub use settings::{refused_key, runtime_settings, sampler_key};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 /// Where the arguments of a profile go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,7 +233,7 @@ pub fn sampler_flags(extra_args: &[String]) -> Vec<&str> {
         .collect()
 }
 
-fn check_extra(flag: &str, caps: &CapabilitySet, mode: ServeMode, out: &mut Problems) {
+fn check_extra(flag: &str, at: usize, caps: &CapabilitySet, mode: ServeMode, out: &mut Problems) {
     if mode == ServeMode::Router && params::is_sampler_flag(flag) {
         out.capability(false, flag, SAMPLER_IGNORED.to_string());
         return;
@@ -243,8 +244,22 @@ fn check_extra(flag: &str, caps: &CapabilitySet, mode: ServeMode, out: &mut Prob
     if mode == ServeMode::Router && params::is_preset_only_flag(flag) {
         return; // a preset key, not a command-line option: the help cannot list it
     }
-    if !caps.is_live(flag) {
-        out.capability(false, flag, not_listed(flag, caps));
+    if caps.is_live(flag) {
+        return;
+    }
+    // what is refused is never echoed as written: it may hold a value
+    // a whole token that is one of LazyLlama's own constants holds nothing else
+    let ours = params::is_switch_flag(flag) || params::is_preset_only_flag(flag);
+    match listed_name(flag, caps).or(ours.then_some(flag)) {
+        Some(name) if name == flag => out.capability(false, name, not_listed(name, caps)),
+        Some(name) => {
+            let why = format!("{} begins with {name} but is not written as it", place(at));
+            out.capability(false, name, why);
+        }
+        None => {
+            let why = format!("is not listed in the runtime's help{}", near(flag, caps));
+            out.capability(false, &place(at), why);
+        }
     }
 }
 
@@ -269,12 +284,17 @@ pub fn profile_on(
     for (name, value) in &p.params {
         check_param(name, value, caps, &mut problems);
     }
-    let flags: BTreeSet<&str> = extra_pairs(&p.extra_args, Some(caps))
-        .into_iter()
-        .map(|(flag, _)| flag)
-        .collect();
-    for flag in flags {
-        check_extra(flag, caps, mode, &mut problems);
+    // each flag once, at its first place
+    let mut flags: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut at = 1;
+    for a in split(&p.extra_args, Some(caps)) {
+        if is_flag(a.flag) {
+            flags.entry(a.flag).or_insert(at);
+        }
+        at += a.tokens.len();
+    }
+    for (flag, at) in flags {
+        check_extra(flag, at, caps, mode, &mut problems);
     }
     check_values(
         &p.extra_args,
@@ -320,6 +340,7 @@ mod tests {
     #![allow(clippy::unwrap_used)] // tests may unwrap: a panic is the failure signal
     use super::*;
     use proptest::prelude::*;
+    use std::collections::BTreeSet;
 
     const HELP: &str = include_str!("../../tests/fixtures/runtimes/upstream/8cef8201a/help.txt");
     const VERSION: &str =

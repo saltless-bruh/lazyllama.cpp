@@ -61,5 +61,6 @@ pub use v2::{
     PreviousBuild, Profile, RuntimeDef, SecurityCfg, StorageCfg, UpstreamCfg,
 };
 pub use validation::ConfigError;
+pub(crate) use validation::closest;
 pub(crate) use validation_v2::id_ok;
 pub use validation_v2::validate_v2;

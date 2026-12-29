@@ -2,7 +2,8 @@
 //! the config check and the redaction of records all see the same flags and values
 //! (REQ-RT-008/AC1).
 use super::capability::CapabilitySet;
-use crate::config::{ConfigV2, literal_secret, secret_option};
+use crate::config::{ConfigV2, closest, literal_secret, secret_option};
+use crate::model::params;
 
 /// What the value of a credential is shown and stored as.
 pub(crate) const REDACTED: &str = "<redacted>";
@@ -38,6 +39,47 @@ pub(crate) fn secret(flag: &str, caps: Option<&CapabilitySet>) -> bool {
     secret_option(flag) || caps.is_some_and(|c| c.is_secret_spelling(flag))
 }
 
+/// The flag that `word` begins with: quotes removed, up to the first character that no flag
+/// name holds. What follows (`:VALUE`, `"VALUE`) may be a credential and is never said.
+pub(crate) fn flag_name(word: &str) -> &str {
+    let word = word.trim_start_matches(['"', '\'']);
+    let end = word.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    end.map_or(word, |end| &word[..end])
+}
+
+/// The listed flag that `flag` begins with, the only part of a refused entry that is said.
+pub(crate) fn listed_name<'a>(flag: &'a str, caps: &CapabilitySet) -> Option<&'a str> {
+    let name = flag_name(flag);
+    (caps.is_live(name) || caps.is_removed(name)).then_some(name)
+}
+
+/// The entry at `at`, counted from 1: what a refused entry is called when no name may be said.
+pub(crate) fn place(at: usize) -> String {
+    format!("extra_args entry {at}")
+}
+
+/// `; did you mean ...` with the listed flag that is close to a mistyped `flag`.
+pub(crate) fn near(flag: &str, caps: &CapabilitySet) -> String {
+    let name = flag_name(flag);
+    let long = |f: &&String| f.starts_with("--");
+    let known: Vec<String> = caps.live_flags().filter(long).cloned().collect();
+    closest(name, &known)
+        .filter(|_| name.starts_with("--") && name.len() > 5)
+        .map_or_else(String::new, |f| format!("; did you mean `{f}`?"))
+}
+
+/// Is `flag` written as a flag that may be shown: the help lists it, or it is one of the
+/// fixed spellings that LazyLlama knows?
+fn showable(flag: &str, caps: Option<&CapabilitySet>) -> bool {
+    flag_name(flag) == flag
+        && caps.is_none_or(|c| {
+            c.is_live(flag)
+                || c.is_removed(flag)
+                || params::is_preset_only_flag(flag)
+                || params::is_switch_flag(flag)
+        })
+}
+
 /// An entry with white space in which a word, also after `=`, is a credential flag, as
 /// `"--api-key sk-1"` or `"--alias=x --api-key sk-1"`: that flag and the text after it.
 fn one_entry<'a>(token: &'a str, caps: Option<&CapabilitySet>) -> Option<(&'a str, &'a str)> {
@@ -47,11 +89,13 @@ fn one_entry<'a>(token: &'a str, caps: Option<&CapabilitySet>) -> Option<(&'a st
     let between = |c: char| c.is_whitespace() || c == '=';
     let flag = token
         .split(between)
+        .map(flag_name)
         .find(|w| is_flag(w) && secret(w, caps))?;
-    // the word is a slice of the token
+    // the name is a slice of the token
     let after = flag.as_ptr() as usize - token.as_ptr() as usize + flag.len();
     let rest = token.get(after..).unwrap_or_default();
-    Some((flag, rest.trim_matches(between)))
+    let around = |c: char| between(c) || matches!(c, '"' | '\'' | ':');
+    Some((flag, rest.trim_matches(around)))
 }
 
 /// `extra_args` flag by flag: `flag value` or `flag=value`. The token after a credential flag
@@ -142,11 +186,13 @@ pub(crate) fn redact(
 /// only its plain flags are shown.
 pub(crate) fn shown(args: &[String], caps: Option<&CapabilitySet>) -> Vec<String> {
     let split = split(args, caps);
-    let runs = split.iter().all(|a| a.refused.is_none() && is_flag(a.flag));
+    let runs = split
+        .iter()
+        .all(|a| a.refused.is_none() && is_flag(a.flag) && showable(a.flag, caps));
     if runs {
         return redact(args, caps, &mut Vec::new());
     }
-    let plain = |a: &str| is_flag(a) && !a.contains(|c: char| c.is_whitespace() || c == '=');
+    let plain = |a: &str| is_flag(a) && showable(a, caps);
     let tokens = split.iter().flat_map(|a| {
         // the token after a credential flag is its value, also when it looks like a flag
         let hide = move |(at, t): (usize, &String)| {

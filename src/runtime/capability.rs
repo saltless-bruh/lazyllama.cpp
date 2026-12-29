@@ -145,6 +145,11 @@ impl CapabilitySet {
         self.secret_spellings.contains(name.trim_start_matches('-'))
     }
 
+    /// Every flag that the help lists as an option that works.
+    pub(crate) fn live_flags(&self) -> impl Iterator<Item = &String> {
+        self.live.iter()
+    }
+
     /// Does the help list `flag` as an option that works?
     pub fn is_live(&self, flag: &str) -> bool {
         self.live.contains(flag)

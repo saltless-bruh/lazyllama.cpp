@@ -89,7 +89,7 @@ fn check_credential_flags(cfg: &ConfigV2, path: &Path) -> Result<(), Box<config:
                 path,
                 &format!("profiles.{id}.extra_args"),
                 &format!("a credential flag that {why}"),
-                flag.to_string(),
+                extra_args::flag_name(flag).to_string(),
             )));
         }
     }

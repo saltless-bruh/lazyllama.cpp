@@ -306,3 +306,25 @@ async fn a_value_that_begins_another_leaves_nothing_of_it() {
     }
     assert_hidden(&[("daemon log".into(), w.d.log())], "TAILSECRET");
 }
+
+/// Verifies: REQ-SEC-006/AC1, REQ-RT-008/AC2
+///
+/// A mistyped flag that holds its value: the config cannot know it, and no output shows it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mistyped_flag_that_holds_its_value_is_never_shown() {
+    for extra in [
+        "[\"--hf-tokn:sk-7SECRET\"]",
+        "[\"--verbose\", '--zz\"sk-7SECRET']",
+        "[\"-zzsk-7SECRET\"]",
+    ] {
+        let w = world(&upstream_help(), extra, "ready").await;
+        w.settled().await;
+        let (code, body) = w.chat().await;
+        assert_ne!(code, 200, "{extra}: {body}");
+        let mut all = everything(&w).await;
+        all.push(("chat".into(), body));
+        all.retain(|(what, _)| !what.starts_with("config check"));
+        assert_hidden(&all, "sk-7SECRET");
+        assert!(w.d.log().contains("extra_args entry"), "{}", w.d.log());
+    }
+}

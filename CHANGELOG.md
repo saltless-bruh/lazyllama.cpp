@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format follows
   hides such values, and they are taken out of runtime output.
 
 ### Fixed
+- A mistyped flag that holds its value (`--hf-token:VALUE`, a quoted `"--api-key" VALUE`) was
+  repeated in status, the log, errors and `profile show`. A refused entry is now named by its
+  flag only when the help lists it, else by its place.
 - The generated router presets, their `.bak`, the validation scratch directory and the console
   history were readable by other users. They can hold a credential: the files are now 0600 and
   the directories 0700, also for files that are already there, from their next write.

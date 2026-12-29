@@ -183,7 +183,11 @@ async fn show(State(ctx): State<Arc<AdminCtx>>, Path(id): Path<String>) -> Respo
                     {
                         let caps = Some(&f.caps);
                         extra_args = shown(&p.extra_args, caps);
-                        json!({ "args": redact(&r.args, caps, &mut Vec::new()), "env_hash": crate::runtime::env::hex(&r.env.hash()),
+                        // `extra_args` end the list: shown as their own list is
+                        let typed = r.args.len().saturating_sub(p.extra_args.len());
+                        let mut args = redact(&r.args[..typed], caps, &mut Vec::new());
+                        args.extend(extra_args.iter().cloned());
+                        json!({ "args": args, "env_hash": crate::runtime::env::hex(&r.env.hash()),
                             "resolved_hash": r.resolved_hash })
                     },
                     None,

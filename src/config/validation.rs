@@ -233,7 +233,7 @@ fn join(path: &str, field: &str) -> String {
     }
 }
 
-fn closest(field: &str, known: &[String]) -> Option<String> {
+pub(crate) fn closest(field: &str, known: &[String]) -> Option<String> {
     known
         .iter()
         .map(|k| (edit_distance(field, k), k))

@@ -271,9 +271,10 @@ fn an_extra_args_flag_must_be_in_the_help_and_a_removed_one_is_unsupported() {
     assert_eq!(
         e.params,
         [
-            "--made-up-flag",
             "--spec-ngram-size-m",
-            "--spec-ngram-size-n"
+            "--spec-ngram-size-n",
+            // a flag that the help does not list is named by its place
+            "extra_args entry 2"
         ],
         "{e}"
     );
@@ -388,7 +389,7 @@ fn a_secret_value_in_extra_args_is_never_echoed() {
     let caps = upstream_caps();
     let p = profile(&[], &["--hf-token", "-s3cretvalue", "--made-up-flag"]);
     let e = validate::profile(&p, &caps, ServeMode::Single).unwrap_err();
-    assert_eq!(e.params, ["--made-up-flag"], "{e}");
+    assert_eq!(e.params, ["extra_args entry 3"], "{e}");
     assert!(!format!("{e:?}").contains("s3cretvalue"), "{e:?}");
 }
 
@@ -1031,4 +1032,40 @@ async fn an_env_name_that_the_help_does_not_list_is_warned_at_each_start() {
         assert!(line.contains("\"r1\""), "{line}");
         assert!(!line.contains("s3cretvalue"), "{line}");
     }
+}
+
+// ───────────────────── a refused entry is never echoed ─────────────────────
+
+const HIDDEN_VALUE: &str = "Zq9VALUE";
+
+/// Verifies: REQ-RT-008/AC2, REQ-SEC-006/AC1
+///
+/// The name of a flag is said only when the help lists it; else the entry's place, and the
+/// listed flag that is close.
+#[test]
+fn a_refused_entry_is_named_by_its_place_and_never_echoed() {
+    for (extra, at, near) in [
+        (&["--hf-tokn:#"][..], 1, "--hf-token"),
+        (&["--verbose", "--no-warmpu\"#"][..], 2, "--no-warmup"),
+        (&["-zz#"][..], 1, ""),
+        (&["--no-mmapp=#"][..], 1, "--no-mmap"),
+        (&["--zzqqxxyy:#"][..], 1, ""),
+    ] {
+        let extra: Vec<String> = extra.iter().map(|e| e.replace('#', HIDDEN_VALUE)).collect();
+        let mut p = profile(&[], &[]);
+        p.extra_args = extra.clone();
+        let e = validate::profile(&p, &upstream_caps(), ServeMode::Single).unwrap_err();
+        let said = format!("{e} {e:?}");
+        assert!(!said.contains(HIDDEN_VALUE), "{extra:?}: {said}");
+        assert_eq!(e.params, [format!("extra_args entry {at}")], "{said}");
+        let hint = format!("did you mean `{near}`");
+        assert_eq!(said.contains("did you mean"), !near.is_empty(), "{said}");
+        assert!(near.is_empty() || said.contains(&hint), "{said}");
+    }
+    // a listed name with something stuck to it: the name, and nothing of the rest
+    let mut p = profile(&[], &[]);
+    p.extra_args = vec![format!("--verbose:{HIDDEN_VALUE}")];
+    let e = validate::profile(&p, &upstream_caps(), ServeMode::Single).unwrap_err();
+    assert_eq!(e.params, ["--verbose"], "{e}");
+    assert!(!format!("{e:?}").contains(HIDDEN_VALUE), "{e:?}");
 }

@@ -128,6 +128,14 @@ pub fn is_preset_only_flag(flag: &str) -> bool {
     PRESET_ONLY_FLAGS.contains(&flag)
 }
 
+/// Is `flag` the off switch of a typed param, such as `--no-mmap`?
+pub fn is_switch_flag(flag: &str) -> bool {
+    PARAMS.iter().any(|s| {
+        s.optimization
+            .is_some_and(|o| matches!(o.off, OffValue::Flag(f) if f == flag))
+    })
+}
+
 /// Is `flag` (as written, without a `=value`) a sampler option?
 pub fn is_sampler_flag(flag: &str) -> bool {
     SAMPLER_FLAGS.contains(&flag)

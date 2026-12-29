@@ -675,86 +675,109 @@ fn with_table(table: &str, line: &str) -> String {
     }
 }
 
+/// A table, its line (`#` stands for the secret), the key and the name that the error gives.
+const PLANTED_LINES: &[(&str, &str, &str, &str)] = &[
+    (
+        "extra_args",
+        r##"["--api-key", "#"]"##,
+        "extra_args",
+        "--api-key",
+    ),
+    (
+        "extra_args",
+        r##"["--hf-token=#"]"##,
+        "extra_args",
+        "--hf-token",
+    ),
+    ("extra_args", r##"["-hft", "#"]"##, "extra_args", "-hft"),
+    ("extra_args", r##"["-hft#"]"##, "extra_args", "entry 1"),
+    (
+        "extra_args",
+        r##"["--verbose", "--hf-token:#"]"##,
+        "extra_args",
+        "entry 2",
+    ),
+    (
+        "extra_args",
+        r##"['--api-key"#']"##,
+        "extra_args",
+        "entry 1",
+    ),
+    (
+        "extra_args",
+        r##"["--api-key=", "#"]"##,
+        "extra_args",
+        "entry 2",
+    ),
+    (
+        "extra_args",
+        r##"["--alias=x --api-key #"]"##,
+        "extra_args",
+        "--api-key",
+    ),
+    (
+        "extra_args",
+        r##"["--ui-mcp-proxy-header", "Authorization: Bearer #"]"##,
+        "extra_args",
+        "--ui-mcp-proxy-header",
+    ),
+    // quotes around a flag do not hide it
+    (
+        "extra_args",
+        r##"['--verbose "--api-key" #']"##,
+        "extra_args",
+        "--api-key",
+    ),
+    (
+        "extra_args",
+        r##"["--alias=x '--api-key=#'"]"##,
+        "extra_args",
+        "--api-key",
+    ),
+    (
+        "extra_args",
+        r##"['"--api-key"', "#"]"##,
+        "extra_args",
+        "--api-key",
+    ),
+    ("extra_args", r##"["--api-key#"]"##, "extra_args", "entry 1"),
+    (
+        "env",
+        r##"{ HF_TOKEN = "#" }"##,
+        "runtimes.rt.env.HF_TOKEN",
+        "HF_TOKEN",
+    ),
+    (
+        "env",
+        r##"{ https_proxy = "http://u:#@h:3128" }"##,
+        "runtimes.rt.env.https_proxy",
+        "https_proxy",
+    ),
+    (
+        "process_env",
+        r##"{ LLAMA_API_KEY = "#" }"##,
+        "profiles.A_STD.process_env.LLAMA_API_KEY",
+        "LLAMA_API_KEY",
+    ),
+    (
+        "preset_globals",
+        r##"{ api-key = "#" }"##,
+        "runtimes.rt.preset_globals.api-key",
+        "api-key",
+    ),
+    (
+        "helper",
+        r##"{ HF_TOKEN = "#" }"##,
+        "helpers.h.process_env.HF_TOKEN",
+        "HF_TOKEN",
+    ),
+];
+
 /// Verifies: REQ-SEC-003/AC3
 #[test]
 fn a_literal_secret_of_a_runtime_table_is_invalid() {
     let arg = |a: &str| a.replace('#', PLANTED);
-    for (table, line, key, named) in [
-        (
-            "extra_args",
-            r##"["--api-key", "#"]"##,
-            "extra_args",
-            "--api-key",
-        ),
-        (
-            "extra_args",
-            r##"["--hf-token=#"]"##,
-            "extra_args",
-            "--hf-token",
-        ),
-        ("extra_args", r##"["-hft", "#"]"##, "extra_args", "-hft"),
-        ("extra_args", r##"["-hft#"]"##, "extra_args", "entry 1"),
-        (
-            "extra_args",
-            r##"["--verbose", "--hf-token:#"]"##,
-            "extra_args",
-            "entry 2",
-        ),
-        (
-            "extra_args",
-            r##"['--api-key"#']"##,
-            "extra_args",
-            "entry 1",
-        ),
-        (
-            "extra_args",
-            r##"["--api-key=", "#"]"##,
-            "extra_args",
-            "entry 2",
-        ),
-        (
-            "extra_args",
-            r##"["--alias=x --api-key #"]"##,
-            "extra_args",
-            "--api-key",
-        ),
-        (
-            "extra_args",
-            r##"["--ui-mcp-proxy-header", "Authorization: Bearer #"]"##,
-            "extra_args",
-            "--ui-mcp-proxy-header",
-        ),
-        (
-            "env",
-            r##"{ HF_TOKEN = "#" }"##,
-            "runtimes.rt.env.HF_TOKEN",
-            "HF_TOKEN",
-        ),
-        (
-            "env",
-            r##"{ https_proxy = "http://u:#@h:3128" }"##,
-            "runtimes.rt.env.https_proxy",
-            "https_proxy",
-        ),
-        (
-            "process_env",
-            r##"{ LLAMA_API_KEY = "#" }"##,
-            "profiles.A_STD.process_env.LLAMA_API_KEY",
-            "LLAMA_API_KEY",
-        ),
-        (
-            "preset_globals",
-            r##"{ api-key = "#" }"##,
-            "runtimes.rt.preset_globals.api-key",
-            "api-key",
-        ),
-        (
-            "helper",
-            r##"{ HF_TOKEN = "#" }"##,
-            "helpers.h.process_env.HF_TOKEN",
-            "HF_TOKEN",
-        ),
-    ] {
+    for &(table, line, key, named) in PLANTED_LINES {
         let e = parse(&with_table(table, &arg(line)));
         let e = e.map(drop).expect_err(line);
         assert!(e.key.contains(key), "{line}: {e}");

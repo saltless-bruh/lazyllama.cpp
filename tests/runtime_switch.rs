@@ -2844,7 +2844,8 @@ async fn a_request_whose_group_fails_the_preflight_changes_nothing() {
     let starts = w.starts1();
     let (code, v) = w.ensure_answer("BAD").await;
     assert_eq!(code, 422, "{v}");
-    assert!(v.to_string().contains("--no-such-flag"), "{v}");
+    // a flag that the help does not list is named by its place
+    assert!(v.to_string().contains("extra_args entry 1"), "{v}");
     assert_eq!(w.starts1(), starts);
     assert_eq!(w.resident().await, "M1");
 }
