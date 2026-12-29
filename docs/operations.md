@@ -1,6 +1,6 @@
 # Operating LazyLlama
 
-LazyLlama (unreleased, after 0.3.0) is one binary with three roles:
+LazyLlama (0.4.0) is one binary with three roles:
 
 ```
 lazyllama daemon ──owns──▶ proxy :8765 (/healthz, /v1/*, /admin/*)  +  socket $XDG_RUNTIME_DIR/lazyllama/lazyllama.sock
@@ -375,5 +375,5 @@ detected and replaced at the next start; the lock is released by the kernel.
 
 ## Migrating a v1 config
 
-A v1 config still loads. See [upgrade](upgrade.md#config-v1-to-v2-unreleased-after-030) for `config migrate`, and
+A v1 config still loads. See [upgrade](upgrade.md#config-v1-to-v2-040) for `config migrate`, and
 [configuration](configuration.md) for every v2 key.
