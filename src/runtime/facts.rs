@@ -71,7 +71,7 @@ pub struct RuntimeFacts {
 
 /// The last probe of each runtime, valid while its files and settings are unchanged.
 #[derive(Debug, Default)]
-pub(super) struct FactsCache(Mutex<BTreeMap<String, Probed>>);
+pub(super) struct FactsCache(Mutex<BTreeMap<String, Probed>>, Mutex<Option<String>>);
 
 impl FactsCache {
     pub(super) fn get(&self, runtime: &str, def: &RuntimeDef) -> Option<RuntimeFacts> {
@@ -105,6 +105,20 @@ impl FactsCache {
                 fingerprint: fingerprint.clone(),
             },
         );
+    }
+}
+
+impl FactsCache {
+    /// The next start of `runtime` takes the probe that is kept now, and runs none of its own.
+    pub(super) fn hand_to_next_start(&self, runtime: &str) {
+        *self.1.lock().unwrap_or_else(|p| p.into_inner()) = Some(runtime.to_string());
+    }
+
+    /// The probe that was handed to a start of `runtime`, once, while it is still valid.
+    pub(super) fn take_handed(&self, runtime: &str, def: &RuntimeDef) -> Option<RuntimeFacts> {
+        let mut handed = self.1.lock().unwrap_or_else(|p| p.into_inner());
+        handed.take_if(|h| h == runtime)?;
+        self.get(runtime, def)
     }
 }
 

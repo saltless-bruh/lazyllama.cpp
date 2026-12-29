@@ -152,6 +152,11 @@ impl ControlApi {
             .group_change(&req.profile)
             .await
             .map_err(EnsureOutcome::Refused)?;
+        // a stop that ended the wait for this request's start: nothing will start the runtime
+        let down = matches!(self.upstream_state(), Some(UpstreamState::Down));
+        if group.is_none() && down && !self.starts_on_request() {
+            return Err(EnsureOutcome::Err(super::NOT_RUNNING.into()));
+        }
 
         // oracle gate (skippable with force) — footprint derived from the gguf in [profiles]
         let est_vram = match self.oracle(&prof).await {

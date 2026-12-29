@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- A stop or an emergency stop while the daemon still probed its runtime at start-up was
+  ignored, and the runtime started afterwards. A router runtime is again probed once there.
 - On a runtime with no router, a request for another profile was answered by the model that
   the process held, under the requested name. The request now restarts the runtime with that
   profile, and the hot-swap no longer reports a model that the process does not hold.

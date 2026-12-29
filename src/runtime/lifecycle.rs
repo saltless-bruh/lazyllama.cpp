@@ -168,18 +168,26 @@ impl Runtime {
     /// The start of the daemon. A runtime with no router and no `preload_profile` of its own
     /// is left to the first request (REQ-DMN-012/AC1); so is one with it, which the preload
     /// makes, so that the oracle is asked first. A runtime that cannot be probed is started,
-    /// and the start says why.
+    /// and the start says why. A stop at any time from here on wins: nothing is started.
     async fn start_or_wait(self: &Arc<Self>) {
-        if let Some((i, runtime)) = &self.managed {
-            let stop = i.stop_signal();
-            let facts = i.runtime_facts(runtime).await;
-            if facts.is_ok_and(|f| !f.caps.has("native_router")) {
+        let Some((i, runtime)) = &self.managed else {
+            // ignored: start() logs every failure itself
+            let _ = self.start().await;
+            return;
+        };
+        let stop = i.stop_signal();
+        match i.runtime_facts(runtime).await {
+            Ok(f) if !f.caps.has("native_router") => {
                 i.await_request(runtime, &stop).await;
                 return;
             }
+            Ok(_) => i.facts.hand_to_next_start(runtime),
+            Err(_) => {}
         }
-        // ignored: start() logs and records every failure itself
-        let _ = self.start().await;
+        if let Ok((i, unit)) = self.unit_to_start().await {
+            // ignored: the start logs and records every failure itself
+            let _ = i.start_unless(unit, &stop).await;
+        }
     }
 
     /// Managed: start the guard and the runtime, then watch health. External: `systemctl start`.
@@ -237,7 +245,9 @@ impl Runtime {
             return self.systemctl("stop").await;
         };
         i.cancel_switches();
-        i.stop_main().await.map_err(|e| e.to_string())
+        i.stop_main().await.map_err(|e| e.to_string())?;
+        i.show_stopped().await;
+        Ok(())
     }
 
     /// A stop that comes after the restart began wins: the restart then starts nothing.
@@ -245,6 +255,10 @@ impl Runtime {
         let Some((i, _)) = &self.managed else {
             return self.systemctl("restart").await;
         };
+        // a restart that would be refused changes nothing, not the wait for a request either
+        if i.awaits_request() {
+            self.unit_to_start().await?;
+        }
         i.cancel_switches();
         let stop = i.stop_signal(); // after our own: only a later stop is seen
         i.stop_main().await.map_err(|e| e.to_string())?;

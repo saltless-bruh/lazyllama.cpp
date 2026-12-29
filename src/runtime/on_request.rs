@@ -54,7 +54,10 @@ impl Instances {
         }
         *self.waiting.lock().unwrap_or_else(|p| p.into_inner()) = Some(runtime.to_string());
         if stop.has_changed().unwrap_or(true) {
+            // requests that wait for a start go on, and get their error
             self.end_wait();
+            self.ready.send_replace(UpstreamState::Down);
+            return;
         }
         // requests that wait for a start go on, and make it
         self.ready.send_replace(UpstreamState::Down);

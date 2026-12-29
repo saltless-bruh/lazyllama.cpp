@@ -66,6 +66,10 @@ A default runtime with no router (single-model mode) serves one profile per proc
 - `runtime use <id>` and `service start` take `preload_profile` when it is a served profile of
   that runtime, else its only served profile. With more than one and no `preload_profile` they
   are refused.
+- A stop or an emergency stop wins at any time, also during the daemon's first look at the
+  runtime: status says `stopped`, and no request starts it.
+- One request-driven start that fails ends the wait. Later requests get an error until you
+  start the runtime (`lazyllama service start`, `profile apply` or `runtime use`).
 - A request for another served profile of the running runtime restarts the process with it,
   after the oracle's check and once no stream is active. A refused or failed restart is that
   request's error: it is never answered by the model that ran before.

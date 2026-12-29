@@ -49,6 +49,51 @@ const MODELS: &str = "[[models]]\nid = \"S1\"\n\n[[models]]\nid = \"S2\"\n";
 
 /// `world` with the text of the fake's scenario.
 async fn world_with(daemon: &str, profiles: &str, scenario_text: &str) -> World {
+    world_of(daemon, profiles, scenario_text, Build::Single).await
+}
+
+/// What `r1` is.
+#[derive(Clone, Copy, PartialEq)]
+enum Build {
+    /// No router.
+    Single,
+    /// No router, and its `--help` takes a while.
+    SlowSingle,
+    /// A router whose `--help` takes a while.
+    SlowRouter,
+    /// A router that records what it is asked.
+    CountedRouter,
+}
+
+/// The server that writes its first argument to `asked`, then is the fake.
+fn counted_server(dir: &Path) -> PathBuf {
+    script(
+        dir,
+        "counted-llama-server",
+        &format!("echo \"$1\" >> {}", q(&dir.join("asked"))),
+    )
+}
+
+/// A shell script that does `first`, then is the fake server.
+fn script(dir: &Path, name: &str, first: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = dir.join(name);
+    let text = format!("#!/bin/sh\n{first}\nexec {} \"$@\"\n", q(fake_bin()));
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+/// The server of a slow build: it says that the probe runs, takes its time, then is the fake.
+fn slow_server(dir: &Path) -> PathBuf {
+    let first = format!(
+        "case \"$1\" in --help) : > {}; sleep 2 ;; esac",
+        q(&dir.join("probing"))
+    );
+    script(dir, "slow-llama-server", &first)
+}
+
+async fn world_of(daemon: &str, profiles: &str, scenario_text: &str, build: Build) -> World {
     let dir = ShortDir::new("or");
     let help = std::fs::read_to_string(fixture("fake-a/help.txt")).unwrap();
     let single: String = help
@@ -56,7 +101,17 @@ async fn world_with(daemon: &str, profiles: &str, scenario_text: &str) -> World 
         .filter(|l| !l.contains("--models-"))
         .map(|l| format!("{l}\n"))
         .collect();
-    std::fs::write(dir.0.join("help.txt"), single).unwrap();
+    let text = if matches!(build, Build::SlowRouter | Build::CountedRouter) {
+        help
+    } else {
+        single
+    };
+    std::fs::write(dir.0.join("help.txt"), text).unwrap();
+    let server = match build {
+        Build::Single => fake_bin().to_path_buf(),
+        Build::SlowSingle | Build::SlowRouter => slow_server(&dir.0),
+        Build::CountedRouter => counted_server(&dir.0),
+    };
     std::fs::write(dir.0.join("m.gguf"), b"GGUF\0\0\0\0").unwrap();
     let scenario = dir.0.join("scenario.toml");
     std::fs::write(&scenario, scenario_text).unwrap();
@@ -80,7 +135,7 @@ async fn world_with(daemon: &str, profiles: &str, scenario_text: &str) -> World 
          [runtimes.r2]\ntype = \"llama.cpp\"\nserver = {server}\nenv = {e2}\n\n\
          [profiles.X1]\nruntime = \"r2\"\nmodel = \"@DIR@/m.gguf\"\nctx_size = 1024\n\
          est_vram_gb = 0.1\nest_ram_gb = 0.1\n\n{profiles}",
-        server = q(fake_bin()),
+        server = q(&server),
         e1 = env("r1", dir.0.join("help.txt")),
         e2 = env("r2", fixture("fake-a/help.txt")),
     )
@@ -546,4 +601,81 @@ async fn a_hot_swap_on_a_routerless_runtime_never_claims_another_model() {
     assert!(!log.contains("[S2] resident"), "{log}");
     assert_eq!(w.resident().await, "S1");
     assert_eq!(w.served_by(), ["S1"]);
+}
+
+// ───────────────────── a stop wins ─────────────────────
+
+impl World {
+    /// Wait until the daemon asks the build for its help.
+    async fn probing(&self) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !self.dir.0.join("probing").exists() {
+            assert!(Instant::now() < end, "never probed:\n{}", self.d.log());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+/// Verifies: REQ-DMN-012/AC1
+///
+/// A stop or an emergency stop while the daemon still looks at its runtime at start-up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_during_the_first_start_wins() {
+    for build in [Build::SlowRouter, Build::SlowSingle] {
+        for verb in ["stop", "emergency-stop"] {
+            let w = world_of("", &served("S1"), MODELS, build).await;
+            w.probing().await;
+            let code = w
+                .admin(&format!("/admin/runtime/{verb}"), Value::Null)
+                .await;
+            assert_eq!(code, 200, "{verb}: {}", w.d.log());
+            // past the end of the probe, and of a start that would follow it
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            assert_eq!(w.starts(), 0, "{verb}: {}", w.d.log());
+            let s = w.status().await;
+            assert_eq!(s["runtime"]["health"], "stopped", "{verb}: {s}");
+            assert_eq!(s["daemon_state"], "DEGRADED", "{verb}: {s}");
+            let asked = tokio::time::timeout(Duration::from_secs(5), w.chat("S1"));
+            assert_ne!(asked.await.expect("an answer at once").0, 200);
+            assert_eq!(w.starts(), 0, "{verb}: {}", w.d.log());
+        }
+    }
+}
+
+/// Verifies: REQ-DMN-012/AC1, REQ-DMN-012/AC2
+///
+/// After a stop nothing says that a request will start the runtime.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_waiting_daemon_says_that_it_is_stopped() {
+    let w = world("", &served("S1")).await;
+    w.waiting().await;
+    assert!(w.cli(&["service", "stop", "--yes"]).status.success());
+    let s = w.status().await;
+    assert_eq!(s["daemon_state"], "DEGRADED", "{s}");
+    assert_eq!(s["runtime"]["health"], "stopped", "{s}");
+}
+
+/// Verifies: REQ-DMN-012/AC1
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_service_restart_keeps_the_wait() {
+    let w = world("", &two_served()).await;
+    w.waiting().await;
+    let o = w.cli(&["service", "restart"]);
+    assert!(!o.status.success(), "{}", both(&o));
+    assert!(both(&o).contains("no router"), "{}", both(&o));
+    assert_eq!(w.status().await["daemon_state"], "READY");
+    assert_eq!(w.chat("S2").await.0, 200, "{}", w.d.log());
+}
+
+/// Verifies: REQ-RT-001/AC1
+///
+/// The start of the daemon probes a router runtime once: one `--help`, as `start_main` does.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_start_of_the_daemon_probes_a_router_runtime_once() {
+    let w = world_of("", &served("S1"), MODELS, Build::CountedRouter).await;
+    w.until("healthy", |s| s["runtime"]["health"] == "healthy")
+        .await;
+    let asked = std::fs::read_to_string(w.dir.0.join("asked")).unwrap();
+    let help = asked.lines().filter(|a| *a == "--help").count();
+    assert_eq!(help, 1, "{asked}");
 }

@@ -165,8 +165,9 @@ impl Instances {
 
     /// The operator stops the runtime: every pending switch gives up.
     pub fn cancel_switches(&self) {
-        self.end_wait();
+        // the signal first: a wait that is being set up sees it, or is ended here
         self.stops.send_modify(|n| *n += 1);
+        self.end_wait();
     }
 
     pub fn ensure_lock(&self) -> Arc<Mutex<()>> {
@@ -245,6 +246,22 @@ impl Instances {
         self.replace_locked(&mut slot, unit, None).await
     }
 
+    /// The daemon's own start: nothing when a stop came after `stop` was taken (checked as in
+    /// `restart_unless`), or when something runs already.
+    pub(super) async fn start_unless(
+        self: &Arc<Self>,
+        unit: ResidentUnit,
+        stop: &watch::Receiver<u64>,
+    ) -> Result<(), StartError> {
+        let _tree = self.tree.lock().await;
+        let mut slot = self.main.lock().await;
+        let runs = slot.as_ref().is_some_and(|m| m.running.exited().is_none());
+        if runs || stop.has_changed().unwrap_or(true) {
+            return Ok(());
+        }
+        self.replace_locked(&mut slot, unit, None).await.map(drop)
+    }
+
     /// End the main instance, then start `unit`: a new process even for the same unit. The
     /// build stays the one that runs: this is not an operator's start.
     pub async fn restart_main(self: &Arc<Self>, unit: ResidentUnit) -> Result<u32, StartError> {
@@ -285,6 +302,29 @@ impl Instances {
         self.stop_held().await
     }
 
+    /// What status says once the runtime does not run: a stopped runtime serves nothing, so it
+    /// is not READY (Appendix E: runtime unhealthy → DEGRADED).
+    fn show_ended(&self, note: String) {
+        *self
+            .shared
+            .runtime_health
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some(note);
+        if self.shared.state() == DaemonState::Ready {
+            self.shared.apply(Input::Degrade);
+        }
+    }
+
+    /// The operator's stop found or left no process: status says so, also where nothing had
+    /// started yet, so that it never promises a start that no request will make.
+    pub(super) async fn show_stopped(&self) {
+        let slot = self.main.lock().await;
+        if slot.is_none() {
+            self.ready.send_replace(UpstreamState::Down);
+            self.show_ended("stopped".to_string());
+        }
+    }
+
     /// `stop_main` for a caller that holds `tree`.
     pub(super) async fn stop_held(&self) -> Result<(), StopError> {
         let mut slot = self.main.lock().await;
@@ -319,15 +359,7 @@ impl Instances {
         if result.is_err() {
             self.shared.log(format!("runtime: {note}"));
         }
-        *self
-            .shared
-            .runtime_health
-            .write()
-            .unwrap_or_else(|p| p.into_inner()) = Some(note);
-        // A stopped runtime serves nothing: not READY (Appendix E: runtime unhealthy → DEGRADED).
-        if self.shared.state() == DaemonState::Ready {
-            self.shared.apply(Input::Degrade);
-        }
+        self.show_ended(note);
         result
     }
 }

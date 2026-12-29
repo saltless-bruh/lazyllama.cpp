@@ -54,7 +54,15 @@ impl Instances {
     ) -> Result<(Vec<OsString>, CapabilitySet, Option<Fingerprint>), StartError> {
         let (caps, fingerprint) = match pin {
             Some(p) => (p.caps.clone(), p.fingerprint.clone()),
-            None => self.capabilities(backend, env, cfg).await?,
+            None => match cfg
+                .runtimes
+                .get(&unit.runtime)
+                .and_then(|d| self.facts.take_handed(&unit.runtime, d))
+            {
+                // the daemon's start looked at this build just now
+                Some(f) => (f.caps, Some(f.fingerprint)),
+                None => self.capabilities(backend, env, cfg).await?,
+            },
         };
         // Published before validation, so a start that validation refuses still lets
         // `/v1/status` say why (REQ-PRX-014/AC2).
