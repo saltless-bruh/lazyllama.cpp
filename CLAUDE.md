@@ -194,7 +194,7 @@ When an AC is ambiguous, ask. A wrong interpretation implemented confidently cos
 - **The tuner edits the live runtime.** It rewrites the file named by the configured `router_ini` in place, then runs `sudo -n systemctl restart` (BD-06, BD-25). Some tuner keys are never written (BD-17).
 - **Router preset keys are whitelisted per build.** Per-model `ctx-size`/`ngl`/`override-tensor` may be silently ignored. Trust fixtures captured from the actual binary, not READMEs (REQ-RT-005).
 - **No lease means mid-stream eviction.** A request for B evicts A while A is streaming (BD-23). This is fixed in P6, not before.
-- **Running under `sudo` leaks root-owned files.** The history file is written relative to CWD and crash dumps go to `$HOME` (BD-21).
+- **Running under `sudo` leaks root-owned files.** The history file goes to the state dir and crash dumps go to `crash/` in the data dir, of whichever user runs it (BD-21).
 
 ---
 
