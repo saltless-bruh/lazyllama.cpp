@@ -199,15 +199,21 @@ async fn hot_swap(State(ctx): State<Arc<AdminCtx>>, Json(h): Json<HotSwap>) -> R
     accepted()
 }
 
-/// `POST /admin/crash-dump`: written by the daemon under its `$HOME`.
+/// `POST /admin/crash-dump`: written by the daemon under its data dir.
 async fn crash_dump(State(ctx): State<Arc<AdminCtx>>, Json(c): Json<CrashDump>) -> Response {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let cfg = match &ctx.reload {
+        Some(r) => r.config().await,
+        None => Default::default(),
+    };
     let stamp: String = c
         .timestamp
         .chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
         .collect();
-    let path = format!("{home}/lazyllama_crash_{stamp}.txt");
+    let env = |k: &str| std::env::var(k).ok();
+    let path = crate::storage::crash_dump::path(&cfg, &env, &stamp)
+        .display()
+        .to_string();
     log(&ctx, format!(">>> CRASH DUMP -> {path}"));
     let (rt, tx) = (ctx.runtime.clone(), ctx.events_tx.clone());
     // in the task: external mode may have to probe the configured binary first

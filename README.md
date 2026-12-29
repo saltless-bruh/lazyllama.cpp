@@ -33,7 +33,7 @@ Designed for developers running `llama.cpp` on Linux, LazyLlama provides hardwar
     - **History**: The last 10 commands are saved on exit to `$XDG_STATE_HOME/lazyllama/history`, or `~/.local/state/lazyllama/history` when `XDG_STATE_HOME` is unset.
 
 - **Incident Response**:
-    - **Crash Dump (`Ctrl+D`)**: Exports system state (VRAM/RAM pressure, temperatures, active model, last 100 log lines) to `$HOME/lazyllama_crash_<timestamp>.txt`. The path is printed to the log and write failures are reported. Configured tokens are redacted from the dump and from logs.
+    - **Crash Dump (`Ctrl+D`)**: Exports system state (VRAM/RAM pressure, temperatures, active model, last 100 log lines) to `crash/lazyllama_crash_<timestamp>.txt` under `storage.data_dir` (default: `~/.local/state/lazyllama`), readable by the owner only. The path is printed to the log and write failures are reported. Configured tokens are redacted from the dump and from logs.
     - **Kill-Switch (`Ctrl+K`)**: Runs `sudo -n systemctl stop <service>`. Because the service runs with `Restart=always`, a plain process kill is respawned within seconds; stopping the unit is what frees VRAM and keeps it down until you restart it (`Shift+S`).
 
 
@@ -175,7 +175,7 @@ Set one agent/model to `fast` and another to `deep`, and **switching agents swit
 | `c` | Toggle CPU/System Hardware Inspector |
 | `x` / `X` (in an inspector) | Terminate (SIGTERM, then escalate) / Kill (SIGKILL, `y/N` confirm) the selected PID |
 | `Shift + S/X/R` | Daemon Start / Stop / Restart (outside an inspector) |
-| `Ctrl+D` | Tactical Crash Dump (save state to `$HOME/lazyllama_crash_*.txt`) |
+| `Ctrl+D` | Tactical Crash Dump (save state to `crash/` in the state directory) |
 | `Ctrl+K` | Tactical Kill-Switch (`systemctl stop llama-router`); asks first, `y` confirms |
 
 ## ⚠️ Important Notes

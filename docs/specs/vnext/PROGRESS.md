@@ -124,3 +124,4 @@ One line per completed task (Appendix A format): `date · task · sha · DONE|BL
 2026-12-29 · P4 · T1.15 · (this commit) · DONE · found in the G4 host demo: `temperature.gpu` with decimals (driver 620.85) made every GPU value `n/a`; it is rounded now
 2026-12-29 · P4 · T4.4 · (this commit) · DONE · gate verification G4-fix-1: `Backend` has `capabilities`, `fingerprint` and `validate_profile` (REQ-RT-001/AC1), and the manager probes and validates through it
 2026-12-29 · P4 · T4.9 · (this commit) · DONE · gate verification G4-fix-1: `status` and `profile list` show each unavailable profile with its code and reason (REQ-CFG-006/AC2); `status` shows the runtime commit or `commit n/a` with the reason
+2026-12-29 · P4 · T4.1 · (this commit) · DONE · gate verification G4-fix-1: the crash dump is written to `crash/` under the data dir, owner only, no longer to `$HOME` (REQ-CFG-008/AC2)

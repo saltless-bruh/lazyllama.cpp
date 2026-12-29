@@ -1,6 +1,38 @@
 //! Crash-dump file write (Ctrl+D). Reports the outcome as log lines on the event channel.
+use crate::config::ConfigV2;
 use crate::events::Event;
+use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
+
+/// `crash/lazyllama_crash_<stamp>.txt` under `storage.data_dir`, else under the state dir
+/// (REQ-CFG-008/AC2).
+pub fn path(cfg: &ConfigV2, env: &dyn Fn(&str) -> Option<String>, stamp: &str) -> PathBuf {
+    cfg.storage
+        .data_dir
+        .clone()
+        .unwrap_or_else(|| super::presets::state_dir(env))
+        .join("crash")
+        .join(format!("lazyllama_crash_{stamp}.txt"))
+}
+
+/// A new file that only the owner can read, in a directory that only the owner can enter when
+/// it has to be made.
+async fn create_private(path: &Path) -> std::io::Result<tokio::fs::File> {
+    if let Some(dir) = path.parent() {
+        tokio::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .await?;
+    }
+    tokio::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .await
+}
 
 /// The dump text with the runtime fingerprint after it (REQ-RT-007/AC1, INV-14): JSON, or the
 /// reason when there is none (INV-18). A fingerprint holds no credential: URLs are stripped.
@@ -24,7 +56,7 @@ pub fn with_fingerprint(
 /// Write `content` to `path` and send the result as an `Event::LogLine`.
 pub async fn write_crash_dump(path: String, content: String, tx_d: mpsc::Sender<Event>) {
     use tokio::io::AsyncWriteExt;
-    match tokio::fs::File::create(&path).await {
+    match create_private(Path::new(&path)).await {
         Ok(mut file) => {
             // `tokio::fs::File` buffers: only `flush` says whether the last write reached it
             let written = async {
@@ -70,6 +102,16 @@ mod tests {
         let line = said("/dev/full").await;
         assert!(line.contains("CRASH DUMP ERROR: write failed"), "{line}");
         assert!(line.contains("No space left"), "{line}");
+    }
+
+    /// Verifies: REQ-CFG-008/AC2
+    #[tokio::test]
+    async fn a_dump_whose_directory_cannot_be_made_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("crash"), "a file").unwrap();
+        let path = dir.path().join("crash/dump").display().to_string();
+        let line = said(&path).await;
+        assert!(line.contains("CRASH DUMP ERROR: cannot create"), "{line}");
     }
 
     #[tokio::test]

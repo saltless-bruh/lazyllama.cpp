@@ -370,7 +370,10 @@ async fn crash_dump_carries_fingerprint() {
         .await
         .unwrap();
     assert!(r.status().is_success());
-    let file = m.d.home.0.join("lazyllama_crash_20260101_000000.txt");
+    let file =
+        m.d.home
+            .0
+            .join(".local/state/lazyllama/crash/lazyllama_crash_20260101_000000.txt");
     let end = Instant::now() + Duration::from_secs(10);
     let text = loop {
         match std::fs::read_to_string(&file) {
@@ -692,5 +695,54 @@ async fn without_a_git_tree_the_reason_names_the_binarys_commit() {
         fp.commit.source.contains("8cef8201a"),
         "{}",
         fp.commit.source
+    );
+}
+
+/// Verifies: REQ-CFG-008/AC2
+///
+/// The dump goes under `storage.data_dir`, private to the owner, and nothing goes to `$HOME`.
+#[tokio::test]
+async fn a_crash_dump_is_written_under_the_data_dir_private_to_the_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    use common::daemon_proc::free_port;
+    let (port, upstream) = (free_port(), free_port());
+    let cfg = format!(
+        "schema_version = 2\n[daemon]\nport = {port}\nservice_name = \"lazyllama-test-none\"\n\
+         [upstream]\nport = {upstream}\n[security]\nrequire_auth = false\n\
+         [storage]\ndata_dir = {:?}\n",
+        data.display().to_string()
+    );
+    let d = common::DaemonProc::start_config(port, &cfg, &[]);
+    assert_eq!(
+        d.wait_healthz(Duration::from_secs(10)).await,
+        200,
+        "{}",
+        d.log()
+    );
+    let token = std::fs::read_to_string(d.runtime_dir().join("lazyllama/admin.token")).unwrap();
+    let r = reqwest::Client::new()
+        .post(d.url("/admin/crash-dump"))
+        .bearer_auth(token.trim())
+        .json(&serde_json::json!({"timestamp": "20260102_000000", "content": "dump\n"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    let file = data.join("crash/lazyllama_crash_20260102_000000.txt");
+    let end = Instant::now() + Duration::from_secs(10);
+    while !std::fs::read_to_string(&file).is_ok_and(|t| t.contains("RUNTIME FINGERPRINT")) {
+        assert!(Instant::now() < end, "no crash dump: {}", d.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&file), 0o600);
+    assert_eq!(mode(&data.join("crash")), 0o700);
+    assert!(
+        !d.home
+            .0
+            .join("lazyllama_crash_20260102_000000.txt")
+            .exists()
     );
 }

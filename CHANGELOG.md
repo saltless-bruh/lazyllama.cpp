@@ -215,6 +215,9 @@ All notable changes to this project are documented here. The format follows
   `examples/profiles/` holds `qwen36-safe`, `qwen36-agent` and `qwen36-long` as untested data.
 
 ### Changed
+- The crash dump (Ctrl+D) is written to `crash/lazyllama_crash_<time>.txt` under
+  `storage.data_dir` (default: the state directory), no longer to `$HOME`. Only the owner can
+  read it.
 - Tuner rework and new screens (T4.15, REQ-TUI-003, -004, REQ-CFG-012, REQ-PROF-006). `F2`
   Runtime, `F3` Models and `F4` Tuner are new; `t` opens the tuner screen (it was a popup).
   Tuner keys: `Tab`, `Up`, `Down`, `Left`, `Right`, `Enter`, `t`, `Esc` as before, and new

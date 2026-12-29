@@ -316,7 +316,10 @@ async fn external_mode_fingerprints_configured_binary() {
     // the crash record carries the same fingerprint, and says what it is of (REQ-RT-007)
     let body = json!({ "content": "dump", "timestamp": "20261225_000000" });
     assert_eq!(w.admin_post("/admin/crash-dump", body).await, 200);
-    let file = w.d.home.0.join("lazyllama_crash_20261225_000000.txt");
+    let file =
+        w.d.home
+            .0
+            .join(".local/state/lazyllama/crash/lazyllama_crash_20261225_000000.txt");
     let end = Instant::now() + Duration::from_secs(10);
     let dump = loop {
         match std::fs::read_to_string(&file) {
@@ -422,7 +425,9 @@ impl World {
     async fn crash_dump(&self, stamp: &str) -> String {
         let body = json!({ "content": "dump", "timestamp": stamp });
         assert_eq!(self.admin_post("/admin/crash-dump", body).await, 200);
-        let file = self.d.home.0.join(format!("lazyllama_crash_{stamp}.txt"));
+        let file = self.d.home.0.join(format!(
+            ".local/state/lazyllama/crash/lazyllama_crash_{stamp}.txt"
+        ));
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             match std::fs::read_to_string(&file) {

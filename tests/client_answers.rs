@@ -187,7 +187,10 @@ async fn a_lost_change_names_where_that_change_is_seen() {
             "/admin/hotswap",
             "may still be in progress, so do not send it again at once",
         ),
-        ("/admin/crash-dump", "`lazyllama_crash_<time>.txt`"),
+        (
+            "/admin/crash-dump",
+            "`lazyllama_crash_<time>.txt` in `crash/` under `storage.data_dir`",
+        ),
         ("/admin/runtime/use", "`lazyllama status` shows the state"),
     ] {
         let e = client.post(path, &json!({})).await.unwrap_err().to_string();

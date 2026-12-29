@@ -37,7 +37,8 @@ fn how_to_check(path: &str) -> String {
                 .into();
         }
         "/admin/crash-dump" => {
-            return "look for `lazyllama_crash_<time>.txt` in the home directory of the daemon"
+            return "look for `lazyllama_crash_<time>.txt` in `crash/` under `storage.data_dir` \
+                    (default: the state directory)"
                 .into();
         }
         p if p.starts_with("/admin/processes/") => "lazyllama process list",
