@@ -11,6 +11,11 @@ All notable changes to this project are documented here. The format follows
   hides such values, and they are taken out of runtime output.
 
 ### Fixed
+- A config diagnostic no longer repeats a value of the file: a wrong value gives the key and the
+  type that was found. Such a message could show a secret in the log and in `/v1/status`.
+- More forms of a literal secret are refused: a proxy `user:password@host`, `AUTHORIZATION`, a
+  preset key with white space, and a URL with a user part or a `token=` or `key=` query value.
+  `config check` hides the value after an `extra_args` flag that it cannot confirm.
 - A migration that is refused for a secret in the router INI names that file, the section and the
   key. `TIKTOKEN_CACHE_DIR` and `SSLKEYLOGFILE` are no longer refused as secrets. A flag that
   LazyLlama cannot confirm is named by its place only, and the place of a refused `extra_args`

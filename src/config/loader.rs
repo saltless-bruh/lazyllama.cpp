@@ -4,6 +4,7 @@ use super::migrate::{self, RouterIni};
 use super::profile_files::read_profile_files;
 use super::schema::{ConfigV1, Loaded, SCHEMA_VERSION_V2, SchemaVersion, Source};
 use super::schema_v2::ConfigV2;
+use super::validation::shown_variable;
 use super::validation::{ConfigError, toml_error, validate};
 use super::validation_v2::{IdEntry, check_ids, expand_paths, validate_v2};
 use std::path::{Path, PathBuf};
@@ -226,7 +227,9 @@ pub fn expand_path(raw: &str, base: &Path, env: Env) -> Result<String, String> {
         if name.is_empty() {
             return Err("`$` must be followed by a variable name".to_string());
         }
-        out.push_str(&env(name).ok_or_else(|| format!("undefined variable {name}"))?);
+        let value = env(name);
+        let unknown = || format!("undefined variable {}", shown_variable(name));
+        out.push_str(&value.ok_or_else(unknown)?);
         i += off + 1 + consumed;
     }
     out.push_str(&s[i..]);

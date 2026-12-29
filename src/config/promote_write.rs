@@ -283,7 +283,7 @@ pub fn rewrite(
     let mut doc: DocumentMut = reading
         .text
         .parse()
-        .map_err(|e: toml_edit::TomlError| refuse(&e.to_string()))?;
+        .map_err(|e: toml_edit::TomlError| refuse(e.message()))?;
     if doc.to_string() != reading.text {
         return Err(refuse(
             "the editor does not reproduce this file byte for byte (CRLF line ends?)",

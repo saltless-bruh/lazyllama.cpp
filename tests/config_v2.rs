@@ -619,9 +619,9 @@ fn a_secret_named_value_is_not_echoed_in_any_case() {
         assert!(!e.to_string().contains("987654321"), "{e}");
         assert!(e.found.contains("integer"), "{e}");
     }
-    // another name keeps its value: that is what REQ-CFG-003 asks for
+    // no name keeps its value: any value can be a secret (REQ-CFG-006)
     let e = parse(&with("[runtimes.rt.env]\nTHREADS = 987654321")).unwrap_err();
-    assert!(e.found.contains("987654321"), "{e}");
+    assert_eq!(e.found, "integer", "{e}");
 }
 
 /// A FIFO with no writer is refused at once: the open does not wait for one.
@@ -863,5 +863,115 @@ fn a_name_that_only_looks_like_a_secret_stays_valid() {
         ),
     ] {
         parse(&with_table(table, line)).unwrap_or_else(|e| panic!("{line}: {e}"));
+    }
+}
+
+/// Verifies: REQ-CFG-006/AC1, REQ-CFG-003/AC2, REQ-SEC-006/AC1
+///
+/// No diagnostic repeats a value of the file: the type that was found is said, never the text.
+#[test]
+fn no_diagnostic_repeats_a_value_of_the_file() {
+    let profile = |line: &str| format!("{BASE}{line}\n");
+    let runtime =
+        |line: &str| BASE.replace("llama-server\"\n", &format!("llama-server\"\n{line}\n"));
+    let daemon = |line: &str| format!("{BASE}\n[daemon]\n{line}\n");
+    let cases = [
+        profile(r#"extra_args = "--hf-token ZZPLANTED""#),
+        profile(r#"process_env = "HF_TOKEN=ZZPLANTED""#),
+        runtime(r#"env = "HF_TOKEN=ZZPLANTED""#),
+        runtime(r#"preset_globals = "hf-token=ZZPLANTED""#),
+        profile(r#"hf_token = "ZZPLANTED""#),
+        profile(r#"control_token = "ZZPLANTED""#),
+        profile(r#"ctx_size = "--hf-token ZZPLANTED""#),
+        profile(r#"ctx_size = "http://u:ZZPLANTED@h""#),
+        profile(r#"serve = "ZZPLANTED""#),
+        profile(r#"tags = [{ a = "ZZPLANTED" }]"#),
+        runtime(r#"channel = "ZZPLANTED""#),
+        runtime(r#"type = "ZZPLANTED:x""#).replacen("type = \"llama.cpp\"\n", "", 1),
+        runtime(r#"capability_overrides = { moe_cache = "ZZPLANTED" }"#),
+        daemon(r#"port = "ZZPLANTED""#),
+        daemon(r#"port = 99999777"#).replace("99999777", "987654321"),
+        daemon(r#"default_runtime = "ZZPLANTED/x y""#),
+        daemon(r#"preload_profile = "ZZPLANTED y""#),
+        daemon(r#"runtime_process_mode = "ZZPLANTED""#),
+        // syntax errors: no source line
+        profile(r#"description = "ZZPLANTED"#),
+        profile("description = ZZPLANTED"),
+        profile("ZZ PLANTED = 1"),
+    ];
+    for text in cases {
+        let e = parse(&text).map(drop).expect_err(&text);
+        let said = format!("{e} {e:?}");
+        assert!(
+            !said.contains("PLANTED") && !said.contains("987654321"),
+            "{text}: {said}"
+        );
+    }
+    let e = parse(&profile(r#"ctx_size = "ZZPLANTED""#))
+        .map(drop)
+        .unwrap_err();
+    assert!(e.found == "string" && e.line.is_none_or(|l| l > 0), "{e}");
+}
+
+/// Verifies: REQ-SEC-003/AC3
+///
+/// The forms that the third attack round found accepted.
+#[test]
+fn a_secret_in_a_less_usual_form_is_invalid() {
+    for (table, line) in [
+        ("env", r##"{ https_proxy = "user:#@host:1" }"##),
+        ("env", r##"{ HTTP_PROXY = "u:pa/ss#@host:1" }"##),
+        ("env", r##"{ http_proxy = "http://u:pa/#@host:1" }"##),
+        ("env", r##"{ AUTHORIZATION = "#" }"##),
+        ("preset_globals", r##"{ " hft" = "#" }"##),
+        ("preset_globals", r##"{ "hft " = "#" }"##),
+        ("extra_args", r##"["--model-url", "https://#@h/m.gguf"]"##),
+        (
+            "extra_args",
+            r##"["--model-url", "https://h/m.gguf?token=#"]"##,
+        ),
+        (
+            "extra_args",
+            r##"["-mu", "https://h/m.gguf?x=1&api_key=#"]"##,
+        ),
+        ("env", r##"{ LLAMA_ARG_MODEL_URL = "https://#@h/m" }"##),
+    ] {
+        let text = with_table(table, &line.replace('#', PLANTED));
+        let e = parse(&text).map(drop).expect_err(line);
+        assert!(!format!("{e} {e:?}").contains(PLANTED), "{line}: {e}");
+    }
+    for line in [
+        r#"["--model-url", "https://h/m.gguf?download=true"]"#,
+        r#"["--model-url", "https://h:8080/a@b/m.gguf"]"#,
+    ] {
+        parse(&with_table("extra_args", line)).unwrap();
+    }
+}
+
+/// Verifies: REQ-CFG-013/AC1, REQ-SEC-006/AC1
+///
+/// A flag that nothing confirms can be a mistyped credential flag: `config check` hides what
+/// follows it, and says so.
+#[test]
+fn config_check_hides_the_value_after_a_flag_it_cannot_confirm() {
+    let dir = tempfile::tempdir().unwrap();
+    for extra in [
+        r#"["--hf-tokn", "ZZPLANTED"]"#,
+        r#"["--api-ky=ZZPLANTED"]"#,
+        r#"["--ui-mcp-proxy-hedaer", "ZZPLANTED"]"#,
+    ] {
+        let path = write(dir.path(), "config.toml", &with_table("extra_args", extra));
+        let out = assert_cmd::Command::cargo_bin("lazyllama")
+            .unwrap()
+            .args(["--config", path.to_str().unwrap(), "config", "check"])
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!said.contains("PLANTED"), "{extra}: {said}");
+        assert!(said.contains("cannot confirm"), "{extra}: {said}");
     }
 }

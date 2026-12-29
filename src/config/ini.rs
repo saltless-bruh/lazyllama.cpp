@@ -1,6 +1,7 @@
 //! The router preset INI (`[*]` globals and one section per model), parsed strictly: a line the
 //! router would read differently from us is an error that names it (INV-10), never skipped.
 use super::validation::ConfigError;
+use crate::runtime::extra_args::known_flag;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,20 +61,19 @@ pub(crate) fn secret_option(name: &str) -> bool {
     secret_key(name) || SECRET_SHORT_FORMS.contains(&name.trim_start_matches('-'))
 }
 
-/// A line for a diagnostic: the first word, which names the key, and never the rest when that
-/// word is secret-bearing. A line that names no secret is echoed whole, minus any value that
-/// follows `=` (the key and the line number find it).
+/// A line for a diagnostic, without its value: the line number finds it. What stands before a
+/// `=` is the key; a line with none can be anything, so none of it is said.
 fn describe_line(line: &str) -> String {
-    let first = line
-        .split(|c: char| c.is_whitespace() || c == '=')
-        .next()
-        .unwrap_or_default();
-    if secret_option(first) || secret_key(line) {
-        return format!("{first} <value not shown>");
-    }
     match line.split_once('=') {
-        Some((k, _)) => format!("{} = <value not shown>", k.trim()),
-        None => format!("{line:?}"),
+        Some((k, _)) if super::id_ok(k.trim()) => format!("{} = <value not shown>", k.trim()),
+        // `api-key VALUE`: the name of a known key is said
+        _ => line
+            .split_once(char::is_whitespace)
+            .filter(|(k, _)| known_flag(&format!("--{k}")))
+            .map_or_else(
+                || "a line (not shown)".to_string(),
+                |(k, _)| format!("{k} <value not shown>"),
+            ),
     }
 }
 
@@ -124,7 +124,7 @@ fn header(
             line_no,
             name,
             "each section once",
-            format!("[{name}] again (first at line {})", first.line),
+            format!("the section again (first at line {})", first.line),
         ));
     }
     ini.sections.push(IniSection {

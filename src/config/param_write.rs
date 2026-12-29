@@ -149,7 +149,9 @@ pub fn splice(text: &str, table: &[&str], changes: &Changes) -> Result<String, S
     for (key, value) in changes {
         new = splice_one(&new, table, key, value.as_ref())?;
     }
-    let mut wanted: toml::Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
+    let mut wanted: toml::Table = text
+        .parse()
+        .map_err(|e: toml::de::Error| e.message().to_string())?;
     let mut at = &mut wanted;
     for name in table {
         at = at

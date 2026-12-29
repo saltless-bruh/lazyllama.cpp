@@ -6,6 +6,7 @@ use super::schema::SCHEMA_VERSION_V2;
 use super::schema_v2::ConfigV2;
 use super::schema_v2_defs::RUNTIME_TYPE_LLAMA_CPP;
 use super::validation::ConfigError;
+use super::validation::{found_type, shown_id};
 use crate::model::params;
 use crate::runtime::capability::KNOWN_CAPABILITIES;
 use std::collections::BTreeMap;
@@ -37,7 +38,7 @@ pub(crate) fn check_ids(file: &Path, entries: &[IdEntry]) -> Result<(), ConfigEr
                 file,
                 &format!("{}.{}", e.section, e.id),
                 &format!("an ID matching {ID_PATTERN}"),
-                format!("{:?} ({})", e.id, e.location),
+                format!("{} ({})", shown_id(&e.id), e.location),
             ));
         }
         if let Some(first) = seen.insert(e.id.to_ascii_lowercase(), e) {
@@ -139,7 +140,7 @@ fn require(
 fn validate_daemon(cfg: &ConfigV2, file: &Path) -> Result<(), ConfigError> {
     let d = &cfg.daemon;
     let exists = |id: &Option<String>, set: &dyn Fn(&str) -> bool, key: &str, what: &str| match id {
-        Some(v) if !set(v) => Err(ConfigError::at(file, key, what, format!("{v:?}"))),
+        Some(v) if !set(v) => Err(ConfigError::at(file, key, what, shown_id(v))),
         _ => Ok(()),
     };
     require(
@@ -210,7 +211,7 @@ fn validate_security(cfg: &ConfigV2, file: &Path) -> Result<(), ConfigError> {
             labels.insert(k.label.as_str()),
             &format!("{key}.label"),
             "a unique label",
-            format!("{:?}", k.label),
+            shown_id(&k.label),
         )?;
         require(
             file,
@@ -268,7 +269,7 @@ fn validate_runtimes_and_profiles(cfg: &ConfigV2, file: &Path) -> Result<(), Con
             r.kind == RUNTIME_TYPE_LLAMA_CPP,
             &format!("runtimes.{id}.type"),
             "\"llama.cpp\"",
-            format!("{:?}", r.kind),
+            "another string".to_string(),
         )?;
         if let Some(bad) = r
             .capability_overrides
@@ -279,7 +280,7 @@ fn validate_runtimes_and_profiles(cfg: &ConfigV2, file: &Path) -> Result<(), Con
                 file,
                 &format!("runtimes.{id}.capability_overrides.{bad}"),
                 &format!("a capability name: {}", KNOWN_CAPABILITIES.join(", ")),
-                format!("{bad:?}"),
+                "an unknown name".to_string(),
             ));
         }
     }
@@ -289,7 +290,7 @@ fn validate_runtimes_and_profiles(cfg: &ConfigV2, file: &Path) -> Result<(), Con
             cfg.runtimes.contains_key(&p.runtime),
             &format!("profiles.{id}.runtime"),
             "the id of a runtime in [runtimes]",
-            format!("{:?}", p.runtime),
+            shown_id(&p.runtime),
         )?;
         if let Err((flag, param)) = params::check_extra_args(&p.extra_args) {
             return Err(ConfigError::at(
@@ -305,7 +306,7 @@ fn validate_runtimes_and_profiles(cfg: &ConfigV2, file: &Path) -> Result<(), Con
                     file,
                     &format!("profiles.{id}.{name}"),
                     &expected,
-                    value.to_string(),
+                    found_type(value),
                 ));
             }
         }
@@ -322,7 +323,7 @@ fn validate_helpers(cfg: &ConfigV2, file: &Path) -> Result<(), ConfigError> {
             cfg.runtimes.contains_key(&h.runtime),
             &format!("{key}.runtime"),
             "the id of a runtime in [runtimes]",
-            format!("{:?}", h.runtime),
+            shown_id(&h.runtime),
         )?;
         require(
             file,

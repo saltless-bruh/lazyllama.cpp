@@ -358,6 +358,20 @@ pub fn to_v2_lenient(
     convert(v1, config_file, router_ini, false)
 }
 
+/// An address or a plain host name can hold no secret and says what to change.
+fn shown_host(host: &str) -> String {
+    let name_part = |l: &str| {
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        l.len() <= 20 && l.chars().all(plain)
+    };
+    let name = host.contains('.') && host.split('.').all(name_part);
+    if name || host.parse::<std::net::IpAddr>().is_ok() {
+        format!("{host:?}")
+    } else {
+        "another name (not shown)".to_string()
+    }
+}
+
 fn convert(
     v1: &ConfigV1,
     config_file: &Path,
@@ -369,7 +383,7 @@ fn convert(
             config_file,
             "host",
             "a loopback address (127.0.0.1, ::1, localhost)",
-            format!("{h:?}"),
+            shown_host(h),
         );
         e.hint =
             Some("LazyLlama binds loopback only; remove `host` or use a loopback value".into());

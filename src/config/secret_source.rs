@@ -5,6 +5,7 @@ use super::loader::{Env, validate_key_file};
 use super::schema::ConfigV1;
 use super::schema_v2::ConfigV2;
 use super::validation::ConfigError;
+use super::validation::shown_variable;
 use std::path::Path;
 
 /// The config keys of one secret, for its messages.
@@ -143,7 +144,7 @@ fn resolve(
             err(
                 keys.env,
                 "an environment variable with a value",
-                format!("{name} is unset or empty"),
+                format!("the variable {} is unset or empty", shown_variable(name)),
             )
         })?;
         return Ok(Some(v));

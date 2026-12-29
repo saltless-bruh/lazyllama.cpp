@@ -71,6 +71,14 @@ says what the program does then.
 | `daemon.timeouts.idle_ms` | integer | `120000` | 0 or more | daemon restart | Longest gap between two chunks of an answer |
 | `daemon.process.term_grace_ms` | integer | `5000` | 0 or more | daemon restart | Wait between SIGTERM and SIGKILL |
 
+## Diagnostics
+
+An invalid file names the file, the line, the column, the key, what was expected and the type
+that was found. It does not repeat the value, which can be a secret. The exceptions cannot hold
+one: a number with a short unit (`"9gb"`), an ID that a key refers to, a port, and a host name
+or address. A syntax error shows no source line. `config check` prints the value after an
+`extra_args` flag only when the runtime's help or LazyLlama knows the flag.
+
 ## `[security]` and `[[security.keys]]`
 
 A secret is never written in the file. Name an environment variable (`env`) or a private file
@@ -81,7 +89,8 @@ This also holds for the tables that reach a runtime:
 `helpers.<id>.process_env`. A literal value there makes the config invalid (`CONFIG_INVALID`):
 of a credential option in any spelling (`--api-key`, `--hf-token`, `-hft`), of a variable or a
 preset key with a word of a credential in its name (`key`, or a word that ends in `token`,
-`secret`, `password`, `bearer` or `apikey`: `HF_TOKEN`, `LLAMA_API_KEY`), a URL with a password,
+`secret`, `password`, `bearer` or `apikey`, or `AUTHORIZATION`: `HF_TOKEN`, `LLAMA_API_KEY`), a
+URL with a user part or with a `token=` or `key=` query value, `user:password@host` of a proxy,
 or a header with `Authorization` or `Bearer`. A file or a directory can be named
 (`--api-key-file`, `--ssl-key-file`, `*_FILE`, `*_PATH`, `*_DIR`), and a number or a switch is no
 secret. LazyLlama gives the runtime its own

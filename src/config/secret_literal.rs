@@ -26,16 +26,35 @@ fn harmless(value: &str) -> bool {
             .any(|w| v.eq_ignore_ascii_case(w))
 }
 
-/// `http://user:password@host` anywhere in `value`.
-fn url_with_password(value: &str) -> bool {
+/// A URL anywhere in `value` with a credential: a user part (`http://token@host`,
+/// `http://user:password@host`), or a query value such as `?token=x`.
+fn url_credential(value: &str) -> bool {
     value.split("://").skip(1).any(|rest| {
-        let end = |c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace();
-        let authority = rest.split(end).next().unwrap_or_default();
-        authority
+        let url = rest.split(char::is_whitespace).next().unwrap_or_default();
+        let authority = url.split(['/', '?', '#']).next().unwrap_or_default();
+        let user = authority
             .rsplit_once('@')
-            .and_then(|(user, _)| user.split_once(':'))
-            .is_some_and(|(_, password)| !password.is_empty())
+            .is_some_and(|(user, _)| !user.is_empty());
+        let query = url.split_once('?').map_or("", |(_, q)| q);
+        let secret_query = query.split(['&', '#']).any(|pair| {
+            pair.split_once('=')
+                .is_some_and(|(name, v)| secret_key(name) && !harmless(v))
+        });
+        user || secret_query
     })
+}
+
+/// The value of a proxy variable or option, with or without a scheme: `user:password@host`. The
+/// password can hold `/` or `#`, so nothing ends it but the last `@`.
+fn proxy_password(name: &str, value: &str) -> bool {
+    if !name.to_ascii_lowercase().ends_with("proxy") {
+        return false;
+    }
+    let value = value.split_once("://").map_or(value, |(_, rest)| rest);
+    value
+        .rsplit_once('@')
+        .and_then(|(user, _)| user.split_once(':'))
+        .is_some_and(|(_, password)| !password.is_empty())
 }
 
 /// A header line that carries a credential: `Authorization: x`, `Bearer x`, `X-Api-Key: x`. A
@@ -67,6 +86,7 @@ const CREDENTIAL_WORDS: &[&str] = &[
     "privatekey",
     "accesskey",
     "secretkey",
+    "authorization",
 ];
 
 /// Is `name` a credential's? A flag is judged by `secret_option`. An env variable or a preset
@@ -76,7 +96,7 @@ fn credential_name(name: &str) -> bool {
         return secret_option(name);
     }
     let lower = name.to_ascii_lowercase();
-    secret_option(&lower) && lower.split(['-', '_']).any(credential_word)
+    lower.split(['-', '_']).any(credential_word)
 }
 
 fn credential_word(word: &str) -> bool {
@@ -86,7 +106,9 @@ fn credential_word(word: &str) -> bool {
 
 /// Does a value of `name`, a flag, a preset key or an env variable, carry a secret?
 pub(crate) fn literal(name: &str, value: &str) -> bool {
-    if url_with_password(value) || header_credential(name, value) {
+    // white space around a preset key hides nothing
+    let name = name.trim();
+    if url_credential(value) || proxy_password(name, value) || header_credential(name, value) {
         return true;
     }
     let lower = name.to_ascii_lowercase().replace('_', "-");

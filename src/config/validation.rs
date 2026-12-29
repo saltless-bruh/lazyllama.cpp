@@ -1,6 +1,5 @@
 //! Config validation and diagnostics: `ConfigError`, TOML error shaping, key suggestions.
 
-use super::ini::secret_option;
 use super::loader::{Env, expand_path};
 use super::schema::{ConfigV1, SCHEMA_VERSION};
 use std::path::{Path, PathBuf};
@@ -73,7 +72,11 @@ pub(crate) fn validate(cfg: &mut ConfigV1, file: &Path, env: Env) -> Result<(), 
     if let Some(rb) = &cfg.router_base
         && !(rb.starts_with("http://") || rb.starts_with("https://"))
     {
-        return Err(err("router_base", "an http(s) URL", format!("{rb:?}")));
+        return Err(err(
+            "router_base",
+            "an http(s) URL",
+            "another string".into(),
+        ));
     }
     let base = file.parent().unwrap_or_else(|| Path::new("."));
     if let Some(p) = cfg.router_ini.take() {
@@ -101,7 +104,7 @@ pub(crate) fn validate(cfg: &mut ConfigV1, file: &Path, env: Env) -> Result<(), 
         return Err(err(
             "preload_profile",
             "the id of a profile in [profiles]",
-            format!("{p:?}"),
+            shown_id(p),
         ));
     }
     if let Some(p) = cfg.control_token_file.take() {
@@ -113,6 +116,79 @@ pub(crate) fn validate(cfg: &mut ConfigV1, file: &Path, env: Env) -> Result<(), 
     Ok(())
 }
 
+// No diagnostic repeats a value of the file (REQ-CFG-006, INV-16): a value can be a secret, also
+// where no key asks for one. Key names and table names are said.
+
+/// What a diagnostic says of the value that stands where another type is due.
+pub(super) fn found_type(value: &toml::Value) -> &'static str {
+    match value {
+        toml::Value::String(_) => "string",
+        toml::Value::Integer(_) => "integer",
+        toml::Value::Float(_) => "float",
+        toml::Value::Boolean(_) => "boolean",
+        toml::Value::Array(_) => "array",
+        toml::Value::Table(_) => "table",
+        toml::Value::Datetime(_) => "date",
+    }
+}
+
+/// A reference to a table of the config, which the message needs: said when it has the form
+/// of an ID.
+pub(super) fn shown_id(id: &str) -> String {
+    if super::id_ok(id) {
+        format!("{id:?}")
+    } else {
+        "a string that is no ID (not shown)".to_string()
+    }
+}
+
+/// The name of an environment variable, said when it has the form of one.
+pub(super) fn shown_variable(name: &str) -> &str {
+    let plain = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+    if name.chars().all(plain) {
+        name
+    } else {
+        "(name not shown)"
+    }
+}
+
+/// serde's `found` text without the value: `string "x"` is `string`. A number with a short
+/// unit (`"9gb"`, a size written wrong) can hold no secret and says what is wrong, so it stays.
+fn without_value(found: &str) -> String {
+    if let Some(text) = found
+        .strip_prefix("string \"")
+        .and_then(|t| t.strip_suffix('"'))
+        && is_quantity(text)
+    {
+        return found.to_string();
+    }
+    let kind = found.split(['"', '`']).next().unwrap_or_default().trim();
+    match kind {
+        "string" => "string",
+        "integer" => "integer",
+        "floating point" => "float",
+        "boolean" => "boolean",
+        "sequence" => "array",
+        "map" => "table",
+        "character" => "character",
+        "unit variant" | "newtype variant" => "a value of another form",
+        _ => "another value",
+    }
+    .to_string()
+}
+
+fn is_quantity(text: &str) -> bool {
+    let digits = text.len()
+        - text
+            .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')
+            .len();
+    let unit = &text[digits..];
+    (1..=8).contains(&digits)
+        && text.starts_with(|c: char| c.is_ascii_digit())
+        && unit.len() <= 3
+        && unit.chars().all(|c| c.is_ascii_alphabetic())
+}
+
 pub(crate) fn toml_error(file: &Path, text: &str, key: &str, e: &toml::de::Error) -> ConfigError {
     let (line, col) = match e.span() {
         Some(s) => {
@@ -121,17 +197,7 @@ pub(crate) fn toml_error(file: &Path, text: &str, key: &str, e: &toml::de::Error
         }
         None => (None, None),
     };
-    let (key, expected, mut found, hint) = humanize(key, e.message());
-    // Keys whose values are credentials (or name where one lives), in any case of the name.
-    let leaf = key.rsplit('.').next().unwrap_or(&key);
-    if secret_option(leaf) && !found.starts_with("unknown key") {
-        // INV-16: serde echoes the offending value ("integer `12345`"); for a secret keep the type only.
-        found = found
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_string();
-    }
+    let (key, expected, found, hint) = humanize(key, e.message());
     ConfigError {
         file: file.to_path_buf(),
         line,
@@ -190,9 +256,15 @@ fn humanize(key: &str, msg: &str) -> (String, String, String, Option<String>) {
         return (
             key.to_string(),
             type_name(expected),
-            found.to_string(),
+            without_value(found),
             None,
         );
+    }
+    if let Some(rest) = msg.strip_prefix("unknown variant `")
+        && let Some((_, expected)) = rest.rsplit_once(", expected ")
+    {
+        let found = "an unknown value".to_string();
+        return (key.to_string(), expected.to_string(), found, None);
     }
     if let Some(rest) = msg.strip_prefix("invalid value: ")
         && let Some((found, expected)) = rest.rsplit_once(", expected ")
@@ -200,7 +272,7 @@ fn humanize(key: &str, msg: &str) -> (String, String, String, Option<String>) {
         return (
             key.to_string(),
             expected.to_string(),
-            found.to_string(),
+            without_value(found),
             None,
         );
     }

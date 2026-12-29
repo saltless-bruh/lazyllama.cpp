@@ -56,9 +56,9 @@ pub fn add_profile(
     }
     let text = std::fs::read_to_string(path)
         .map_err(|e| refuse(path, "", "a readable config file", e.to_string()))?;
-    let doc: toml::Table = text
-        .parse()
-        .map_err(|e: toml::de::Error| refuse(path, "", "a TOML config file", e.to_string()))?;
+    let doc: toml::Table = text.parse().map_err(|e: toml::de::Error| {
+        refuse(path, "", "a TOML config file", e.message().to_string())
+    })?;
     if doc.get("schema_version").and_then(toml::Value::as_integer) != Some(2) {
         return Err(refuse(
             path,

@@ -35,7 +35,8 @@ pub async fn run(flag: Option<&Path>, json_out: bool) -> Exit {
     }
     // A v1 file prints as written, plus the v2 config it converts to in memory (nothing is
     // written; REQ-MIG-007/AC7). A v2 file prints as v2.
-    let in_memory_v2 = redacted(&loaded.config);
+    let mut in_memory_v2 = redacted(&loaded.config);
+    let unconfirmed = hide_unconfirmed(&loaded.config, &mut in_memory_v2).await;
     let (effective, migrated) = match loaded.version {
         SchemaVersion::V2 => (in_memory_v2, None),
         SchemaVersion::V1 => match v1_effective(&loaded.path, &env) {
@@ -53,6 +54,9 @@ pub async fn run(flag: Option<&Path>, json_out: bool) -> Exit {
         if let Some(v2) = migrated {
             out["v2"] = v2;
         }
+        if unconfirmed {
+            out["note"] = json!(UNCONFIRMED);
+        }
         outln(out);
         return Exit::Ok;
     }
@@ -61,6 +65,9 @@ pub async fn run(flag: Option<&Path>, json_out: bool) -> Exit {
         loaded.path.display(),
         loaded.source.label()
     ));
+    if unconfirmed {
+        outln(format!("# {UNCONFIRMED}"));
+    }
     match toml::to_string_pretty(&effective) {
         Ok(text) => super::output::out(&text),
         Err(e) => {
@@ -89,7 +96,9 @@ fn check_credential_flags(cfg: &ConfigV2, path: &Path) -> Result<(), Box<config:
                 path,
                 &format!("profiles.{id}.extra_args"),
                 &format!("a credential flag that {why}"),
-                extra_args::flag_name(flag).to_string(),
+                Some(extra_args::flag_name(flag))
+                    .filter(|f| extra_args::known_flag(f))
+                    .map_or_else(|| "a credential flag".to_string(), str::to_string),
             )));
         }
     }
@@ -239,6 +248,45 @@ fn redacted(cfg: &ConfigV2) -> Value {
         }
     }
     drop_nulls(serde_json::to_value(&clean).unwrap_or(Value::Null))
+}
+
+const UNCONFIRMED: &str = "a value after an extra_args flag that LazyLlama cannot confirm \
+     (no help of its runtime lists it) is hidden";
+
+/// A flag that neither the runtime's help nor LazyLlama knows can be a mistyped credential
+/// flag: what follows it is hidden. `true` when something was.
+async fn hide_unconfirmed(cfg: &ConfigV2, shown: &mut Value) -> bool {
+    let mut hidden = false;
+    for (id, p) in &cfg.profiles {
+        let args = extra_args::split(&p.extra_args, None);
+        let unknown = |f: &str| extra_args::is_flag(f) && !extra_args::known_flag(f);
+        if !args.iter().any(|a| unknown(a.flag)) {
+            continue;
+        }
+        let help = probed(cfg, &p.runtime).await.ok();
+        let confirmed = |f: &str| !unknown(f) || help.as_ref().is_some_and(|c| c.is_live(f));
+        let Some(list) = shown["profiles"][id]["extra_args"].as_array_mut() else {
+            continue;
+        };
+        // `shown` keeps one token for each token of the list
+        let mut at = 0;
+        for a in args {
+            if let Some(tokens) = list.get_mut(at..at + a.tokens.len())
+                && !confirmed(a.flag)
+                && a.value.is_some()
+            {
+                hidden = true;
+                if let [flag, value] = tokens {
+                    *value = json!(REDACTED);
+                    *flag = json!(a.flag);
+                } else {
+                    tokens[0] = json!(format!("{}={REDACTED}", a.flag));
+                }
+            }
+            at += a.tokens.len();
+        }
+    }
+    hidden
 }
 
 fn drop_nulls(v: Value) -> Value {

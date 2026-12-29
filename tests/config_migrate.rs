@@ -763,11 +763,11 @@ fn router_ini_problems_are_errors_that_name_the_line() {
             "ctx-size",
             4,
         ),
-        ("[A]\nmodel = /m/a.gguf\njust-a-word\n", "just-a-word", 3),
+        ("[A]\nmodel = /m/a.gguf\njust-a-word\n", "key = value", 3),
         ("[A]\nmodel = /m/a.gguf\n[A]\nmodel = /m/a.gguf\n", "A", 3),
         ("[bad name]\nmodel = /m/a.gguf\n", "bad name", 1),
         ("[A]\nctx-size = 1\n", "model", 1),
-        ("[A\nmodel = /m/a.gguf\n", "[A", 1),
+        ("[A\nmodel = /m/a.gguf\n", "section header", 1),
         ("[A]\nmodel = /m/a.gguf\nctx-size = 12x\n", "ctx-size", 3),
     ];
     for (ini, needle, line) in cases {
@@ -1035,7 +1035,7 @@ fn a_router_ini_the_reader_cannot_parse_is_a_warning_on_load_and_an_error_on_mig
         loaded
             .notes
             .iter()
-            .any(|n| n.contains("router.ini") && n.contains("just-a-word")),
+            .any(|n| n.contains("router.ini") && n.contains("key = value")),
         "{:?}",
         loaded.notes
     );
@@ -1489,4 +1489,37 @@ fn a_secret_in_the_router_ini_is_named_where_it_stands() {
         assert!(e.line.is_some() && !said.contains("PLANTED"), "{said}");
         assert_eq!(site.snapshot(), snap, "{said}");
     }
+}
+
+/// Verifies: REQ-CFG-006/AC1, REQ-SEC-006/AC1
+///
+/// The diagnostics of a v1 file and of its router INI repeat no value either.
+#[test]
+fn a_v1_diagnostic_repeats_no_value() {
+    for config in [
+        "port = \"ZZPLANTED\"\n",
+        "router_base = \"ftp://ZZPLANTED\"\n",
+        "[profiles.a]\nmodel = \"m\"\nest_vram_gb = \"ZZPLANTED\"\n",
+        "host = \"ZZPLANTED\"\n",
+    ] {
+        let e = lazyllama::config::parse(config, Path::new("/cfg/config.toml"), ENV)
+            .map(|c| to_v2_of(&c))
+            .and_then(|r| r);
+        let e = e.expect_err(config);
+        assert!(!format!("{e} {e:?}").contains("PLANTED"), "{config}: {e}");
+    }
+    for ini in [
+        "ZZPLANTED\n",
+        "[B\nZZPLANTED\n",
+        "[ZZPLANTED\n",
+        "[B]\nmodel = $ZZPLANTED\n",
+        "[B]\nmodel = /m\n--hf ZZPLANTED = 1\n",
+    ] {
+        let e = to_v2("", Some(ini)).map(drop).expect_err(ini);
+        assert!(!format!("{e} {e:?}").contains("PLANTED"), "{ini:?}: {e}");
+    }
+}
+
+fn to_v2_of(c: &ConfigV1) -> Result<(), ConfigError> {
+    migrate::to_v2(c, Path::new("/cfg/config.toml"), None).map(drop)
 }
