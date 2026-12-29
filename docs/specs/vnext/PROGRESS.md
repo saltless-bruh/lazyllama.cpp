@@ -152,3 +152,4 @@ One line per completed task (Appendix A format): `date · task · sha · DONE|BL
 2026-12-29 · P4 · T4.4 · (this commit) · DONE · gate verification G4-fix-1 item 27: the runtime fingerprint is part of the resolved profile and of resolved_hash (REQ-PROF-009/AC1)
 2026-12-29 · P3 · T3.8 · (this commit) · DONE · gate verification G4-fix-1 item 28: the startup budget test measures from the spawn of the daemon (REQ-NFR-004/AC1)
 2026-12-29 · P3 · T3.8 · (this commit) · DONE · gate verification G4-fix-1 item 29: the host scan before the daemon binds reads the CPU list and total RAM only (REQ-NFR-004/AC1)
+2026-12-29 · P4 · T4.4 · (this commit) · DONE · gate verification G4-fix-1 item 30: review round 6 (an unknown key says no value; the first apply after a rebuild restarts and records the new build; plural credential names; an unreadable INI line)

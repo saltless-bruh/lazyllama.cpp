@@ -5,10 +5,12 @@ use super::backend::StartError;
 use super::capability::CapabilitySet;
 use super::facts::RuntimeFacts;
 use super::fingerprint::Fingerprint;
-use super::instances::Instances;
+use super::instances::{Instances, ResidentUnit};
 use super::on_request::start_profile;
+use super::resolved::ResolvedProfile;
 use super::switch::{Change, SwitchError, Target, plan};
 use super::validate::ServeMode;
+use crate::config::ConfigV2;
 use std::sync::Arc;
 use tokio::sync::watch;
 
@@ -98,17 +100,36 @@ async fn holder_of(
     Ok((caps, build))
 }
 
-/// The configured build of `runtime`, when it is another one than the live process's.
-async fn rebuilt(i: &Arc<Instances>, runtime: &str) -> Option<RuntimeFacts> {
-    i.live(runtime)?;
+/// The configured build of `runtime`, when only a new process can give `id` what an apply
+/// promises (REQ-PROF-009/AC1). A rebuild in place always needs one. Where the config names
+/// another build, a changed value of the applied profile still reloads the model in the live
+/// process (REQ-PROF-003/AC1); `applied` is the hash of `id` there, `change` what the values ask.
+pub(super) async fn new_build(
+    i: &Instances,
+    runtime: &str,
+    applied: Option<&str>,
+    change: Change,
+) -> Option<RuntimeFacts> {
+    let live = i.live(runtime)?;
     // cached while the server file is unchanged: no probe of its own then
     let now = i.runtime_facts(runtime).await.ok()?;
-    i.build_moved(runtime, &now).then_some(now)
+    let cfg = i.config();
+    let in_place = cfg
+        .runtimes
+        .get(runtime)
+        .is_some_and(|d| d.server == live.executable);
+    let due = in_place || applied.is_none() || change == Change::None;
+    (due && i.build_moved(runtime, &now)).then_some(now)
 }
 
 /// Plan `profile apply <id>`: validate against the profile's runtime, resolve it, compare it
 /// with what the process holds.
 pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, SwitchError> {
+    planned(i, id, true).await
+}
+
+/// `by_operator`: a client's request never restarts for a new build alone.
+async fn planned(i: &Arc<Instances>, id: &str, by_operator: bool) -> Result<Prepared, SwitchError> {
     let stop = i.stop_signal();
     let cfg = i.config();
     let p = cfg
@@ -117,52 +138,77 @@ pub async fn prepare_profile(i: &Arc<Instances>, id: &str) -> Result<Prepared, S
         .ok_or_else(|| SwitchError::UnknownProfile(id.to_string()))?;
     let current = i.current_unit().await;
     let (caps, build) = holder_of(i, &p.runtime, id).await?;
+    let mut judged = judge(i, &cfg, id, &caps, build.as_ref())?;
+    let applied = i.applied().await;
+    let hash = applied
+        .as_ref()
+        .filter(|(profile, _)| profile == id)
+        .map(|(_, h)| h.as_str());
+    let mut change = match &current {
+        None => Change::RestartProcess,
+        Some(c) => plan(c, &judged.resolved, hash),
+    };
+    if by_operator && new_build(i, &p.runtime, hash, change).await.is_some() {
+        change = Change::RestartProcess;
+    }
+    // applied, but the router may hold another model by now (a proxy request loads one)
+    if change == Change::None && judged.router && !i.model_ready(id).await {
+        change = Change::ReloadModel;
+    }
+    if change == Change::ReloadModel && !judged.router {
+        // A single-model server has its model on the command line: only a restart changes it.
+        change = Change::RestartProcess;
+    }
+    // a new process is the configured build: judged and recorded as that one
+    if change == Change::RestartProcess
+        && let Ok(now) = i.runtime_facts(&p.runtime).await
+    {
+        judged = judge(i, &cfg, id, &now.caps, Some(&now.fingerprint))?;
+    }
+    let resolved_hash = judged.resolved.resolved_hash;
+    let load = judged.router.then(|| (id.to_string(), resolved_hash));
+    Ok(Prepared {
+        request: Request::Profile(id.to_string()),
+        stop,
+        change,
+        target: Target {
+            unit: judged.unit,
+            load,
+        },
+    })
+}
+
+/// A profile checked and resolved for one build of its runtime.
+struct Judged {
+    router: bool,
+    unit: ResidentUnit,
+    resolved: ResolvedProfile,
+}
+
+fn judge(
+    i: &Instances,
+    cfg: &ConfigV2,
+    id: &str,
+    caps: &CapabilitySet,
+    build: Option<&Fingerprint>,
+) -> Result<Judged, SwitchError> {
+    let p = cfg
+        .profiles
+        .get(id)
+        .ok_or_else(|| SwitchError::UnknownProfile(id.to_string()))?;
     let router = caps.has("native_router");
     if router && i.main_cfg.router_ini.is_some() {
         return Err(SwitchError::OperatorPreset);
     }
     let backend = i.backend_of(&p.runtime).map_err(refuse)?;
-    backend.validate_profile(p, cfg.runtimes.get(&p.runtime), &caps, mode(router))?;
+    backend.validate_profile(p, cfg.runtimes.get(&p.runtime), caps, mode(router))?;
     let unit = i.unit_for(&p.runtime, Some(id)).map_err(refuse)?;
-    i.preflight_unit(&unit, &caps).map_err(refuse)?;
-    let mut resolved = i.resolve_with(id, &caps, build.as_ref())?;
-    let applied = i.applied().await;
-    let mut change = match &current {
-        None => Change::RestartProcess,
-        Some(c) => {
-            let hash = applied
-                .as_ref()
-                .filter(|(profile, _)| profile == id)
-                .map(|(_, h)| h.as_str());
-            plan(c, &resolved, hash)
-        }
-    };
-    // Nothing but the build differs (REQ-PROF-009/AC1): only a new process can hold that, and it
-    // is judged as the new build. A change of the profile itself reloads the model in the live
-    // process, as before (REQ-PROF-003/AC1).
-    if change == Change::None
-        && let Some(now) = rebuilt(i, &p.runtime).await
-    {
-        let mode = mode(now.caps.has("native_router"));
-        backend.validate_profile(p, cfg.runtimes.get(&p.runtime), &now.caps, mode)?;
-        resolved = i.resolve_with(id, &now.caps, Some(&now.fingerprint))?;
-        change = Change::RestartProcess;
-    }
-    // applied, but the router may hold another model by now (a proxy request loads one)
-    if change == Change::None && router && !i.model_ready(id).await {
-        change = Change::ReloadModel;
-    }
-    if change == Change::ReloadModel && !router {
-        // A single-model server has its model on the command line: only a restart changes it.
-        change = Change::RestartProcess;
-    }
-    let resolved_hash = resolved.resolved_hash.clone();
-    let load = router.then(|| (id.to_string(), resolved_hash));
-    Ok(Prepared {
-        request: Request::Profile(id.to_string()),
-        stop,
-        change,
-        target: Target { unit, load },
+    i.preflight_unit(&unit, caps).map_err(refuse)?;
+    let resolved = i.resolve_with(id, caps, build)?;
+    Ok(Judged {
+        router,
+        unit,
+        resolved,
     })
 }
 
@@ -174,7 +220,7 @@ pub(super) async fn prepare_for_request(
 ) -> Result<Prepared, SwitchError> {
     // here too, not only before the wait: a reload may have moved the profile meanwhile
     i.refuse_other_runtime(id).await?;
-    let mut prepared = prepare_profile(i, id).await?;
+    let mut prepared = planned(i, id, false).await?;
     prepared.request = Request::Client(id.to_string());
     prepared.target.load = None;
     Ok(prepared)

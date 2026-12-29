@@ -25,14 +25,15 @@ fn harmless(value: &str) -> bool {
             .any(|w| v.eq_ignore_ascii_case(w))
 }
 
-/// Is `name` a count of tokens and no credential: a flag, a llama.cpp variable, a preset key,
-/// or a name with `max` or `min`? `lower` is `name` in lower case with `-` for `_`.
-fn token_count(name: &str, lower: &str) -> bool {
-    lower.ends_with("tokens")
-        && (name.starts_with('-')
-            || name.contains('-')
-            || lower.starts_with("llama")
-            || lower.split('-').any(|w| matches!(w, "max" | "min")))
+/// Is `name` a credential's by plural words alone (`n-tokens`, `API_KEYS`)? With a number as
+/// its value such a name is a count. `lower` is `name` in lower case with `-` for `_`.
+fn only_plural(lower: &str) -> bool {
+    let plural = |w: &str| {
+        w.trim_end_matches(|c: char| c.is_ascii_digit())
+            .ends_with('s')
+    };
+    let mut words = lower.split('-').filter(|w| credential_word(w)).peekable();
+    words.peek().is_some() && words.all(plural)
 }
 
 /// A URL anywhere in `value` with a credential: a user part (`http://token@host`,
@@ -148,7 +149,8 @@ pub(crate) fn literal(name: &str, value: &str) -> bool {
     let names_a_file = ["-file", "-path", "-dir"]
         .iter()
         .any(|end| lower.ends_with(end));
-    !names_a_file && !token_count(name, &lower) && credential_name(name) && !harmless(value)
+    let count = value.trim().parse::<f64>().is_ok() && only_plural(&lower);
+    !names_a_file && !count && credential_name(name) && !harmless(value)
 }
 
 /// The place of the first literal secret of `extra_args`: what to call it, never its text.

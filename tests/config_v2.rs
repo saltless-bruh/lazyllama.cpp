@@ -851,7 +851,6 @@ fn a_number_as_a_credential_is_a_literal_secret() {
         ("preset_globals", r#"{ api-key = "12345678" }"#),
         ("extra_args", r#"["--api-key", "12345678"]"#),
         ("extra_args", r#"["--hf-token=1.5e3"]"#),
-        ("env", r#"{ API_TOKENS = "12345678" }"#),
         (
             "extra_args",
             r#"["--model-url", "https://h/m.gguf?token=12345678"]"#,
@@ -864,6 +863,100 @@ fn a_number_as_a_credential_is_a_literal_secret() {
             "{line}: {said}"
         );
     }
+}
+
+/// Verifies: REQ-SEC-003/AC3
+///
+/// A plural name holds credentials when its value is text.
+#[test]
+fn a_plural_credential_name_with_a_text_is_a_literal_secret() {
+    for (table, name) in [
+        ("preset_globals", "hf-tokens"),
+        ("preset_globals", "api-tokens"),
+        ("env", "API_KEYS"),
+        ("env", "CLIENT_SECRETS"),
+        ("env", "DB_PASSWORDS"),
+        ("env", "MAX_TOKENS"),
+        ("env", "LLAMA_ARG_AUTH_TOKENS"),
+    ] {
+        let line = format!("{{ {name} = \"{PLANTED}\" }}");
+        let e = parse(&with_table(table, &line)).map(drop).expect_err(name);
+        assert!(!e.to_string().contains(PLANTED), "{e}");
+    }
+    for (table, line) in [
+        (
+            "env",
+            r#"{ MAX_TOKENS = "1024", API_KEYS = "3", N_SECRETS = "2" }"#,
+        ),
+        ("preset_globals", r#"{ n-tokens = "5", passwords = "0" }"#),
+    ] {
+        parse(&with_table(table, line)).unwrap_or_else(|e| panic!("{line}: {e}"));
+    }
+}
+
+/// Verifies: REQ-SEC-006/AC1, REQ-CFG-003/AC2, REQ-CFG-004/AC2
+///
+/// An unknown key can be a mistyped place of secrets: its value is not said, its near name is.
+#[test]
+fn an_unknown_key_says_no_value() {
+    let helper =
+        "[helpers.h]\nrole = \"embedding\"\nruntime = \"rt\"\nmodel = \"/h\"\nport = 9001\n";
+    for (text, near) in [
+        (
+            profile_line(r#"proces_env = "HF_TOKEN=ZZPLANTED""#),
+            Some("process_env"),
+        ),
+        (
+            profile_line(r#"extra_arg = "ZZPLANTED""#),
+            Some("extra_args"),
+        ),
+        (
+            profile_line(r#"extra_arg = ["ZZPLANTED"]"#),
+            Some("extra_args"),
+        ),
+        (profile_line(r#"ctx_siz = "ZZPLANTED""#), Some("ctx_size")),
+        (profile_line(r#"hf = "ZZPLANTED""#), None),
+        (runtime_line(r#"evn = "HF_TOKEN=ZZPLANTED""#), Some("env")),
+        (
+            format!("{BASE}\n{helper}proces_env = \"ZZPLANTED\"\n"),
+            Some("process_env"),
+        ),
+        (daemon_line(r#"prot = "ZZPLANTED""#), Some("port")),
+        (format!("proces_env = \"ZZPLANTED\"\n{BASE}"), None),
+    ] {
+        let e = parse(&text).map(drop).expect_err(&text);
+        let said = format!("{e} {e:?}");
+        assert!(!said.contains("PLANTED"), "{said}");
+        assert!(e.line.is_some() && e.col.is_some(), "{e}");
+        if let Some(near) = near {
+            let hint = e.hint.clone().unwrap_or_default();
+            assert!(hint.contains(&format!("`{near}`")), "{near}: {e}");
+        }
+    }
+    let e = parse(&profile_line(r#"proces_env = "ZZPLANTED""#))
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(e.found, "string (value not shown)", "{e}");
+
+    // v1, and a file of profiles/
+    let v1 = "[profiles.a]\nmodel = \"m\"\nproces_env = \"ZZPLANTED\"\n";
+    let e = lazyllama::config::parse(v1, Path::new("/cfg/config.toml"), &|_| None)
+        .map(drop)
+        .unwrap_err();
+    assert!(!format!("{e} {e:?}").contains("PLANTED"), "{e}");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("profiles")).unwrap();
+    std::fs::write(
+        dir.path().join("profiles/F.toml"),
+        "runtime = \"rt\"\nmodel = \"/m\"\nproces_env = \"ZZPLANTED\"\n",
+    )
+    .unwrap();
+    let path = write(dir.path(), "config.toml", BASE);
+    let e = lazyllama::config::load(Some(&path), &|_| None)
+        .map(drop)
+        .unwrap_err();
+    assert!(!format!("{e} {e:?}").contains("PLANTED"), "{e}");
+    assert!(e.key.ends_with("proces_env"), "{e}");
 }
 
 /// Verifies: REQ-SEC-003/AC3

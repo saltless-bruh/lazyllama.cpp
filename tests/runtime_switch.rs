@@ -3141,13 +3141,7 @@ async fn another_binary_under_the_same_profile_is_a_change() {
         "{before}"
     );
 
-    // a rebuild replaces the file; the running process keeps its own bytes
-    let rebuilt = w.server1.with_extension("new");
-    let mut bytes = std::fs::read(&w.server1).unwrap();
-    bytes.extend_from_slice(b"rebuilt");
-    std::fs::copy(&w.server1, &rebuilt).unwrap();
-    std::fs::write(&rebuilt, bytes).unwrap();
-    std::fs::rename(&rebuilt, &w.server1).unwrap();
+    w.rebuild();
 
     let after = shown();
     assert_eq!(
@@ -3162,4 +3156,72 @@ async fn another_binary_under_the_same_profile_is_a_change() {
     w.healthy().await;
     assert_eq!(w.starts1(), 2, "{}", w.d.log());
     assert_eq!(apply()["change"], "none");
+}
+
+impl World {
+    /// A rebuild of `r1` replaces its file; the running process keeps its own bytes.
+    fn rebuild(&self) {
+        let new = self.server1.with_extension("new");
+        let mut bytes = std::fs::read(&self.server1).unwrap();
+        bytes.extend_from_slice(b"rebuilt");
+        std::fs::copy(&self.server1, &new).unwrap();
+        std::fs::write(&new, bytes).unwrap();
+        std::fs::rename(&new, &self.server1).unwrap();
+    }
+
+    fn change_of(&self, profile: &str) -> Value {
+        let v = out_json(&self.cli(&["profile", "apply", profile, "--json"]));
+        v["change"].clone()
+    }
+}
+
+/// Verifies: REQ-PROF-009/AC1
+///
+/// The first apply after a rebuild restarts the runtime, also of a profile that nothing applied,
+/// and what it records is of the new build.
+#[tokio::test]
+async fn the_first_apply_after_a_rebuild_restarts() {
+    let w = world("").await;
+    w.rebuild();
+    assert_eq!(w.change_of("M1"), "restart_process", "{}", w.d.log());
+    w.healthy().await;
+    assert_eq!(w.starts1(), 2, "{}", w.d.log());
+    assert_eq!(w.change_of("M1"), "none", "{}", w.d.log());
+
+    // another profile is applied, then this one after a rebuild
+    assert_eq!(w.change_of("M2"), "reload_model");
+    w.rebuild();
+    assert_eq!(w.change_of("M1"), "restart_process", "{}", w.d.log());
+    w.healthy().await;
+    assert_eq!(w.change_of("M1"), "none", "{}", w.d.log());
+}
+
+/// Verifies: REQ-PROF-009/AC1, REQ-PROF-003/AC1
+///
+/// A restart for another reason records the build of the new process too.
+#[tokio::test]
+async fn a_restart_after_a_rebuild_records_the_new_build() {
+    let w = world("").await;
+    assert_eq!(w.change_of("M1"), "reload_model");
+    w.rebuild();
+    assert_eq!(w.change_of("E1"), "restart_process", "{}", w.d.log());
+    w.healthy().await;
+    assert_eq!(w.change_of("E1"), "none", "{}", w.d.log());
+}
+
+/// Verifies: REQ-PROF-009/AC1
+///
+/// A rebuild in place wins over a changed model value: the old process cannot run the new
+/// build. A tuner change says so before it is made.
+#[tokio::test]
+async fn a_rebuild_with_a_changed_value_restarts() {
+    let w = world("").await;
+    assert_eq!(w.change_of("M1"), "reload_model");
+    w.rebuild();
+    let text = std::fs::read_to_string(w.d.config_path()).unwrap();
+    let changed = text.replacen("ctx_size = 4096", "ctx_size = 1024", 1);
+    assert_ne!(text, changed);
+    std::fs::write(w.d.config_path(), changed).unwrap();
+    assert!(w.cli(&["config", "reload"]).status.success());
+    assert_eq!(w.change_of("M1"), "restart_process", "{}", w.d.log());
 }

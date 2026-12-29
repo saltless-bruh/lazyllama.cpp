@@ -19,6 +19,7 @@ mod migrate_profiles;
 mod migrate_write;
 pub mod param_write;
 mod profile_files;
+mod profile_params;
 pub mod profile_write;
 pub mod promote_write;
 pub mod reload;

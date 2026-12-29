@@ -9,7 +9,7 @@ use super::preset_listing::section_of;
 use super::resolved::resolve_profile_with;
 use super::router::{UnitState, parse_models};
 use super::switch::{Change, SwitchError, failed, plan};
-use super::switch_target::{caps_for, refuse};
+use super::switch_target::{caps_for, new_build, refuse};
 use crate::config::ConfigV2;
 use std::sync::Arc;
 use std::time::Duration;
@@ -101,7 +101,15 @@ impl Instances {
             .as_ref()
             .filter(|(profile, _)| profile == id)
             .map(|(_, h)| h.as_str());
-        Ok(match plan(&current, &resolved, hash) {
+        let mut change = plan(&current, &resolved, hash);
+        // said as `profile apply` will do it
+        if new_build(self, &current.runtime, hash, change)
+            .await
+            .is_some()
+        {
+            change = Change::RestartProcess;
+        }
+        Ok(match change {
             Change::ReloadModel if !caps.has("native_router") => Change::RestartProcess,
             change => change,
         })

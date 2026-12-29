@@ -16,6 +16,11 @@ All notable changes to this project are documented here. The format follows
   the running process, `profile apply` restarts the runtime.
 - The daemon answers sooner after its start: the scan of the host before it listens no longer
   reads every process.
+- An unknown key of a profile no longer shows its value, and an unreadable line of the router INI
+  is named by its number. A plural credential name (`api-tokens`, `API_KEYS`) with a text value
+  is a literal secret.
+- The first `profile apply` after a rebuild of the runtime restarts it, also when nothing was
+  applied before, and records the new build.
 - A config diagnostic no longer repeats a value that can be a secret (by its place or its
   form): it gives the type. Such a message could show a secret in the log and in `/v1/status`.
   An error of meaning (a range, a reference, a profile param) now names its line and column.

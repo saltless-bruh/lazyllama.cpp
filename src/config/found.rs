@@ -61,6 +61,21 @@ pub(super) fn value(key: &str, value: &toml::Value) -> String {
     unless_secret(key, &raw, kind, said)
 }
 
+/// The type of a value alone: for a key that nobody knows, which can be a mistyped place of
+/// secrets.
+pub(super) fn hidden(value: &toml::Value) -> String {
+    let kind = match value {
+        toml::Value::String(_) => "string",
+        toml::Value::Integer(_) => "integer",
+        toml::Value::Float(_) => "float",
+        toml::Value::Boolean(_) => "boolean",
+        toml::Value::Datetime(_) => "date",
+        toml::Value::Array(_) => "array",
+        toml::Value::Table(_) => "table",
+    };
+    format!("{kind} {HIDDEN}")
+}
+
 /// serde's own words for what it found: `string "x"`, ``integer `5` ``, `sequence`, `map`.
 pub(super) fn serde(key: &str, found: &str) -> String {
     let start = found.find(['"', '`']);

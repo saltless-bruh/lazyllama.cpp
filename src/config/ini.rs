@@ -1,6 +1,5 @@
 //! The router preset INI (`[*]` globals and one section per model), parsed strictly: a line the
 //! router would read differently from us is an error that names it (INV-10), never skipped.
-use super::secret_literal::credential_form;
 use super::validation::ConfigError;
 use std::path::Path;
 
@@ -61,24 +60,9 @@ pub(crate) fn secret_option(name: &str) -> bool {
     secret_key(name) || SECRET_SHORT_FORMS.contains(&name.trim_start_matches('-'))
 }
 
-/// A line for a diagnostic: the first word, which names the key, and never the rest when that
-/// word is secret-bearing. A line that names no secret is echoed whole, minus any value that
-/// follows `=` (the key and the line number find it).
-fn describe_line(line: &str) -> String {
-    let first = line
-        .split(|c: char| c.is_whitespace() || c == '=')
-        .next()
-        .unwrap_or_default();
-    if secret_option(first) || secret_key(line) {
-        return format!("{first} <value not shown>");
-    }
-    if credential_form(line) {
-        return "a line (not shown)".to_string();
-    }
-    match line.split_once('=') {
-        Some((k, _)) => format!("{} = <value not shown>", k.trim()),
-        None => format!("{line:?}"),
-    }
+/// A line that cannot be read can hold anything: its number names it, its text is not said.
+fn unreadable(file: &Path, line: usize, expected: &str) -> ConfigError {
+    ini_error(file, line, "", expected, "a line (not shown)")
 }
 
 /// A value ends at ` ;` or a tab and `;`: the trailing-comment form the operator's file uses.
@@ -92,7 +76,6 @@ fn header(
     ini: &mut Ini,
     seen_globals: &mut Option<usize>,
     rest: &str,
-    line: &str,
     line_no: usize,
     file: &Path,
 ) -> Result<Option<usize>, ConfigError> {
@@ -101,13 +84,7 @@ fn header(
         .map(str::trim)
         .filter(|n| !n.is_empty());
     let Some(name) = name else {
-        return Err(ini_error(
-            file,
-            line_no,
-            &describe_line(line),
-            "a section header like [name]",
-            describe_line(line),
-        ));
+        return Err(unreadable(file, line_no, "a section header like [name]"));
     };
     if name == "*" {
         if let Some(first) = *seen_globals {
@@ -151,34 +128,16 @@ pub(crate) fn parse(text: &str, file: &Path) -> Result<Ini, ConfigError> {
             continue;
         }
         if let Some(rest) = line.strip_prefix('[') {
-            current = Some(header(
-                &mut ini,
-                &mut seen_globals,
-                rest,
-                line,
-                line_no,
-                file,
-            )?);
+            current = Some(header(&mut ini, &mut seen_globals, rest, line_no, file)?);
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
-            return Err(ini_error(
-                file,
-                line_no,
-                &describe_line(line),
-                "`key = value`",
-                describe_line(line),
-            ));
+            return Err(unreadable(file, line_no, "`key = value`"));
         };
         let key = k.trim();
         if key.is_empty() || key.starts_with('-') || key.contains(char::is_whitespace) {
-            return Err(ini_error(
-                file,
-                line_no,
-                &describe_line(key),
-                "a key without spaces and without a leading dash",
-                describe_line(key),
-            ));
+            let expected = "a key without spaces and without a leading dash";
+            return Err(unreadable(file, line_no, expected));
         }
         let entry = IniKey {
             key: key.to_string(),
@@ -192,7 +151,7 @@ pub(crate) fn parse(text: &str, file: &Path) -> Result<Ini, ConfigError> {
                     line_no,
                     key,
                     "a [section] header before the first key",
-                    describe_line(line),
+                    format!("`{key} = <value not shown>`"),
                 ));
             }
             Some(None) => &mut ini.globals,

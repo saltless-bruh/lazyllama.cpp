@@ -83,7 +83,8 @@ not shown, only its type, where it can be a secret:
   `key=` query value, `user:password@host`, an `Authorization` or `Bearer` line, or a credential
   flag with its value.
 
-A syntax error shows no source line. An error in a file of `profiles/` names no line.
+An unknown key of a profile gives only the type, with the known key that is near. A line of the
+router INI that cannot be read is named by its number. A syntax error shows no source line. An error in a file of `profiles/` names no line.
 `config check` prints the value after an `extra_args` flag only when the runtime's help or
 LazyLlama knows the flag.
 
@@ -98,7 +99,8 @@ This also holds for the tables that reach a runtime:
 of a credential option in any spelling (`--api-key`, `--hf-token`, `-hft`), of a variable or a
 preset key with a credential word in its name (a word that, without digits behind it, ends in
 `key`, `token`, `secret`, `password`, `passwd`, `bearer` or `authorization`, or contains
-`secretkey`: `HF_TOKEN`, `LLAMA_API_KEY`, `TS_AUTHKEY`, `API_KEY2`), a
+`secretkey`: `HF_TOKEN`, `LLAMA_API_KEY`, `TS_AUTHKEY`, `API_KEY2`; a number under a plural
+name such as `MAX_TOKENS` or `n-tokens` is a count), a
 URL with a user part or with a `token=` or `key=` query value, `user:password@host` of a proxy,
 or a header with `Authorization` or `Bearer`. A file or a directory can be named
 (`--api-key-file`, `--ssl-key-file`, `*_FILE`, `*_PATH`, `*_DIR`), and an empty value or a switch is

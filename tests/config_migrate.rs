@@ -763,11 +763,11 @@ fn router_ini_problems_are_errors_that_name_the_line() {
             "ctx-size",
             4,
         ),
-        ("[A]\nmodel = /m/a.gguf\njust-a-word\n", "just-a-word", 3),
+        ("[A]\nmodel = /m/a.gguf\njust-a-word\n", "key = value", 3),
         ("[A]\nmodel = /m/a.gguf\n[A]\nmodel = /m/a.gguf\n", "A", 3),
         ("[bad name]\nmodel = /m/a.gguf\n", "bad name", 1),
         ("[A]\nctx-size = 1\n", "model", 1),
-        ("[A\nmodel = /m/a.gguf\n", "[A", 1),
+        ("[A\nmodel = /m/a.gguf\n", "section header", 1),
         ("[A]\nmodel = /m/a.gguf\nctx-size = 12x\n", "ctx-size", 3),
     ];
     for (ini, needle, line) in cases {
@@ -1035,7 +1035,7 @@ fn a_router_ini_the_reader_cannot_parse_is_a_warning_on_load_and_an_error_on_mig
         loaded
             .notes
             .iter()
-            .any(|n| n.contains("router.ini") && n.contains("just-a-word")),
+            .any(|n| n.contains("router.ini") && n.contains("key = value")),
         "{:?}",
         loaded.notes
     );
@@ -1186,12 +1186,9 @@ fn ini_diagnostics_never_echo_a_value() {
         let e = site.migrate().unwrap_err();
         assert!(!format!("{e} {e:?}").contains(TOKEN), "{name}: {e}");
     }
-    // The key name is still there to find the line.
+    // A line that cannot be read is found by its number.
     let e = to_v2("control_port = 8765\n", Some(&secret_ini_cases()[0].1)).unwrap_err();
-    assert!(
-        e.to_string().contains("api-key") && e.line == Some(3),
-        "{e}"
-    );
+    assert_eq!(e.line, Some(3), "{e}");
     let e = to_v2("control_port = 8765\n", Some(&secret_ini_cases()[2].1)).unwrap_err();
     assert!(e.to_string().contains("no-jinja"), "{e}");
 }
@@ -1539,6 +1536,25 @@ fn a_v1_diagnostic_hides_a_value_that_can_be_a_secret() {
     ] {
         let e = to_v2("", Some(ini)).map(drop).expect_err(ini);
         assert!(!format!("{e} {e:?}").contains("PLANTED"), "{ini:?}: {e}");
+    }
+}
+
+/// Verifies: REQ-SEC-006/AC1
+///
+/// A line of the router INI that cannot be read is named by its number only.
+#[test]
+fn an_unreadable_ini_line_is_named_by_its_number_only() {
+    for bad in [
+        "ZZPLANTED",
+        "passwd ZZPLANTED",
+        "[ZZPLANTED",
+        "ZZPLANTED word = 1",
+        "-ZZPLANTED = 1",
+    ] {
+        let ini = format!("[B]\nmodel = /m\n{bad}\n");
+        let e = to_v2("", Some(&ini)).map(drop).expect_err(bad);
+        assert!(!format!("{e} {e:?}").contains("PLANTED"), "{bad}: {e}");
+        assert_eq!(e.line, Some(3), "{bad}: {e}");
     }
 }
 
