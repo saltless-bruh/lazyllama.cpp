@@ -3,6 +3,7 @@
 use super::super::admin::AdminCtx;
 use super::super::{reload, token};
 use super::managed;
+use super::unstopped_since;
 use crate::config::promote_write::{self, PromoteWriteError};
 use crate::error::{ApiError, ErrorCode};
 use crate::runtime::channels::{self, ChooseError, Chosen, PromoteRefusal};
@@ -15,6 +16,7 @@ use axum::{Json, routing::post};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use tokio::sync::watch;
 
 pub(super) fn routes() -> axum::Router<Arc<AdminCtx>> {
     axum::Router::new()
@@ -40,6 +42,9 @@ fn choose_error(e: ChooseError) -> ApiError {
 #[derive(Debug, Deserialize)]
 struct ValidateBody {
     runtime: String,
+    /// Of the preview that this change carries out (CR-24).
+    #[serde(default)]
+    stop_mark: Option<String>,
     #[serde(default)]
     force: bool,
     #[serde(default)]
@@ -65,7 +70,13 @@ async fn oracle(ctx: &AdminCtx, profile: &str) -> Result<(), ApiError> {
 }
 
 /// The job of one validation: its records, its own scratch directory and key.
-fn job(ctx: &AdminCtx, i: &Instances, b: ValidateBody, chosen: Chosen) -> std::io::Result<Job> {
+fn job(
+    ctx: &AdminCtx,
+    i: &Instances,
+    b: ValidateBody,
+    chosen: Chosen,
+    stop: watch::Receiver<u64>,
+) -> std::io::Result<Job> {
     let cfg = i.config();
     let scratch_dir = crate::storage::presets::state_dir(&env)
         .join("scratch")
@@ -78,6 +89,7 @@ fn job(ctx: &AdminCtx, i: &Instances, b: ValidateBody, chosen: Chosen) -> std::i
         runtime: b.runtime,
         chosen,
         force: b.force,
+        stop,
         records: crate::storage::records::dir(&cfg, &env),
         scratch_dir,
         key,
@@ -97,6 +109,7 @@ async fn validate(State(ctx): State<Arc<AdminCtx>>, Json(b): Json<ValidateBody>)
 
 async fn start_validation(ctx: &AdminCtx, b: ValidateBody) -> Result<Response, ApiError> {
     let i = managed(ctx).await?;
+    let then = i.stop_mark();
     let chosen = channels::choose(&i, &b.runtime)
         .await
         .map_err(choose_error)?;
@@ -120,10 +133,13 @@ async fn start_validation(ctx: &AdminCtx, b: ValidateBody) -> Result<Response, A
             "runtime": b.runtime,
             "profile": chosen.profile,
             "dry_run": true,
+            "stop_mark": then,
         }))
         .into_response());
     }
-    let job = job(ctx, &i, b, chosen).map_err(|e| {
+    let stop = i.stop_signal();
+    unstopped_since(&i, b.stop_mark.as_deref())?;
+    let job = job(ctx, &i, b, chosen, stop).map_err(|e| {
         ApiError::new(
             ErrorCode::Internal,
             format!("cannot prepare the validation: {e}"),

@@ -3,19 +3,15 @@
 //! that interrupts or delays requests (REQ-TUI-013). Changes are managed mode only: an
 //! external runtime belongs to systemd, so there `runtime list` only reports (design 6.5).
 mod channels;
+mod listing;
 mod tuner;
 mod tuner_check;
 mod tuner_view;
 
 use super::admin::AdminCtx;
-use crate::config::RuntimeDef;
 use crate::error::{ApiError, ErrorCode};
-use crate::runtime::capability::CapabilitySet;
-use crate::runtime::external::{External, configured, report};
-use crate::runtime::facts::RuntimeFacts;
-use crate::runtime::fingerprint::Fingerprint;
 use crate::runtime::instances::Instances;
-use crate::runtime::pinned::Pinned;
+use crate::runtime::stop_mark::STOPPED_MEANWHILE;
 use crate::runtime::switch::{SwitchError, SwitchReport, execute_then};
 use crate::runtime::switch_target::{Prepared, prepare_profile, prepare_runtime};
 use axum::extract::State;
@@ -54,7 +50,7 @@ pub(super) fn bind_runtime(
 
 pub fn routes() -> axum::Router<Arc<AdminCtx>> {
     axum::Router::new()
-        .route("/admin/runtimes", get(list))
+        .route("/admin/runtimes", get(listing::list))
         .route("/admin/requests", get(requests))
         .route("/admin/runtime/use", post(use_runtime))
         .route("/admin/profile/apply", post(apply))
@@ -67,6 +63,9 @@ pub fn routes() -> axum::Router<Arc<AdminCtx>> {
 #[derive(Debug, Deserialize)]
 struct UseBody {
     runtime: String,
+    /// Of the preview that this change carries out (CR-24).
+    #[serde(default)]
+    stop_mark: Option<String>,
     #[serde(default)]
     force: bool,
     #[serde(default)]
@@ -76,6 +75,9 @@ struct UseBody {
 #[derive(Debug, Deserialize)]
 struct ApplyBody {
     profile: String,
+    /// Of the preview that this change carries out (CR-24).
+    #[serde(default)]
+    stop_mark: Option<String>,
     #[serde(default)]
     force: bool,
     #[serde(default)]
@@ -97,6 +99,15 @@ pub(super) async fn managed(ctx: &AdminCtx) -> Result<Arc<Instances>, ApiError> 
     Ok(i)
 }
 
+/// Refuses a change whose preview or screen is older than a stop. The caller has its stop
+/// signal by now, so a later stop is not missed either.
+pub(super) fn unstopped_since(i: &Instances, mark: Option<&str>) -> Result<(), ApiError> {
+    if i.unstopped_since(mark) {
+        return Ok(());
+    }
+    Err(ApiError::new(ErrorCode::ProcessChanged, STOPPED_MEANWHILE))
+}
+
 pub(super) fn api_error(e: SwitchError) -> ApiError {
     e.into()
 }
@@ -104,146 +115,28 @@ pub(super) fn api_error(e: SwitchError) -> ApiError {
 /// `GET /admin/requests`: the main-runtime requests streaming and waiting now.
 async fn requests(State(ctx): State<Arc<AdminCtx>>) -> Response {
     // The proxy counts in both modes; without a control API the instances' counter is read.
-    if let Some(api) = &ctx.api {
-        return Json(api.request_counts()).into_response();
-    }
-    match managed(&ctx).await {
-        Ok(i) => Json(i.in_flight().counts()).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-fn fingerprint_json(f: &Fingerprint, caps: &CapabilitySet) -> Value {
-    json!({
-        "commit": f.commit.value,
-        "commit_source": f.commit.source,
-        "branch": f.branch.value,
-        "branch_source": f.branch.source,
-        "binary_sha256": f.server_sha256.value,
-        "binary_sha256_source": f.server_sha256.source,
-        "build": caps.build(),
-        "build_source": caps.build().map_or(
-            "the --version text has no version line of a known form",
-            |_| "the version line of --version",
-        ),
-        "cuda_version": f.cuda_version.value,
-        "cuda_source": f.cuda_version.source,
-    })
-}
-
-/// `GET /admin/runtimes`: each configured runtime with its probed capabilities and its
-/// fingerprint. A value that was not measured is `null` with its reason (INV-18).
-async fn list(State(ctx): State<Arc<AdminCtx>>) -> Response {
-    if let Some(external) = ctx.runtime.as_ref().and_then(|r| r.external_probe()) {
-        let mut v = list_external(&external).await;
-        v["health"] = json!(health(&ctx));
-        return Json(v).into_response();
-    }
-    let i = match managed(&ctx).await {
-        Ok(i) => i,
-        Err(e) => return e.into_response(),
+    let (counts, i) = match (&ctx.api, managed(&ctx).await) {
+        (Some(api), i) => (api.request_counts(), i.ok()),
+        (None, Ok(i)) => (i.in_flight().counts(), Some(i)),
+        (None, Err(e)) => return e.into_response(),
     };
-    let cfg = i.config();
-    let active = i.current_unit().await.map(|u| u.runtime);
-    let mut rows = Vec::new();
-    for (id, def) in &cfg.runtimes {
-        let is_active = json!(active.as_deref() == Some(id.as_str()));
-        let mut facts = i.runtime_facts(id).await.map_err(|e| e.to_string());
-        let live = i.live(id);
-        // what the running API showed is of the configured file only while that one runs
-        if let (Ok(f), Some(live)) = (facts.as_mut(), live.as_deref())
-            && !live.differs(&def.server, Some(&f.fingerprint))
-            && let Some(api) = live.api.get()
-        {
-            f.caps.merge_api(api);
-        }
-        let mut entry = row(id, def, is_active, facts.clone());
-        if let Some(live) = live {
-            entry["running_build"] = running_build(&live, def, facts.ok().as_ref());
-        }
-        rows.push(entry);
+    let mut v = json!(counts);
+    if let Some(i) = i {
+        v = merge(v, &stop_state(&i).await);
     }
-    let health = health(&ctx);
-    Json(json!({ "runtimes": rows, "active": active, "health": health })).into_response()
+    Json(v).into_response()
 }
 
-/// The last health probe of the running runtime; `None` before the first one.
-fn health(ctx: &AdminCtx) -> Option<String> {
-    ctx.shared
-        .runtime_health
-        .read()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone()
-}
-
-fn row(id: &str, def: &RuntimeDef, active: Value, facts: Result<RuntimeFacts, String>) -> Value {
-    let mut row = json!({
-        "id": id,
-        "type": def.kind,
-        "server": def.server,
-        "active": active,
-    });
-    match facts {
-        Ok(f) => {
-            row["available"] = json!(true);
-            row["reason"] = Value::Null;
-            row["fingerprint"] = fingerprint_json(&f.fingerprint, &f.caps);
-            row["capabilities"] = serde_json::to_value(&f.caps)
-                .map(|v| v["capabilities"].clone())
-                .unwrap_or(Value::Null);
-        }
-        Err(why) => {
-            row["available"] = json!(false);
-            row["reason"] = json!(why);
-            row["fingerprint"] = Value::Null;
-            row["capabilities"] = json!({});
+/// What a screen needs to confirm a change: the stop mark, and whether the runtime is down.
+/// Both are of one moment: a stop in between is read again.
+async fn stop_state(i: &Instances) -> Value {
+    loop {
+        let mark = i.stop_mark();
+        let stopped = i.is_down().await;
+        if mark == i.stop_mark() {
+            return json!({ "stop_mark": mark, "stopped": stopped });
         }
     }
-    row
-}
-
-/// The build of the live process, beside the configured file that the row describes
-/// (REQ-RT-006/AC2).
-fn running_build(live: &Pinned, def: &RuntimeDef, configured: Option<&RuntimeFacts>) -> Value {
-    let f = live.fingerprint.as_ref();
-    json!({
-        "server": live.executable,
-        "binary_sha256": f.and_then(|f| f.server_sha256.value.clone()),
-        "commit": f.and_then(|f| f.commit.value.clone()),
-        "binary_sha256_source": f.map_or_else(
-            || "the running build was not fingerprinted".to_string(),
-            |f| f.server_sha256.source.to_string(),
-        ),
-        "commit_source": f.map_or_else(
-            || "the running build was not fingerprinted".to_string(),
-            |f| f.commit.source.to_string(),
-        ),
-        "differs_from_configured":
-            live.differs(&def.server, configured.map(|c| &c.fingerprint)),
-    })
-}
-
-/// External mode: a read-only report of the configured files. What the unit runs is not
-/// known, so no runtime is `active` (REQ-RT-019/AC1, AC2).
-async fn list_external(external: &External) -> Value {
-    let cfg = external.config();
-    let mut rows = Vec::new();
-    for (id, def) in &cfg.runtimes {
-        rows.push(row(id, def, Value::Null, external.facts(id).await));
-    }
-    let mut v = json!({
-        "mode": "external",
-        "runtimes": rows,
-        "active": null,
-        "note": external.note(),
-        "unavailable_features": report(&cfg).unavailable_features,
-    });
-    if let Err(why) = configured(&cfg) {
-        v["fingerprint"] = Value::Null;
-        v["capabilities"] = Value::Null;
-        v["reason"] = json!(why);
-    }
-    v
 }
 
 fn merge(mut a: Value, b: &Value) -> Value {
@@ -270,15 +163,29 @@ fn report_json(r: &SwitchReport, extra: Value) -> Value {
     v
 }
 
+/// What the request asks of a prepared switch.
+struct Asked<'a> {
+    force: bool,
+    dry: bool,
+    mark: Option<&'a str>,
+    /// The mark from before the target was looked at: a preview answers with it.
+    then: String,
+}
+
 /// Run a prepared switch, or only describe it (`dry_run`), and log what happened.
 async fn run(
     ctx: &AdminCtx,
     i: &Arc<Instances>,
     p: &Prepared,
-    how: (bool, bool),
+    how: Asked<'_>,
     extra: Value,
 ) -> Response {
-    let (force, dry) = how;
+    let Asked {
+        force,
+        dry,
+        mark,
+        then,
+    } = how;
     if dry {
         let pid = i.main_pid().await;
         let r = SwitchReport {
@@ -290,7 +197,12 @@ async fn run(
             active_at_start: i.in_flight().active(),
             cancelled: 0,
         };
-        return Json(report_json(&r, merge(json!({ "dry_run": true }), &extra))).into_response();
+        let own = json!({ "dry_run": true, "stop_mark": then });
+        return Json(report_json(&r, merge(own, &extra))).into_response();
+    }
+    // `p` holds its stop signal since before this
+    if let Err(e) = unstopped_since(i, mark) {
+        return e.into_response();
     }
     ctx.shared.log(format!(
         ">>> SWITCH: {} (runtime {}{})",
@@ -324,8 +236,14 @@ async fn use_runtime(State(ctx): State<Arc<AdminCtx>>, Json(b): Json<UseBody>) -
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
+    let asked = Asked {
+        force: b.force,
+        dry: b.dry_run,
+        mark: b.stop_mark.as_deref(),
+        then: i.stop_mark(),
+    };
     match prepare_runtime(&i, &b.runtime).await {
-        Ok(p) => run(&ctx, &i, &p, (b.force, b.dry_run), json!({})).await,
+        Ok(p) => run(&ctx, &i, &p, asked, json!({})).await,
         Err(e) => api_error(e).into_response(),
     }
 }
@@ -336,6 +254,7 @@ async fn apply(State(ctx): State<Arc<AdminCtx>>, Json(b): Json<ApplyBody>) -> Re
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
+    let then = i.stop_mark();
     let p = match prepare_profile(&i, &b.profile).await {
         Ok(p) => p,
         Err(e) => return api_error(e).into_response(),
@@ -361,5 +280,11 @@ async fn apply(State(ctx): State<Arc<AdminCtx>>, Json(b): Json<ApplyBody>) -> Re
             "not measured: the profile is not in the control API's table"
         ),
     });
-    run(&ctx, &i, &p, (b.force, b.dry_run), oracle).await
+    let asked = Asked {
+        force: b.force,
+        dry: b.dry_run,
+        mark: b.stop_mark.as_deref(),
+        then,
+    };
+    run(&ctx, &i, &p, asked, oracle).await
 }

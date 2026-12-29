@@ -54,6 +54,21 @@ command stops quietly with exit 0. Any other write error (for example a full dis
 | `lazyllama process term <pid>` | `POST /admin/processes/<pid>/term` | `{"accepted", "result"}` |
 | `lazyllama process kill <pid> --yes` | `POST /admin/processes/<pid>/kill` | as above |
 
+## Stop mark
+
+A stop or an emergency stop that comes between a preview (or a TUI prompt) and its change wins.
+
+- `dry_run` answers of `runtime use`, `profile apply`, `profile/<id>/params` and
+  `runtime validate` have `stop_mark`. So has `GET /admin/requests`, with `stopped` (`true` when
+  the main runtime does not run and no start, switch or validation is under way). Managed mode
+  only. The mark is an opaque string: it names the daemon run and the count of the stops.
+- The same four routes, `POST /admin/runtime/restart` and `POST /admin/hotswap` take an optional
+  `stop_mark`. When a stop came after that mark, or the daemon was restarted, the answer is HTTP
+  409 `PROCESS_CHANGED`, nothing starts and nothing is written. A command exits 5. Without the
+  field, there is no such check.
+- The CLI sends the mark of its preview, and the TUI sends the mark of its prompt.
+  `service restart` has no preview and sends none.
+
 ## config check
 
 `config check` needs no daemon and starts none. It does run the configured `llama-server` with

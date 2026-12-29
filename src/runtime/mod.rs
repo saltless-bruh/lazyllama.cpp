@@ -47,6 +47,7 @@ pub mod router;
 pub mod scratch;
 pub mod smoke;
 mod spawn;
+pub mod stop_mark;
 pub mod switch;
 pub(crate) mod switch_group;
 pub mod switch_target;

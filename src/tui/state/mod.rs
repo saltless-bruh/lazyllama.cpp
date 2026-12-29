@@ -77,6 +77,8 @@ pub struct App {
     pub prompt: u64,
     /// Whether that prompt says that the runtime is stopped.
     pub prompt_stopped: bool,
+    /// The stop mark of that prompt: the change it confirms carries it.
+    pub prompt_mark: Option<String>,
     /// `process.term_grace_ms`: how long SIGTERM is awaited before offering SIGKILL.
     pub term_grace_ms: u64,
 

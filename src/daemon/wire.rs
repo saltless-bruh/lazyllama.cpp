@@ -141,7 +141,7 @@ impl WireEvent {
             | Event::Offline(_)
             | Event::Online(_)
             | Event::Requests { .. }
-            | Event::PromptStopped { .. }
+            | Event::PromptMark { .. }
             | Event::StartupResidency(_)
             | Event::View(_) => return None,
         })

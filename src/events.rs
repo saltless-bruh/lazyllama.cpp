@@ -39,9 +39,11 @@ pub enum Event {
 
     /// The daemon's request counts, asked when a disruptive key is pressed (REQ-TUI-013).
     /// `prompt` says which confirmation asked; `None` counts: they could not be fetched.
-    /// The daemon showed the runtime as stopped when the prompt `prompt` was opened.
-    PromptStopped {
+    /// What the daemon said of its stops when the prompt `prompt` was opened (CR-24).
+    PromptMark {
         prompt: u64,
+        mark: Option<String>,
+        stopped: bool,
     },
     Requests {
         prompt: u64,

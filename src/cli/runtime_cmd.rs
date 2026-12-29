@@ -4,7 +4,7 @@ mod channel_cmd;
 
 use super::args::RuntimeCmd;
 use super::catalog::lines;
-use super::output::{Exit, outln, report};
+use super::output::{Exit, outln};
 use super::session;
 use crate::client::Client;
 use serde_json::{Value, json};
@@ -108,8 +108,6 @@ fn row(r: &Value) -> String {
     )
 }
 
-const STOPPED_MEANWHILE: &str = "the runtime was stopped in the meantime; nothing was changed";
-
 /// POST `path` as a change of the resident unit: first ask what the change is (`dry_run`), say
 /// it and the request counts, and only then make it (REQ-PROF-003/AC2). With `--json` the
 /// statement goes to stderr, so stdout stays one JSON value.
@@ -118,9 +116,10 @@ pub(super) async fn change(config: Option<&Path>, json: bool, path: &str, body: 
         Ok(c) => c,
         Err(code) => return code,
     };
-    if let Err(code) = announce(&c, path, &body, json).await {
-        return code;
-    }
+    let body = match announce(&c, path, &body, json).await {
+        Ok(b) => b,
+        Err(code) => return code,
+    };
     // No time limit: the daemon waits for the active streams to end (REQ-RT-010/AC1).
     match c.post_unbounded(path, &body).await {
         Ok(v) => session::emit(&v, json, result_line),
@@ -128,7 +127,13 @@ pub(super) async fn change(config: Option<&Path>, json: bool, path: &str, body: 
     }
 }
 
-pub(super) async fn announce(c: &Client, path: &str, body: &Value, json: bool) -> Result<(), Exit> {
+/// Say what `path` would do with `body`, and give the body that carries it out.
+pub(super) async fn announce(
+    c: &Client,
+    path: &str,
+    body: &Value,
+    json: bool,
+) -> Result<Value, Exit> {
     let say = |line: String| {
         if json {
             eprintln!("{line}");
@@ -136,12 +141,6 @@ pub(super) async fn announce(c: &Client, path: &str, body: &Value, json: bool) -
             outln(line);
         }
     };
-    let stopped = async || {
-        c.runtime_stopped()
-            .await
-            .map_err(|e| session::fail(&e, json))
-    };
-    let ran = !stopped().await?;
     let mut ask = body.clone();
     ask["dry_run"] = json!(true);
     let plan = c
@@ -162,12 +161,13 @@ pub(super) async fn announce(c: &Client, path: &str, body: &Value, json: bool) -
             "waiting for the active streams to end (Ctrl-C gives up; --force cancels them)".into()
         });
     }
-    // the change is a request of its own: the daemon cannot know of a stop that came between
-    if ran && stopped().await? {
-        report(json, "REJECTED", STOPPED_MEANWHILE);
-        return Err(Exit::Rejected);
+    // the change carries the mark of this preview: a stop in between refuses it. A daemon
+    // that gives none gets none.
+    let mut body = body.clone();
+    if let Some(mark) = plan.get("stop_mark") {
+        body["stop_mark"] = mark.clone();
     }
-    Ok(())
+    Ok(body)
 }
 
 fn result_line(v: &Value) -> String {

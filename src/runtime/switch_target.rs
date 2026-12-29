@@ -30,6 +30,12 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// Cancelled also by a stop since `stop` was taken, which is earlier than `self`'s own.
+    pub(crate) fn since(mut self, stop: watch::Receiver<u64>) -> Prepared {
+        self.stop = stop;
+        self
+    }
+
     /// The same request against the config and the resident unit as they are now.
     pub(super) async fn again(&self, i: &Arc<Instances>) -> Result<Prepared, SwitchError> {
         match &self.request {

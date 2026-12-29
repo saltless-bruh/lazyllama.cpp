@@ -14,9 +14,10 @@ pub(super) async fn validate(config: Option<&Path>, json: bool, id: &str, force:
     };
     let path = "/admin/runtime/validate";
     let body = json!({ "runtime": id, "force": force });
-    if let Err(code) = announce(&c, path, &body, json).await {
-        return code;
-    }
+    let body = match announce(&c, path, &body, json).await {
+        Ok(b) => b,
+        Err(code) => return code,
+    };
     // No time limit: the daemon waits for the streams and for the model to load.
     let v = match c.post_unbounded(path, &body).await {
         Ok(v) => v,

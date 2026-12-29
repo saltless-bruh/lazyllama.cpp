@@ -7,6 +7,7 @@ use super::instances::{Instances, MainCfg, ResidentUnit};
 use super::llama_cpp::LlamaCpp;
 use super::on_request::start_profile;
 use super::process::Spawner;
+use super::stop_mark::STOPPED_MEANWHILE;
 use super::{EmergencyReport, Mode, env};
 use crate::config::ConfigV2;
 use crate::daemon::server::Shared;
@@ -252,6 +253,12 @@ impl Runtime {
 
     /// A stop that comes after the restart began wins: the restart then starts nothing.
     pub async fn restart(self: &Arc<Self>) -> Result<(), String> {
+        self.restart_since(None).await
+    }
+
+    /// `restart` for a client that confirmed it at `mark`: after a later stop it is refused
+    /// with `STOPPED_MEANWHILE`, and nothing changes.
+    pub async fn restart_since(self: &Arc<Self>, mark: Option<&str>) -> Result<(), String> {
         let Some((i, _)) = &self.managed else {
             return self.systemctl("restart").await;
         };
@@ -259,8 +266,8 @@ impl Runtime {
         if i.awaits_request() {
             self.unit_to_start().await?;
         }
-        i.cancel_switches();
-        let stop = i.stop_signal(); // after our own: only a later stop is seen
+        // our own stop: only a later one is seen
+        let stop = i.cancel_switches_since(mark).ok_or(STOPPED_MEANWHILE)?;
         i.stop_main().await.map_err(|e| e.to_string())?;
         let (i, unit) = self.unit_to_start().await?;
         match i.restart_unless(unit, &stop).await {

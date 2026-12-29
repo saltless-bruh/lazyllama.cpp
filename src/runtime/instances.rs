@@ -102,8 +102,8 @@ pub struct Instances {
     in_flight: Arc<InFlight>,
     /// The runtime with no router that the first request starts (`on_request.rs`).
     pub(super) waiting: StdMutex<Option<String>>,
-    /// Counts operator stops: a switch that was waiting when one happens is cancelled.
-    stops: watch::Sender<u64>,
+    /// The operator's stops (`stop_mark.rs`).
+    pub(super) stops: super::stop_mark::Stops,
     /// What the last start ran with (`pinned.rs`).
     pub(super) ran: StdMutex<Option<Arc<super::pinned::Pinned>>>,
     /// The scratch runtime of a validation, from its start to its confirmed end.
@@ -141,7 +141,7 @@ impl Instances {
             ensure_lock: Arc::new(Mutex::new(())),
             in_flight: InFlight::new(),
             waiting: StdMutex::new(None),
-            stops: watch::channel(0).0,
+            stops: super::stop_mark::Stops::new(),
             ran: StdMutex::new(None),
             scratch: StdMutex::new(None),
             facts: Default::default(),
@@ -156,20 +156,6 @@ impl Instances {
     /// Take the reloaded config: profiles apply at once, runtimes need a restart of the daemon.
     pub fn set_config(&self, cfg: Arc<ConfigV2>) {
         *self.cfg.write().unwrap_or_else(|p| p.into_inner()) = cfg;
-    }
-
-    /// Fires at the next operator stop.
-    pub(crate) fn stop_signal(&self) -> watch::Receiver<u64> {
-        self.stops.subscribe()
-    }
-
-    /// The operator stops the runtime: every pending switch gives up.
-    pub fn cancel_switches(&self) {
-        // the wait ends before the signal: a request that sees the signal sees no wait. And
-        // once more after it, for a wait that was set up in between
-        self.end_wait();
-        self.stops.send_modify(|n| *n += 1);
-        self.end_wait();
     }
 
     pub fn ensure_lock(&self) -> Arc<Mutex<()>> {

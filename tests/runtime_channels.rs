@@ -600,8 +600,20 @@ async fn a_client_disconnect_restores_the_runtime() {
     })
     .await;
     w.apply_p1();
+    let url = w.d.url("/admin/requests");
+    let token = std::fs::read_to_string(w.d.runtime_dir().join("lazyllama/admin.token")).unwrap();
+    let read = async || -> Value {
+        let ask = reqwest::Client::new().get(&url).bearer_auth(token.trim());
+        ask.send().await.unwrap().json().await.unwrap()
+    };
+    let mark = read().await["stop_mark"].clone();
+    assert!(mark.is_string(), "{mark}");
     let mut child = w.spawn_cli(&["runtime", "validate", "cand", "--json"]);
     w.wait_count("cand", "/v1/chat/completions", 1).await;
+    // a validation is no operator stop: the mark holds, and nothing says "stopped"
+    let held = read().await;
+    assert_eq!(held["stop_mark"], mark, "{held}");
+    assert_eq!(held["stopped"], false, "{held}");
     // the scratch directory holds the run's key: its owner alone reads it (REQ-SEC-006/AC1)
     let scratch = std::fs::read_dir(w.dir.0.join("state/lazyllama/scratch"))
         .unwrap()

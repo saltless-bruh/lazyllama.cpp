@@ -3,12 +3,15 @@
 //! request for one of its served profiles (REQ-DMN-012/AC1). A real daemon and CLI against
 //! `fake-llama-server`.
 mod common;
+#[path = "runtime_on_request/stop_mark.rs"]
+mod stop_mark;
 
 use common::daemon_proc::{DaemonProc, ShortDir, free_port};
 use common::runtime_rig::fake_bin;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use lazyllama::daemon::paths::RuntimePaths;
 use lazyllama::events::Event;
+use lazyllama::tui::action::Action;
 use lazyllama::tui::dispatch::{DispatchCtx, dispatch};
 use lazyllama::tui::events::apply_event;
 use lazyllama::tui::keys::route_key;
@@ -817,4 +820,17 @@ async fn a_restart_confirmed_after_a_stop_needs_the_stop_on_the_screen() {
     w.until("healthy", |s| s["runtime"]["health"] == "healthy")
         .await;
     assert_eq!(w.starts(), 2, "{}", w.d.log());
+}
+
+impl World {
+    /// A runtime that runs: the first request starts it, and `use`, which the operator does,
+    /// brings it back after a stop.
+    async fn chat_or_start(&self) -> u16 {
+        let (code, _) = self
+            .admin_post("/admin/profile/apply", &json!({ "profile": "S1" }))
+            .await;
+        self.until("healthy", |s| s["runtime"]["health"] == "healthy")
+            .await;
+        code
+    }
 }

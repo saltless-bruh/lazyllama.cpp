@@ -163,3 +163,9 @@ CR-23 · 2026-12-29 · affects: REQ-DMN-012/AC1 · found in: G4 gate verificatio
 - **Impact:** with the amendment, one model is loaded at daemon start without `preload_profile`, and `startup_residency` must say which happened (AC2). Until the decision, `profile apply <id>` after each daemon start is needed.
 Status: WITHDRAWN
 AC1 is kept: a request starts the runtime (G4-fix-1 item 8, ordered by the coordinator).
+
+CR-24 · 2026-12-29 · affects: REQ-DMN-012, REQ-RT-010, REQ-TUI-013 (admin API, additive) · found in: G4 gate verification (G4-fix-1 item 21)
+- **Problem:** a preview (or a TUI prompt) and the change that it confirms are two requests. A stop between the two was undone by the change. A client cannot close this window alone: the status shows no difference between a runtime that was stopped before and one that was stopped again.
+- **Proposal:** an optional field `stop_mark` on the change requests, and the same value in the `dry_run` answers and in `GET /admin/requests` (with `stopped`). A mark older than a stop is refused with 409 `PROCESS_CHANGED`.
+- **Impact:** additive fields only. A request without the field behaves as before. No requirement text changes.
+Status: APPROVED (operator, 2026-12-29)

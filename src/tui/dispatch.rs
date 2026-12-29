@@ -39,7 +39,7 @@ pub fn dispatch(action: Action, app: &mut App, ctx: &DispatchCtx) {
             profile, params, ..
         } => {
             let path = format!("/admin/profile/{}/params", encoded(&profile));
-            let body = json!({ "params": params });
+            let body = marked(json!({ "params": params }), app);
             ask(ctx, Call::Apply(path, body), move |result| {
                 ViewReply::Applied {
                     profile,
@@ -59,6 +59,7 @@ pub fn dispatch(action: Action, app: &mut App, ctx: &DispatchCtx) {
             let body = HotSwap {
                 model,
                 use_key: true,
+                stop_mark: app.prompt_mark.clone(),
             };
             post(ctx, "/admin/hotswap".into(), json!(body));
         }
@@ -78,13 +79,12 @@ pub fn dispatch(action: Action, app: &mut App, ctx: &DispatchCtx) {
                 ServiceVerb::Restart => "restart",
             };
             app.add_log(format!(">>> RUNTIME: {v} requested"));
-            let path = format!("/admin/runtime/{v}");
-            // a restart that was confirmed for a runtime that ran starts no stopped one
-            if verb == ServiceVerb::Restart && !app.prompt_stopped {
-                post_unless_stopped(ctx, path);
-            } else {
-                post(ctx, path, Value::Null);
-            }
+            // only a restart was confirmed; a stop is never refused
+            let body = match verb {
+                ServiceVerb::Restart => marked(json!({}), app),
+                ServiceVerb::Start | ServiceVerb::Stop => Value::Null,
+            };
+            post(ctx, format!("/admin/runtime/{v}"), body);
         }
         Action::KillSwitch => {
             app.add_log(">>> TACTICAL KILL-SWITCH: emergency stop requested".to_string());
@@ -173,23 +173,33 @@ fn ask_requests(ctx: &DispatchCtx, prompt: u64) {
     let client = ctx.client.read().ok().and_then(|c| c.clone());
     let tx = ctx.tx.clone();
     tokio::spawn(async move {
-        // before the counts: `y` is taken only once they are on screen
-        if let Some(c) = &client
-            && c.runtime_stopped().await.is_ok_and(|s| s)
-        {
-            // ignored: send fails only when the UI is gone
-            let _ = tx.send(Event::PromptStopped { prompt }).await;
-        }
         let result = match client {
             Some(c) => c
                 .get("/admin/requests")
                 .await
                 .map_err(|e| e.to_string())
-                .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())),
+                .and_then(|v| {
+                    let mark = v["stop_mark"].as_str().map(str::to_string);
+                    let stopped = v["stopped"] == true;
+                    serde_json::from_value(v)
+                        .map(|counts| (counts, mark, stopped))
+                        .map_err(|e| e.to_string())
+                }),
             None => Err("OFFLINE: not asked".to_string()),
         };
         let counts = match result {
-            Ok(counts) => Some(counts),
+            Ok((counts, mark, stopped)) => {
+                // before the counts: `y` is taken only once they are on screen.
+                // ignored: the send below finds the same closed channel
+                let _ = tx
+                    .send(Event::PromptMark {
+                        prompt,
+                        mark,
+                        stopped,
+                    })
+                    .await;
+                Some(counts)
+            }
             Err(message) => {
                 let error = Event::Error {
                     source: "daemon".into(),
@@ -206,31 +216,12 @@ fn ask_requests(ctx: &DispatchCtx, prompt: u64) {
     });
 }
 
-/// `post`, but nothing when the runtime is stopped by now: the screen did not show it.
-fn post_unless_stopped(ctx: &DispatchCtx, path: String) {
-    let client = ctx.client.read().ok().and_then(|c| c.clone());
-    let tx = ctx.tx.clone();
-    tokio::spawn(async move {
-        let result = match client {
-            Some(c) => match c.runtime_stopped().await {
-                Ok(true) => {
-                    Err("the runtime was stopped in the meantime; nothing was changed".into())
-                }
-                Ok(false) => c
-                    .post(&path, &Value::Null)
-                    .await
-                    .map(drop)
-                    .map_err(|e| e.to_string()),
-                Err(e) => Err(e.to_string()),
-            },
-            None => Err("OFFLINE: not sent".to_string()),
-        };
-        if let Err(message) = result {
-            let source = "daemon".into();
-            // ignored: send fails only when the UI is gone, so there is no one left to tell
-            let _ = tx.send(Event::Error { source, message }).await;
-        }
-    });
+/// `body` with the stop mark of the prompt that confirmed it, when the daemon gave one.
+fn marked(mut body: Value, app: &App) -> Value {
+    if let Some(mark) = &app.prompt_mark {
+        body["stop_mark"] = json!(mark);
+    }
+    body
 }
 
 /// Send one admin call on a task; a failure (or being offline) comes back as an error line.

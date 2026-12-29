@@ -2,6 +2,7 @@
 //! same behavior (process signals, hot-swap, crash dump). Results arrive as log
 //! lines on the event stream, as they did in the TUI's log pane.
 use super::admin::AdminCtx;
+use crate::error::{ApiError, ErrorCode};
 use crate::events::Event;
 use crate::process::{self, ProcessInfo};
 use crate::proxy::UpstreamState;
@@ -26,6 +27,9 @@ pub struct HotSwap {
     /// Send the router its own key on the direct call (external mode, loopback only); managed
     /// mode always does.
     pub use_key: bool,
+    /// Of the screen that confirmed the reload (CR-24).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_mark: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168,6 +172,11 @@ async fn refused_without_router(ctx: &AdminCtx, model: &str) -> bool {
 /// `POST /admin/hotswap`: today's hot-swap, unchanged (BD-19 stays until P6).
 async fn hot_swap(State(ctx): State<Arc<AdminCtx>>, Json(h): Json<HotSwap>) -> Response {
     let u = &ctx.upstream;
+    let instances = ctx.runtime.as_ref().and_then(|r| r.instances());
+    if instances.is_some_and(|i| !i.unstopped_since(h.stop_mark.as_deref())) {
+        let why = crate::runtime::stop_mark::STOPPED_MEANWHILE;
+        return ApiError::new(ErrorCode::ProcessChanged, why).into_response();
+    }
     log(
         &ctx,
         format!(">>> HOT-SWAP: Requesting [{}] from router...", h.model),

@@ -55,6 +55,7 @@ pub fn hold(app: &mut App, action: Action) -> Action {
     }
     app.requests = None;
     app.prompt_stopped = false;
+    app.prompt_mark = None;
     app.pending_disruption = Some(action);
     app.prompt += 1;
     Action::AskRequests(app.prompt)

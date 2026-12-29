@@ -14,7 +14,8 @@ All notable changes to this project are documented here. The format follows
 - A `LLAMA_ARG_*` env variable that the help names for an option is judged like the flag of that
   option. Before this change, a value that the help does not list reached the runtime.
 - A stop or an emergency stop while `runtime use`, `profile apply` or `runtime validate` showed
-  its preview, or while the TUI asked you to confirm a restart, was undone by the change.
+  its preview, or while the TUI asked you to confirm a change, was undone by the change. The
+  admin API has a new optional field `stop_mark` (CR-24).
 - A mistyped flag that holds its value (`--hf-token:VALUE`, a quoted `"--api-key" VALUE`) was
   repeated in status, the log, errors and `profile show`. A refused entry is now named by its
   flag only when the help lists it, else by its place.

@@ -78,6 +78,12 @@ impl Instances {
         self.main.lock().await.as_ref().map(|m| m.unit.clone())
     }
 
+    /// Whether there is a main process that has not ended.
+    pub(super) async fn main_runs(&self) -> bool {
+        let slot = self.main.lock().await;
+        slot.as_ref().is_some_and(|m| m.running.exited().is_none())
+    }
+
     pub async fn main_pid(&self) -> Option<u32> {
         self.main.lock().await.as_ref().map(|m| m.running.pid())
     }

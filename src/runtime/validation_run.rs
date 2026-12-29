@@ -15,9 +15,12 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::oneshot;
+use tokio::sync::watch;
 
 /// What the daemon gives a validation.
 pub struct Job {
+    /// The operator's stops since before the request was accepted.
+    pub stop: watch::Receiver<u64>,
     pub runtime: String,
     pub chosen: Chosen,
     pub force: bool,
@@ -275,7 +278,7 @@ async fn validate_runtime(
     gone: oneshot::Receiver<()>,
 ) -> Result<Report, ValidateError> {
     let mut abort = Abort {
-        stop: i.stop_signal(),
+        stop: job.stop.clone(),
         gone,
     };
     let ready = abort.guard(prepare(i, &job)).await??;

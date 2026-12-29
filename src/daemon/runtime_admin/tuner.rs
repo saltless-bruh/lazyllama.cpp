@@ -4,6 +4,7 @@ use super::super::admin::AdminCtx;
 use super::super::profile_admin::source_facts;
 use super::super::reload::{self, ReloadCtx};
 use super::tuner_check::{Checked, check_change, invalid, write_error};
+use super::unstopped_since;
 use super::{api_error, managed};
 use crate::config::ConfigV2;
 use crate::config::Profile;
@@ -23,6 +24,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::sync::watch;
 
 pub(super) fn routes() -> axum::Router<Arc<AdminCtx>> {
     axum::Router::new().route("/admin/profile/{id}/params", post(params_route))
@@ -97,6 +99,9 @@ pub(super) async fn caps_of(
 #[derive(Debug, Deserialize)]
 struct ParamsBody {
     params: BTreeMap<String, Value>,
+    /// Of the preview or the screen that this change carries out (CR-24).
+    #[serde(default)]
+    stop_mark: Option<String>,
     #[serde(default)]
     dry_run: bool,
     #[serde(default)]
@@ -155,7 +160,12 @@ struct Applied {
 }
 
 /// Make the written profile take effect.
-async fn apply(i: Arc<Instances>, id: String, force: bool) -> Result<Applied, ApiError> {
+async fn apply(
+    i: Arc<Instances>,
+    id: String,
+    force: bool,
+    stop: watch::Receiver<u64>,
+) -> Result<Applied, ApiError> {
     let refused = |m: String| ApiError::new(ErrorCode::RuntimeStartFailed, m);
     let resident = i.holds(&id).await.map_err(refused)?
         || i.refresh_preset(&id).await.map_err(api_error)? == NextLoad::Resident;
@@ -169,6 +179,7 @@ async fn apply(i: Arc<Instances>, id: String, force: bool) -> Result<Applied, Ap
         });
     }
     let prepared = prepare_profile(&i, &id).await.map_err(api_error)?;
+    let prepared = prepared.since(stop);
     let report = execute(&i, &prepared, force).await.map_err(api_error)?;
     Ok(Applied {
         applied: true,
@@ -242,10 +253,16 @@ async fn change_params(
         return Err(ApiError::new(code, why));
     }
     let i = managed(&ctx).await?;
+    let then = i.stop_mark();
     let c = check_change(&ctx, &reload, &i, &id, &body.params).await?;
     if body.dry_run {
-        return preview(&ctx, &i, &id, &c).await;
+        let mut v = preview(&ctx, &i, &id, &c).await?;
+        v["stop_mark"] = json!(then);
+        return Ok(v);
     }
+    // the signal first, so that no stop falls between the two; nothing is written after one
+    let stop = i.stop_signal();
+    unstopped_since(&i, body.stop_mark.as_deref())?;
     let (scope, oracle) = (scope_name(c.scope), c.oracle);
     // a failed reload comes after the write: the log must say so, also when the client left
     let (file, backup) = write(&reload, c.edit).await.inspect_err(|e| {
@@ -260,7 +277,7 @@ async fn change_params(
             backup.display()
         ));
     }
-    let done = apply(i, id.clone(), body.force).await;
+    let done = apply(i, id.clone(), body.force, stop).await;
     let a = done.map_err(|e| {
         let e = not_applied(e, &file, backup.as_deref());
         ctx.shared.log(format!(">>> TUNER ERROR: {}", e.message));

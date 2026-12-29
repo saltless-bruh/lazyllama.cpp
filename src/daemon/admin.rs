@@ -188,6 +188,7 @@ async fn events(State(ctx): State<Arc<AdminCtx>>) -> axum::response::Response {
 async fn runtime_verb(
     State(ctx): State<Arc<AdminCtx>>,
     axum::extract::Path(verb): axum::extract::Path<String>,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     let Some(rt) = &ctx.runtime else {
@@ -197,16 +198,24 @@ async fn runtime_verb(
         )
         .into_response();
     };
-    super::detached::to_the_end(ctx.shared.clone(), run_verb(rt.clone(), verb)).await
+    // the body is optional and only `restart` reads it: a stop is never refused
+    let body = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+    let mark = body.get("stop_mark").filter(|m| !m.is_null());
+    let mark = mark.map(|m| m.as_str().map_or_else(|| m.to_string(), str::to_string));
+    super::detached::to_the_end(ctx.shared.clone(), run_verb(rt.clone(), verb, mark)).await
 }
 
-async fn run_verb(rt: Arc<crate::runtime::Runtime>, verb: String) -> axum::response::Response {
+async fn run_verb(
+    rt: Arc<crate::runtime::Runtime>,
+    verb: String,
+    mark: Option<String>,
+) -> axum::response::Response {
     use axum::response::IntoResponse;
     let result = match verb.as_str() {
         "emergency-stop" => return Json(rt.emergency_stop().await).into_response(),
         "start" => rt.start().await,
         "stop" => rt.stop().await,
-        "restart" => rt.restart().await,
+        "restart" => rt.restart_since(mark.as_deref()).await,
         other => {
             return crate::error::ApiError::new(
                 crate::error::ErrorCode::EndpointNotSupported,
@@ -218,8 +227,14 @@ async fn run_verb(rt: Arc<crate::runtime::Runtime>, verb: String) -> axum::respo
     match result {
         Ok(()) => Json(serde_json::json!({ "ok": true, "verb": verb, "mode": rt.mode_name() }))
             .into_response(),
-        Err(e) => crate::error::ApiError::new(crate::error::ErrorCode::RuntimeStartFailed, e)
-            .into_response(),
+        Err(e) => {
+            let code = if e == crate::runtime::stop_mark::STOPPED_MEANWHILE {
+                crate::error::ErrorCode::ProcessChanged
+            } else {
+                crate::error::ErrorCode::RuntimeStartFailed
+            };
+            crate::error::ApiError::new(code, e).into_response()
+        }
     }
 }
 

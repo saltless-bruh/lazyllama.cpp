@@ -30,8 +30,15 @@ pub fn apply_event(app: &mut App, event: Event) {
                 app.requests = Some(counts);
             }
         }
-        Event::PromptStopped { prompt } => {
-            app.prompt_stopped |= prompt == app.prompt && app.pending_disruption.is_some();
+        Event::PromptMark {
+            prompt,
+            mark,
+            stopped,
+        } => {
+            if prompt == app.prompt && app.pending_disruption.is_some() {
+                app.prompt_mark = mark;
+                app.prompt_stopped = stopped;
+            }
         }
         Event::ModelsFetched(models) => apply_models(app, models),
         Event::PortAudit(status) => {
