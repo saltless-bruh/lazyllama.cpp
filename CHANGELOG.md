@@ -54,6 +54,8 @@ All notable changes to this project are documented here. The format follows
 - A `preset_globals` key that the runtime's help does not list, or a sampler key, no longer
   reaches the router: the start is refused and names the key. `config migrate` reports such
   keys of `[*]`.
+- GPU values are no longer all `n/a` with a driver that prints the temperature with decimals
+  (seen with 620.85): the temperature is rounded to a whole degree.
 - `status.resident` no longer names a model that nothing holds: it is null after the runtime
   stops, crashes, restarts or is switched, and after a failed load that unloaded the old model.
   A runtime with no router shows its profile from the first healthy probe. The `active_model`

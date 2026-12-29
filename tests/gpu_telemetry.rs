@@ -70,3 +70,18 @@ fn a_failed_poll_marks_the_gpu_values_unmeasured() {
         "a failing query must not leave the old numbers looking live"
     );
 }
+
+/// Verifies: REQ-TUI-006/AC1 — driver 620 prints the temperature with decimals: the sample stays
+#[test]
+fn a_temperature_with_decimals_is_rounded_and_the_sample_kept() {
+    let line = |t: &str| format!("5822, {t}, 127.44, 170.00, 62, 58, 32, 1942, 7301\n");
+    for (printed, celsius) in [("60.81", 61), ("60.41", 60), ("61", 61)] {
+        let s = parse_sample(&line(printed)).unwrap();
+        assert_eq!(s.temp_c, celsius, "{printed}");
+        assert_eq!(s.vram_used_gb, 5822.0 / 1024.0);
+    }
+    for bad in ["[N/A]", "nan", "inf"] {
+        let e = parse_sample(&line(bad)).unwrap_err();
+        assert!(e.contains("temperature.gpu"), "{e}");
+    }
+}

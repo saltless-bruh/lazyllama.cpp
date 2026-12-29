@@ -30,9 +30,13 @@ pub fn parse_sample(stdout: &str) -> Result<GpuSample, String> {
     let used_mib: f64 = parts[0]
         .parse()
         .map_err(|_| format!("memory.used is not a number: {:?}", parts[0]))?;
-    let temp_c: i32 = parts[1]
-        .parse()
-        .map_err(|_| format!("temperature.gpu is not a number: {:?}", parts[1]))?;
+    // newer drivers print decimals; `nan` and `inf` parse as f64 but are no measurement
+    let temp_c = parts[1]
+        .parse::<f64>()
+        .ok()
+        .filter(|t| t.is_finite())
+        .map(|t| t.round() as i32)
+        .ok_or_else(|| format!("temperature.gpu is not a number: {:?}", parts[1]))?;
     Ok(GpuSample {
         vram_used_gb: used_mib / 1024.0,
         temp_c,
