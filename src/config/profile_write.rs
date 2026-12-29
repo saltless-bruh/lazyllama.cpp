@@ -21,7 +21,8 @@ fn refuse(path: &Path, key: &str, expected: &str, found: String) -> ConfigError 
 
 /// Append profile `id` to the config file at `path`. `existing` are the IDs the daemon runs
 /// with (the file's own and any `profiles/*.toml`): the new ID must differ from each ignoring
-/// case (CR-14). A secret-looking `process_env` key is refused: the file never holds one.
+/// case (CR-14). A literal secret in `process_env`, by the rule of the loader, is refused: the file never
+/// holds one.
 pub fn add_profile(
     path: &Path,
     id: &str,
@@ -46,12 +47,13 @@ pub fn add_profile(
             format!("{id:?} (the profile {other:?} exists)"),
         ));
     }
-    if let Some(name) = profile.process_env.keys().find(|k| super::secret_key(k)) {
+    let literal = |(k, v): &(&String, &String)| super::literal_secret(k, v);
+    if let Some((name, _)) = profile.process_env.iter().find(literal) {
         return Err(refuse(
             path,
             &format!("{key}.process_env.{name}"),
             "no literal secret: the config never stores one",
-            "a secret-looking env name (value not shown)".to_string(),
+            "a literal secret (value not shown)".to_string(),
         ));
     }
     let text = std::fs::read_to_string(path)

@@ -820,6 +820,28 @@ fn a_literal_secret_of_a_runtime_table_is_invalid() {
 
 /// Verifies: REQ-SEC-003/AC3
 ///
+/// A word of a name that ends in a credential word, with or without digits behind it.
+#[test]
+fn a_credential_word_inside_a_name_counts() {
+    for name in [
+        "TS_AUTHKEY",
+        "OPENAIKEY",
+        "MASTERKEY",
+        "API_KEY2",
+        "HF_TOKEN2",
+        "DBPASSWORD1",
+        "SECRETKEYBASE",
+    ] {
+        for table in ["env", "preset_globals"] {
+            let line = format!("{{ {name} = \"{PLANTED}\" }}");
+            let e = parse(&with_table(table, &line)).map(drop).expect_err(name);
+            assert!(!e.to_string().contains(PLANTED), "{e}");
+        }
+    }
+}
+
+/// Verifies: REQ-SEC-003/AC3
+///
 /// Files, counts, switches, numbers and lists of header names are no secret. The options are
 /// those of the two captured helps whose name only looks like one.
 #[test]
@@ -959,6 +981,10 @@ fn config_check_hides_the_value_after_a_flag_it_cannot_confirm() {
         r#"["--hf-tokn", "ZZPLANTED"]"#,
         r#"["--api-ky=ZZPLANTED"]"#,
         r#"["--ui-mcp-proxy-hedaer", "ZZPLANTED"]"#,
+        // what is hidden in the flag itself stays hidden
+        r#"["--api-ky:ZZPLANTED", "x"]"#,
+        r#"["--hf-tokn\"ZZPLANTED\"", "x"]"#,
+        r#"["--x ZZPLANTED=1"]"#,
     ] {
         let path = write(dir.path(), "config.toml", &with_table("extra_args", extra));
         let out = assert_cmd::Command::cargo_bin("lazyllama")

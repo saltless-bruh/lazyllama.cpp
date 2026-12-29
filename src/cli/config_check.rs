@@ -276,11 +276,11 @@ async fn hide_unconfirmed(cfg: &ConfigV2, shown: &mut Value) -> bool {
                 && a.value.is_some()
             {
                 hidden = true;
-                if let [flag, value] = tokens {
+                // only the value: the flag stays as `shown` gave it, which can be hidden
+                if let [_, value] = tokens {
                     *value = json!(REDACTED);
-                    *flag = json!(a.flag);
-                } else {
-                    tokens[0] = json!(format!("{}={REDACTED}", a.flag));
+                } else if let Some((flag, _)) = tokens[0].as_str().and_then(|t| t.split_once('=')) {
+                    tokens[0] = json!(format!("{flag}={REDACTED}"));
                 }
             }
             at += a.tokens.len();

@@ -75,17 +75,14 @@ fn header_credential(name: &str, value: &str) -> bool {
     bearer || named
 }
 
-/// Words of an env variable or a preset key that name a credential.
+/// Endings of a word of an env variable or a preset key that names a credential.
 const CREDENTIAL_WORDS: &[&str] = &[
+    "key",
     "token",
     "secret",
     "password",
     "passwd",
     "bearer",
-    "apikey",
-    "privatekey",
-    "accesskey",
-    "secretkey",
     "authorization",
 ];
 
@@ -99,9 +96,14 @@ fn credential_name(name: &str) -> bool {
     lower.split(['-', '_']).any(credential_word)
 }
 
+/// `TS_AUTHKEY`, `OPENAIKEY`, `API_KEY2`: the digits and a plural `s` behind a word hide
+/// nothing.
 fn credential_word(word: &str) -> bool {
+    let word = word.trim_end_matches(|c: char| c.is_ascii_digit());
     let word = word.strip_suffix('s').unwrap_or(word);
-    matches!(word, "key" | "hft") || CREDENTIAL_WORDS.iter().any(|w| word.ends_with(w))
+    word == "hft"
+        || word.contains("secretkey")
+        || CREDENTIAL_WORDS.iter().any(|w| word.ends_with(w))
 }
 
 /// Does a value of `name`, a flag, a preset key or an env variable, carry a secret?

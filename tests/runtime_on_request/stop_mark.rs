@@ -35,9 +35,9 @@ impl World {
             .unwrap()
     }
 
-    /// The mark that a preview of the change gives; a restart has no preview.
+    /// The mark that a preview of the change gives; a restart and a hot swap have no preview.
     async fn mark(&self, path: &str, body: &Value) -> String {
-        let v = if path.ends_with("restart") {
+        let v = if path.ends_with("restart") || path.ends_with("hotswap") {
             self.requests().await
         } else {
             let mut ask = body.clone();
@@ -57,8 +57,9 @@ impl World {
     }
 }
 
-fn changes() -> [(&'static str, Value); 5] {
+fn changes() -> [(&'static str, Value); 6] {
     [
+        ("/admin/hotswap", json!({ "model": "S1", "use_key": true })),
         ("/admin/runtime/use", json!({ "runtime": "r2" })),
         ("/admin/profile/apply", json!({ "profile": "S2" })),
         (
@@ -195,6 +196,8 @@ async fn the_tui_sends_the_mark_of_its_prompt_with_each_change() {
         dispatch(held, &mut tui.app, &tui.ctx);
         tui.settle().await;
         w.admin_post("/admin/runtime/stop", &Value::Null).await;
+        // only what this change says counts
+        tui.app.panels.tuner.messages.clear();
         let (config, logs) = (w.config_text(), tui.app.logs.len());
         dispatch(action, &mut tui.app, &tui.ctx);
         tui.settle().await;

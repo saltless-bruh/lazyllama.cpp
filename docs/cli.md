@@ -167,7 +167,7 @@ refused (`CONFIG_INVALID`). Remove `router_ini` with `lazyllama config migrate`.
 
 `profile derive-baseline` needs a v2 config. It adds `[profiles.<new>]` at the end of the
 config file, with every optimization off, after a numbered backup, and reloads the config. An
-ID in use (ignoring case) and a profile with a secret-looking `process_env` name are refused.
+ID in use (ignoring case) and a profile with a literal secret in `process_env` are refused.
 It removes the profile's `extra_args` and `LLAMA_ARG_*` variables that turn an optimization on,
 with their values: speculation and draft options (`--spec-type`, `--spec-default`, a draft model,
 a preset that brings one), the MoE cache and the default-on async split. Other arguments stay.

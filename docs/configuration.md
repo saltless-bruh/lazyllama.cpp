@@ -88,8 +88,9 @@ This also holds for the tables that reach a runtime:
 `profiles.<id>.extra_args` and `.process_env`, `runtimes.<id>.env` and `.preset_globals`, and
 `helpers.<id>.process_env`. A literal value there makes the config invalid (`CONFIG_INVALID`):
 of a credential option in any spelling (`--api-key`, `--hf-token`, `-hft`), of a variable or a
-preset key with a word of a credential in its name (`key`, or a word that ends in `token`,
-`secret`, `password`, `bearer` or `apikey`, or `AUTHORIZATION`: `HF_TOKEN`, `LLAMA_API_KEY`), a
+preset key with a credential word in its name (a word that, without digits behind it, ends in
+`key`, `token`, `secret`, `password`, `passwd`, `bearer` or `authorization`, or contains
+`secretkey`: `HF_TOKEN`, `LLAMA_API_KEY`, `TS_AUTHKEY`, `API_KEY2`), a
 URL with a user part or with a `token=` or `key=` query value, `user:password@host` of a proxy,
 or a header with `Authorization` or `Bearer`. A file or a directory can be named
 (`--api-key-file`, `--ssl-key-file`, `*_FILE`, `*_PATH`, `*_DIR`), and a number or a switch is no

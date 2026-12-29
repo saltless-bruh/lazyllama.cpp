@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 - A config diagnostic no longer repeats a value of the file: a wrong value gives the key and the
   type that was found. Such a message could show a secret in the log and in `/v1/status`.
+- A credential word at the end of a name part counts too (`TS_AUTHKEY`, `OPENAIKEY`,
+  `API_KEY2`). `config check` printed again a mistyped flag that held its value. The writer of a
+  derived profile now judges a name as the loader does.
 - More forms of a literal secret are refused: a proxy `user:password@host`, `AUTHORIZATION`, a
   preset key with white space, and a URL with a user part or a `token=` or `key=` query value.
   `config check` hides the value after an `extra_args` flag that it cannot confirm.

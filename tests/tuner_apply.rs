@@ -976,3 +976,41 @@ async fn no_profile_writer_takes_a_file_with_a_literal_secret() {
         assert_eq!(w.config(), edited, "{path}");
     }
 }
+
+/// Verifies: REQ-SEC-003/AC3, REQ-RT-013/AC2
+///
+/// The promotion writer reads through the same check.
+#[tokio::test]
+async fn a_promotion_takes_no_file_with_a_literal_secret() {
+    let w = World::new(Opts {
+        extra: "[runtimes.cand]\ntype = \"llama.cpp\"\nserver = \"/nope/llama-server\"\n",
+        ..Opts::default()
+    })
+    .await;
+    let edited = format!(
+        "{}\n[profiles.S]\nruntime = \"main\"\nmodel = \"/nope/s.gguf\"\nprocess_env = {{ HF_TOKEN = \"hf_PLANTED\" }}\n",
+        w.config()
+    );
+    std::fs::write(w.d.config_path(), &edited).unwrap();
+    let body = json!({ "candidate": "cand", "target": "main" });
+    let (code, v) = w.post("/admin/runtime/promote", body).await;
+    assert!(code >= 400, "{v}");
+    assert!(!v.to_string().contains("hf_PLANTED"), "{v}");
+    assert!(v.to_string().contains("HF_TOKEN"), "{v}");
+    assert_eq!(w.config(), edited);
+}
+
+/// Verifies: REQ-SEC-003/AC3, REQ-PROF-006/AC1
+///
+/// The writer of a derived profile judges a name as the loader does.
+#[tokio::test]
+async fn a_profile_that_the_loader_takes_can_be_derived() {
+    let w = World::new(Opts {
+        extra: "[profiles.T]\nruntime = \"main\"\nmodel = \"/nope/t.gguf\"\nctx_size = 1024\nprocess_env = { TIKTOKEN_CACHE_DIR = \"/x\" }\n",
+        ..Opts::default()
+    })
+    .await;
+    let body = json!({ "profile": "T", "as": "T-base" });
+    let (code, v) = w.post("/admin/profile/derive-baseline", body).await;
+    assert_eq!(code, 200, "{v}");
+}
