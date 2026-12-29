@@ -1,15 +1,18 @@
 //! Live config reload (REQ-CFG-011): SIGHUP and `POST /admin/config/reload` both end in
 //! `reload_config`, which re-runs the loader the daemon used at startup, then swaps the config
 //! and the labeled keys in one step. An invalid file changes nothing.
-use super::runtime_identity::RuntimeIdentity;
+use super::runtime_identity::{HeldProfiles, RuntimeIdentity};
 use super::server::Shared;
-use crate::config::reload::{ReloadOutcome, START_INPUTS, apply, changed_start_inputs};
-use crate::config::{self, ConfigError, ConfigV2, ResolvedKey, RuntimeDef};
+use crate::config::reload::{
+    ReloadOutcome, START_INPUTS, apply, changed_profile, changed_start_inputs,
+};
+use crate::config::{self, ConfigError, ConfigV2, Profile, ResolvedKey};
 use crate::proxy::keys::KeyStore;
 use crate::runtime::external::External;
 use crate::runtime::helper_board::HelperBoard;
 use crate::runtime::instances::Instances;
-use std::collections::BTreeMap;
+use crate::runtime::resolved::effective_env;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
@@ -24,8 +27,8 @@ pub struct ConfigStatus {
 struct StatusInner {
     revision: u64,
     pending_restart: Vec<String>,
-    /// The runtimes of the running config; `None` before the first reload.
-    runtimes: Option<BTreeMap<String, RuntimeDef>>,
+    /// The running config; `None` before the first reload.
+    config: Option<Arc<ConfigV2>>,
     last_error: Option<String>,
     /// `daemon.fallback_profile` of the running config.
     fallback: Option<String>,
@@ -53,17 +56,18 @@ fn fallback_warning(profile: Option<&str>, marked_stable: bool) -> Option<serde_
 /// it: a stopped runtime starts with the configured ones. Before any start the list stands.
 fn pending(s: &StatusInner, identity: &RuntimeIdentity, helpers: &HelperBoard) -> Vec<String> {
     let mut out = main_pending(s, identity);
-    if let Some(runtimes) = s.runtimes.as_ref() {
-        out.extend(helpers.pending_changes(runtimes));
+    if let Some(cfg) = s.config.as_ref() {
+        out.extend(helpers.pending_changes(&cfg.runtimes));
     }
     out
 }
 
 fn main_pending(s: &StatusInner, identity: &RuntimeIdentity) -> Vec<String> {
     let mut out = s.pending_restart.clone();
-    let Some(runtimes) = s.runtimes.as_ref() else {
+    let Some(cfg) = s.config.as_ref() else {
         return out;
     };
+    let runtimes = &cfg.runtimes;
     if identity.is_external() {
         out.retain(|k| !k.starts_with("runtimes."));
         return out;
@@ -77,6 +81,13 @@ fn main_pending(s: &StatusInner, identity: &RuntimeIdentity) -> Vec<String> {
             .is_some_and(|(_, key)| keys.contains(&key))
     };
     out.retain(|k| !is_key(k, &["server"]) && !is_key(k, &START_INPUTS));
+    if let Some(held) = &last.held {
+        out.retain(|k| !k.starts_with("profiles."));
+        // a stopped runtime starts with the configured values
+        if last.alive {
+            out.extend(profiles_pending(cfg, &last.runtime, held));
+        }
+    }
     let id = &last.runtime;
     // a stopped runtime starts with the configured values
     let Some(now) = runtimes.get(id).filter(|_| last.alive) else {
@@ -91,6 +102,33 @@ fn main_pending(s: &StatusInner, identity: &RuntimeIdentity) -> Vec<String> {
     out
 }
 
+/// The profiles for which the process of `runtime` holds other values than `cfg`
+/// (REQ-CFG-011/AC3): each that it holds, and each that its router's env group would serve.
+/// A held one that moved to another group or runtime stays: while its model is resident, a
+/// request is still answered with the old values.
+fn profiles_pending(cfg: &ConfigV2, runtime: &str, held: &HeldProfiles) -> Vec<String> {
+    let serves = |p: &Profile| {
+        held.group.as_ref().is_some_and(|g| {
+            p.runtime == runtime
+                && effective_env(cfg, &g.daemon_env, runtime, Some(p))
+                    .is_ok_and(|(env, _)| env.hash() == g.env_hash)
+        })
+    };
+    let ids: BTreeSet<&String> = held
+        .profiles
+        .keys()
+        .chain(
+            cfg.profiles
+                .iter()
+                .filter(|(_, p)| serves(p))
+                .map(|(id, _)| id),
+        )
+        .collect();
+    ids.into_iter()
+        .flat_map(|id| changed_profile(id, held.profiles.get(id), cfg.profiles.get(id)))
+        .collect()
+}
+
 impl ConfigStatus {
     fn lock(&self) -> std::sync::MutexGuard<'_, StatusInner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
@@ -100,7 +138,7 @@ impl ConfigStatus {
     fn applied(
         &self,
         raw: Vec<String>,
-        cfg: &ConfigV2,
+        cfg: Arc<ConfigV2>,
         identity: &RuntimeIdentity,
         helpers: &HelperBoard,
     ) -> (u64, Vec<String>) {
@@ -108,7 +146,7 @@ impl ConfigStatus {
         s.revision += 1;
         s.fallback = cfg.daemon.fallback_profile.clone();
         s.pending_restart = raw;
-        s.runtimes = Some(cfg.runtimes.clone());
+        s.config = Some(cfg);
         s.last_error = None;
         (s.revision, pending(&s, identity, helpers))
     }
@@ -287,7 +325,7 @@ pub async fn reload_config(ctx: &ReloadCtx) -> Result<Reloaded, String> {
             let running = ctx.current.read().await.clone();
             let (revision, pending_restart) = ctx.shared.config.applied(
                 pending_restart,
-                &running,
+                running,
                 &ctx.shared.identity,
                 &ctx.shared.helpers,
             );

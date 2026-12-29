@@ -169,6 +169,8 @@ impl Instances {
         let why = match checked {
             Ok(listing) => {
                 self.record_globals(&cfg, unit, &caps, &listing, &written);
+                let old = before.as_deref().unwrap_or_default();
+                self.record_profiles(&cfg, unit, &caps, &listing, old, &written);
                 return Ok(());
             }
             Err(why) => why,
@@ -211,6 +213,31 @@ impl Instances {
         if globals_shown(caps, listing, written, held, now) {
             identity.preset_reread(&unit.runtime, now);
         }
+    }
+
+    /// The router holds these profiles now (REQ-CFG-011/AC3): each only when its listing shows
+    /// its section as written. A removed one is gone only when the listing has it no more.
+    fn record_profiles(
+        &self,
+        cfg: &ConfigV2,
+        unit: &ResidentUnit,
+        caps: &CapabilitySet,
+        listing: &Value,
+        before: &str,
+        written: &str,
+    ) {
+        let shown = self
+            .group_members(cfg, unit)
+            .filter(|(id, _)| confirm(caps, listing, id, before, written).is_ok())
+            .map(|(id, p)| (id.clone(), p.clone()))
+            .collect();
+        let listed = |id: &str| {
+            let models = listing["data"].as_array();
+            models.is_some_and(|d| d.iter().any(|m| m["id"] == id))
+        };
+        self.shared
+            .identity
+            .profiles_reread(&unit.runtime, shown, |id| !listed(id));
     }
 
     /// Write `old` again and have the router read it. `true` when its listing shows it.

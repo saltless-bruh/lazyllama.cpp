@@ -11,7 +11,8 @@ use super::pinned::Pinned;
 use super::preset::{self, PresetEntry, PresetFormat};
 use super::resolved::ResolvedArgs;
 use super::validate::{self, ServeMode};
-use crate::config::ConfigV2;
+use crate::config::{ConfigV2, Profile};
+use crate::daemon::runtime_identity::{EnvGroup, HeldProfiles};
 use std::ffi::OsString;
 
 impl Instances {
@@ -146,6 +147,20 @@ impl Instances {
         Ok(())
     }
 
+    /// The profiles of the unit's env group. A profile whose env cannot be built is in none.
+    pub(super) fn group_members<'a>(
+        &'a self,
+        cfg: &'a ConfigV2,
+        unit: &'a ResidentUnit,
+    ) -> impl Iterator<Item = (&'a String, &'a Profile)> {
+        cfg.profiles.iter().filter(move |(_, p)| {
+            p.runtime == unit.runtime
+                && super::resolved::effective_env(cfg, &self.daemon_env, &unit.runtime, Some(p))
+                    // another env group gets its own preset and its own start
+                    .is_ok_and(|(env, _)| env.hash() == unit.env_hash)
+        })
+    }
+
     /// The profiles of the unit's env group, each resolved against `caps`. A setting the
     /// runtime cannot take, or the preset cannot carry, is an error that names it, never a
     /// silent drop (REQ-RT-008). Nothing is written or started here.
@@ -156,18 +171,7 @@ impl Instances {
         caps: &CapabilitySet,
     ) -> Result<Vec<(String, std::path::PathBuf, ResolvedArgs)>, StartError> {
         let mut resolved = Vec::new();
-        for (id, p) in &cfg.profiles {
-            if p.runtime != unit.runtime {
-                continue;
-            }
-            let Ok((env, _)) =
-                super::resolved::effective_env(cfg, &self.daemon_env, &unit.runtime, Some(p))
-            else {
-                continue;
-            };
-            if env.hash() != unit.env_hash {
-                continue; // another env group: it gets its own preset and its own start
-            }
+        for (id, p) in self.group_members(cfg, unit) {
             let def = cfg.runtimes.get(&unit.runtime);
             let backend = self.backend_of(&unit.runtime)?;
             let checked = backend.validate_profile(p, def, caps, ServeMode::Router);
@@ -180,6 +184,37 @@ impl Instances {
             resolved.push((id.clone(), p.model.clone(), a));
         }
         Ok(resolved)
+    }
+
+    /// The profiles that a start of `unit` from `cfg` gives its process (REQ-CFG-011/AC3).
+    /// `None`: a router with the operator's own preset, which is not made from profiles.
+    pub(super) fn held_profiles(
+        &self,
+        cfg: &ConfigV2,
+        unit: &ResidentUnit,
+        caps: &CapabilitySet,
+    ) -> Option<HeldProfiles> {
+        if !caps.has("native_router") {
+            let id = unit.profile.as_ref()?;
+            let profile = cfg.profiles.get(id)?.clone();
+            return Some(HeldProfiles {
+                profiles: [(id.clone(), profile)].into(),
+                group: None,
+            });
+        }
+        if self.main_cfg.router_ini.is_some() {
+            return None;
+        }
+        Some(HeldProfiles {
+            profiles: self
+                .group_members(cfg, unit)
+                .map(|(id, p)| (id.clone(), p.clone()))
+                .collect(),
+            group: Some(EnvGroup {
+                daemon_env: self.daemon_env.clone(),
+                env_hash: unit.env_hash,
+            }),
+        })
     }
 
     /// Check what a start of `unit` would check, without writing or starting anything: the

@@ -1,6 +1,6 @@
 //! The `runtime` object of `/v1/status` (REQ-PRX-015/AC1): filled from facts the daemon
 //! already holds. Status never starts a probe; what is not known is `null` with a reason.
-use crate::config::{HASH_PREFIX_CHARS, RuntimeDef};
+use crate::config::{HASH_PREFIX_CHARS, Profile, RuntimeDef};
 use crate::runtime::backend::Running;
 use crate::runtime::external::External;
 use crate::runtime::fingerprint::Fingerprint;
@@ -17,11 +17,30 @@ const NO_COMMIT: &str = "commit: not read from the runtime's root git tree";
 const NO_HASH: &str = "binary hash: the server file could not be hashed";
 const DETAIL: &str = "`runtime list` (admin) has the detail";
 
+/// The profiles that a process holds: as they were written into its preset (with no router, its
+/// command line), and since then as its router confirmed a reread preset.
+#[derive(Clone)]
+pub struct HeldProfiles {
+    pub profiles: BTreeMap<String, Profile>,
+    /// A router's env group, which says what else it would serve; `None`: no router, so the
+    /// process serves its one profile.
+    pub group: Option<EnvGroup>,
+}
+
+/// What the env hash of a profile is compared with.
+#[derive(Clone)]
+pub struct EnvGroup {
+    pub daemon_env: Vec<(String, String)>,
+    pub env_hash: [u8; 32],
+}
+
 struct Started {
     runtime: String,
     executable: PathBuf,
     /// The runtime's table as this process holds it.
     def: Option<RuntimeDef>,
+    /// `None`: the operator's own preset, which holds no profile of the config.
+    held: Option<HeldProfiles>,
     fingerprint: Option<Fingerprint>,
     running: Running,
 }
@@ -33,6 +52,7 @@ pub struct LastStart {
     pub alive: bool,
     /// The runtime's table as the process holds it.
     pub def: Option<RuntimeDef>,
+    pub held: Option<HeldProfiles>,
 }
 
 #[derive(Default)]
@@ -51,11 +71,13 @@ impl RuntimeIdentity {
         fingerprint: Option<Fingerprint>,
         running: Running,
         def: Option<RuntimeDef>,
+        held: Option<HeldProfiles>,
     ) {
         *self.started.write().unwrap_or_else(|p| p.into_inner()) = Some(Started {
             runtime: runtime.into(),
             executable: executable.into(),
             def,
+            held,
             fingerprint,
             running,
         });
@@ -69,6 +91,7 @@ impl RuntimeIdentity {
             server: s.executable.clone(),
             alive: s.running.exited().is_none(),
             def: s.def.clone(),
+            held: s.held.clone(),
         })
     }
 
@@ -78,6 +101,22 @@ impl RuntimeIdentity {
         let held = last.as_mut().filter(|s| s.runtime == runtime);
         if let Some(def) = held.and_then(|s| s.def.as_mut()) {
             def.preset_globals = globals.clone();
+        }
+    }
+
+    /// The router of `runtime` confirmed a reread preset that has `shown`, and no longer has the
+    /// profiles that `gone` names.
+    pub fn profiles_reread(
+        &self,
+        runtime: &str,
+        shown: BTreeMap<String, Profile>,
+        gone: impl Fn(&str) -> bool,
+    ) {
+        let mut last = self.started.write().unwrap_or_else(|p| p.into_inner());
+        let held = last.as_mut().filter(|s| s.runtime == runtime);
+        if let Some(held) = held.and_then(|s| s.held.as_mut()) {
+            held.profiles.retain(|id, _| !gone(id));
+            held.profiles.extend(shown);
         }
     }
 

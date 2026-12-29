@@ -336,8 +336,14 @@ and the active runtime's `server`, `env`, `preset_globals` and `capability_overr
 also lists a new `[runtimes.<id>]`. In external mode it lists no `runtimes.*` setting. Changed
 `preset_globals` leave the list when the router confirms a reread preset. A listed profile key needs no
 daemon restart: `lazyllama profile apply <id>` gives it to the runtime. Pending is relative to
-the config the daemon started with. [configuration](configuration.md) says what applies each
-key.
+the config the daemon started with, with one exception. In managed mode, once a runtime was
+started, a profile entry is listed exactly while the running process holds other values than the
+config: the values of its last start, or of a preset that its router confirmed. A profile that
+the process does not serve (another runtime or env group, or no router and another profile) is not
+listed, and nothing is listed while no runtime runs. A profile that the process holds stays listed
+when the config moves it to another env group or runtime. With your own `router_ini` the
+process holds no profile, and the list is relative to the daemon start.
+[configuration](configuration.md) says what applies each key.
 
 With `require_auth = true` (the v2 default) a request needs a valid credential even when no key
 is left. Each request's log line carries `client=<label>`, and `helper=<id>` for a

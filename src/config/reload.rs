@@ -9,7 +9,7 @@
 //! (`daemon::reload`): which runtime runs and what it was started with, and the mode.
 
 use super::schema_v2::ConfigV2;
-use super::schema_v2_defs::RuntimeDef;
+use super::schema_v2_defs::{Profile, RuntimeDef};
 use super::validation::ConfigError;
 
 /// The result of a reload attempt.
@@ -111,6 +111,28 @@ fn changed_paths(
         _ if old != new => out.push(at.to_string()),
         _ => {}
     }
+}
+
+/// What of profile `id` differs between the values that a process holds and the configured
+/// ones, as dotted paths; a profile that one side does not have is `profiles.<id>`. The keys that
+/// a reload applies at once are not listed.
+pub fn changed_profile(id: &str, held: Option<&Profile>, now: Option<&Profile>) -> Vec<String> {
+    let at = format!("profiles.{id}");
+    let (Some(held), Some(now)) = (held, now) else {
+        return if held.is_some() || now.is_some() {
+            vec![at]
+        } else {
+            Vec::new()
+        };
+    };
+    let value = |p| serde_json::to_value(p).unwrap_or_default();
+    let mut out = Vec::new();
+    changed_paths(&value(held), &value(now), &at, &mut out);
+    out.retain(|path| {
+        let key = path.strip_prefix(&at).and_then(|k| k.split('.').nth(1));
+        !key.is_some_and(|k| LIVE_PROFILE_KEYS.contains(&k))
+    });
+    out
 }
 
 /// Named rules first: `daemon.port`, `upstream.port`, the active runtime's `server`, `env`,

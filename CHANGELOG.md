@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
 - A model load whose worker process ended, while the router still lists the model as loading, is
   unloaded and reported after about one second, not after `model_load_ms` (managed mode and
   `runtime validate`).
+- `config.pending_restart` no longer lists a profile key that the running process already holds,
+  for example after `profile apply`, a tuner apply or a restart. It lists a profile again when the
+  process holds another value than the config.
 - The daemon answers sooner after its start: the scan of the host before it listens no longer
   reads every process.
 - An unknown key of a profile no longer shows its value, and an unreadable line of the router INI

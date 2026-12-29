@@ -101,12 +101,14 @@ impl Instances {
             def.capability_overrides = known.overrides.clone();
         }
         let overrides = def.as_ref().map(|d| d.capability_overrides.clone());
+        let held = self.held_profiles(cfg, &unit, &caps);
         self.shared.identity.started(
             &unit.runtime,
             backend.executable(),
             fingerprint.clone(),
             running.clone(),
             def,
+            held,
         );
         self.pin(super::pinned::Pinned {
             runtime: unit.runtime.clone(),

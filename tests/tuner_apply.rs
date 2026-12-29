@@ -3,6 +3,8 @@
 //! `fake-llama-server`. No test touches a GPU, a real runtime or a path outside its own
 //! directory.
 mod common;
+#[path = "tuner_apply/pending.rs"]
+mod pending;
 
 use common::daemon_proc::{DaemonProc, ShortDir, free_port};
 use common::runtime_rig::{fake_bin, fake_nvidia_smi, start_managed};
