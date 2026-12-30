@@ -1,7 +1,7 @@
 # Phase 5 — Telemetry v2 and Oracle v2: Implementation Design
 
-> **Spec:** `lazyllama-vnext` r2.15 + CR-26…CR-31 (proposed with this document) · **Phase:** P5 (T5.0–T5.13) · **Gate:** G5
-> **Status:** DRAFT, waits for the operator's approval · **Date:** 2026-12-30
+> **Spec:** `lazyllama-vnext` r2.16 (CR-26…CR-31 applied) · **Phase:** P5 (T5.0–T5.13) · **Gate:** G5
+> **Status:** APPROVED by the operator, 2026-12-30 · **Date:** 2026-12-30
 > **Approach (operator, 2026-12-30):** a shortage of RAM for memory-mapped weights is a warning, not a refusal; a new command `profile validate <id>` runs the stability test.
 
 This document says *how* P5 meets its requirements. Where it and `requirements.md` disagree, the spec wins. Each place where P5 needs other spec text has a change request (§13); nothing under a CR is built before its approval.
@@ -313,12 +313,12 @@ Tasks run one at a time in the order T5.1, T5.2, T5.3, T5.4, T5.5, T5.6, T5.7, T
 
 | CR | Subject | State |
 |---|---|---|
-| CR-26 | mapped weights above the free RAM: warning, not refusal | direction chosen by the operator 2026-12-30; text to approve |
-| CR-27 | command `profile validate`, sequence keys, `--force-oracle` | direction chosen by the operator 2026-12-30; text to approve |
-| CR-28 | `null` for values that are not measured in `/v1/status` | to approve |
-| CR-29 | five corrections of the oracle text: helper RAM, context × slots, hash inputs, overhead default, settings that LazyLlama does not own | to approve |
-| CR-30 | shared context and busy slots in status and F1 | to approve |
-| CR-31 | P5 creates only the tables that it uses; replay file and provider variable | to approve |
+| CR-26 | mapped weights above the free RAM: warning, not refusal | approved 2026-12-30, r2.16 |
+| CR-27 | command `profile validate`, sequence keys, `--force-oracle` | approved 2026-12-30, r2.16 |
+| CR-28 | `null` for values that are not measured in `/v1/status` | approved 2026-12-30, r2.16 |
+| CR-29 | five corrections of the oracle text: helper RAM, context × slots, hash inputs, overhead default, settings that LazyLlama does not own | approved 2026-12-30, r2.16 |
+| CR-30 | shared context and busy slots in status and F1 | approved 2026-12-30, r2.16 |
+| CR-31 | P5 creates only the tables that it uses; replay file and provider variable | approved 2026-12-30, r2.16 |
 
 ## 14. Left to the builder
 

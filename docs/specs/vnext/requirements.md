@@ -1,6 +1,6 @@
 # LazyLlama vNext — Requirements Specification
 
-> **Spec:** `lazyllama-vnext` · **File:** `requirements.md` · **Revision:** r2.15 · **Date:** 2026-12-29
+> **Spec:** `lazyllama-vnext` · **File:** `requirements.md` · **Revision:** r2.16 · **Date:** 2026-12-30
 > **Baseline code:** `saltless-bruh/saltnitor` @ `c89f278` (`master`) · **Work branch:** `vnext`
 > **Sources:** **[BP]** `SALTNITOR_VNEXT_BLUEPRINT.md` · **[TP]** *Technical Proposal — Saltnitor Qwen MoE Runtime, Tuning Laboratory, and Remote Agent Server*
 > **Companion:** `tasks.md` — the work queue. This file is the contract every task is checked against.
@@ -247,8 +247,10 @@ ACs refer to these names. Values marked † are proposals (OQ-03/04) that the op
 | `queue.max_wait_ms` / `queue.max_len` | 600 000 / 64 | SCH-004 |
 | `oracle.reserve_vram_mb` / `reserve_ram_mb` | 800 / 1 024 | ORC-005 |
 | `oracle.risk.low_mb` / `medium_mb` | 1 024 / 512 | ORC-006 |
+| `oracle.overhead_vram_mb` | 1 024 (used before the first observation) *(r2.16, CR-29)* | ORC-007 |
 | `oracle.accuracy_pct` EXACT / INTERPOLATED / GGUF † | 5 / 10 / 15 | ORC-009 |
 | `telemetry.gpu_ms` / `cpu_ms` / `ram_ms` / `proc_ms` | 500 / 1 000 / 1 000 / 2 000 | TEL-004 |
+| `telemetry.context_warn_pct` | 90 *(r2.16, CR-30)* | TEL-005 |
 | `recovery.backoff_initial_ms` / `backoff_max_ms` | 2 000 / 60 000 | SVC-006 |
 | `recovery.crash_loop_max` / `crash_loop_window_s` | 3 / 600 | SVC-008 |
 | `bench.repetitions` / `warmup_runs` / `noise_pct` | 3 / 1 / 3 | BEN-009 |
@@ -648,8 +650,8 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-PRX-015 — `/v1/status`
 > MUST · Verify: T · Phase: P3 · Tasks: T3.2, T4.9, T5.11, T6.6, T9.1 · Src: TP §34
-- **AC1** WHEN an authenticated client requests `GET /v1/status`, the daemon SHALL return JSON containing `daemon_state`, `version`, `api_version`, `runtime` (id, mode, commit, binary-hash prefix, health), `resident` (profile, unit state, since), and `telemetry` (VRAM/RAM used/total, GPU util). (T)
-- **AC2** As their subsystems are built, the daemon SHALL add `unavailable` (runtimes/profiles with reasons; P4), `oracle` (last decision; P5), `requests` (active, queued) and `lab` (active, run id; P6), and `remote` (mode, listeners; P9). Until then a section SHALL be absent, not filled with placeholder values (INV-18). (T)
+- **AC1** WHEN an authenticated client requests `GET /v1/status`, the daemon SHALL return JSON containing `daemon_state`, `version`, `api_version`, `runtime` (id, mode, commit, binary-hash prefix, health), `resident` (profile, unit state, since), and `telemetry` (VRAM/RAM used/total, GPU util). A value that was not measured SHALL be `null` with its key kept, also in the legacy fields `vram_used_gb`, `vram_total_gb` and `ram_free_gb` (INV-18). (T) *(r2.16, CR-28)*
+- **AC2** As their subsystems are built, the daemon SHALL add `unavailable` (runtimes/profiles with reasons; P4), `oracle` (last decision; P5), `runtime_load` (slots and context, TEL-005/AC2; P5) *(r2.16, CR-30)*, `requests` (active, queued) and `lab` (active, run id; P6), and `remote` (mode, listeners; P9). Until then a section SHALL be absent, not filled with placeholder values (INV-18). (T)
 
 #### REQ-PRX-016 — `/healthz`
 > MUST · Verify: T · Phase: P1 · Tasks: T1.9
@@ -810,8 +812,8 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 ### 7.11 CLI
 
 #### REQ-CLI-001 — Commands
-> MUST · Verify: T · Phase: P3 · Tasks: T3.1, T3.7, T4.2, T4.10, T4.14, T7.14, T8.4, T8.5, T10.0, T11.0 · Src: BP §6.3
-- **AC1** The CLI SHALL provide `status`; `runtime list|use|validate|promote`; `model list`; `profile list|show|apply|derive-baseline`; `bench run|compare|history|rerun|export|import|report`; `trace <profile>`; `tune capacity <profile>`; `service start|stop|restart`; `config check|migrate|reload`; `process list|term|kill`. Each command arrives in the phase that builds its feature. (T)
+> MUST · Verify: T · Phase: P3 · Tasks: T3.1, T3.7, T4.2, T4.10, T4.14, T5.7, T7.14, T8.4, T8.5, T10.0, T11.0 · Src: BP §6.3
+- **AC1** The CLI SHALL provide `status`; `runtime list|use|validate|promote`; `model list`; `profile list|show|apply|validate|derive-baseline` *(r2.16, CR-27)*; `bench run|compare|history|rerun|export|import|report`; `trace <profile>`; `tune capacity <profile>`; `service start|stop|restart`; `config check|migrate|reload`; `process list|term|kill`. Each command arrives in the phase that builds its feature. (T)
 - **AC2** IF a command's feature is not built yet, THEN the CLI SHALL exit 1 with "not available in this version". (T)
 
 #### REQ-CLI-002 — Machine-readable output
@@ -848,7 +850,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-TUI-003 — Screens
 > MUST · Verify: T · Phase: P3 · Tasks: T3.6, T4.15, T5.11, T6.8, T9.7 · Src: BP §21
-- **AC1** The TUI SHALL provide F1 Overview (daemon state, runtime, active model, VRAM/RAM, GPU util, PP/TG, TTFT, active/queued requests), F2 Runtime (backend, branch, SHA, features, binary, CUDA, health), F3 Models (profiles, availability, oracle prediction), F4 Tuner, F5 Benchmark, F6 Processes, F7 Logs, and F8 Remote/API. Each screen arrives in the phase that owns its data. (T)
+- **AC1** The TUI SHALL provide F1 Overview (daemon state, runtime, active model, VRAM/RAM, GPU util, PP/TG, TTFT, active/queued requests, slots and shared context *(r2.16, CR-30)*), F2 Runtime (backend, branch, SHA, features, binary, CUDA, health), F3 Models (profiles, availability, oracle prediction), F4 Tuner, F5 Benchmark, F6 Processes, F7 Logs, and F8 Remote/API. Each screen arrives in the phase that owns its data. (T)
 
 #### REQ-TUI-004 — Tuner correctness
 > MUST · Verify: T · Phase: P4 · Tasks: T4.15, T8.1 · Src: BP §16.3, §21 · Fixes: BD-17
@@ -1064,7 +1066,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 #### REQ-TEL-001 — Provider architecture
 > MUST · Verify: T, I · Phase: P5 · Tasks: T5.1 · Src: BP §11.1
 - **AC1** The telemetry manager SHALL aggregate SystemProvider, GpuProvider, and RuntimeMetricsProvider behind traits that tests can replace with fakes. (I)
-- **AC2** WHERE `telemetry.gpu_provider = "replay:<file>"`, the telemetry manager SHALL serve recorded GPU samples from that file. This is a documented feature for diagnostics and black-box tests, not a test-only branch. (T)
+- **AC2** WHERE `telemetry.gpu_provider = "replay:<file>"`, the telemetry manager SHALL serve recorded GPU samples from that file. This is a documented feature for diagnostics and black-box tests, not a test-only branch. The file is JSON Lines, one sample per line (`total_mb`, `used_mb`, `util_pct`, optional `processes`; `"pid": "runtime"` means the root of the main runtime tree); the last line stays. The env variable `LAZYLLAMA_GPU_PROVIDER` SHALL have priority over the key. (T) *(r2.16, CR-31)*
 
 #### REQ-TEL-002 — NVML first
 > MUST · Verify: T · Phase: P5 · Tasks: T5.1 · Src: BP §11.2
@@ -1082,6 +1084,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 #### REQ-TEL-005 — Runtime metrics
 > MUST · Verify: T · Phase: P5 · Tasks: T5.3 · Src: BP §11.3
 - **AC1** WHERE the runtime exposes metrics (`metrics` capability, enabled), the telemetry manager SHALL consume llama.cpp's native endpoints (`/metrics`, `/slots`) instead of parsing logs, with parsers tested against captured fixtures. (T)
+- **AC2** WHILE a request is active or a slot is busy, the telemetry manager SHALL report slots (total, busy) and context (total, used by busy slots, shared or not), without loading or waking a model. IF the use reaches `telemetry.context_warn_pct` of a shared context, THEN the daemon SHALL log one warning and the UI SHALL show it. No request is refused or changed. (T) *(r2.16, CR-30)*
 
 #### REQ-TEL-006 — Attribution
 > MUST · Verify: T · Phase: P5 · Tasks: T5.2 · Src: BP §12.4
@@ -1107,7 +1110,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-ORC-002 — Configuration hash
 > MUST · Verify: T · Phase: P5 · Tasks: T5.6 · Src: BP §12.2
-- **AC1** The oracle SHALL compute the config hash as SHA-256 over canonical JSON (sorted keys, normalized values) of the model file hash, the runtime binary hash plus capability set, and every registry param flagged memory-relevant. (T)
+- **AC1** The oracle SHALL compute the config hash as SHA-256 over canonical JSON (sorted keys, normalized values) of the model file hash, the runtime binary hash plus capability set, every registry param flagged memory-relevant, `extra_args` in order, and the env that the config sets. WHERE LazyLlama does not own the running settings (`router_ini` or external mode), the config hash SHALL be `null` with a reason. (T) *(r2.16, CR-29)*
 - **AC2** `[PROP]` The hash SHALL NOT depend on key order, and it SHALL change whenever any memory-relevant param changes. (T)
 
 #### REQ-ORC-003 — Model hash cache
@@ -1117,24 +1120,24 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-ORC-004 — Observed store
 > MUST · Verify: T · Phase: P5 · Tasks: T5.7 · Src: BP §12.3
-- **AC1** Per config hash, the oracle SHALL persist startup VRAM/RAM, context VRAM after filling ctx, peak VRAM/RAM, sample count, first/last seen, the `stable` flag, and failures (crash IDs). (T)
+- **AC1** Per config hash, the oracle SHALL persist startup VRAM/RAM, context VRAM after filling ctx, peak VRAM/RAM, sample count, first/last seen, the `stable` flag, and failures (crash IDs). Without a config hash (ORC-002/AC1) it SHALL store no observation. (T) *(r2.16, CR-29)*
 - **AC2** WHEN the daemon restarts, a previously observed configuration SHALL be predicted as `EXACT_OBSERVED`. (T)
 
 #### REQ-ORC-005 — Admission formula
 > MUST · Verify: T · Phase: P5 · Tasks: T5.10 · Src: BP §12.4 · Fixes: BD-13
-- **AC1** The oracle SHALL compute `allocatable_vram = total_vram − (used_vram − runtime_tree_vram) − reserve_vram` and `allocatable_ram = MemAvailable + runtime_tree_RssAnon − reserve_ram`. File-backed pages are already reflected in `MemAvailable`. (T)
-- **AC2** The oracle SHALL admit only when predicted VRAM ≤ allocatable VRAM and predicted RAM ≤ allocatable RAM. (T)
+- **AC1** The oracle SHALL compute `allocatable_vram = total_vram − (used_vram − runtime_tree_vram) − reserve_vram` and `allocatable_ram = MemAvailable + runtime_tree_(RssAnon + RssShmem) − reserve_ram` *(r2.16, CR-26)*. File-backed pages are already reflected in `MemAvailable`. (T)
+- **AC2** The oracle SHALL admit only when predicted VRAM ≤ allocatable VRAM and predicted *fixed* RAM ≤ allocatable RAM. Fixed RAM is anonymous and shared memory, and weights that are locked, pinned, or not memory-mapped; other CPU-placed weights are *mapped* RAM. IF fixed + mapped RAM > allocatable RAM, THEN the oracle SHALL admit with risk HIGH and the warning `mapped_weights_exceed_ram`. (T) *(r2.16, CR-26)*
 - **AC3** WHEN telemetry reports total 12 288 MB, used 3 000 MB (runtime 2 500 MB), and reserve 800 MB, allocatable VRAM SHALL be 10 988 MB. (T)
 - **AC4** WHEN external usage rises by 2 048 MB, a 10 000 MB prediction SHALL flip from admitted to `ORACLE_REJECTED`. (T)
 - **AC5** `[PROP]` Admission SHALL be monotonic: raising external usage or the reserve never turns a rejection into an admission. (T)
 
 #### REQ-ORC-006 — Confidence and risk
 > MUST · Verify: T · Phase: P5 · Tasks: T5.10 · Src: BP §12.5
-- **AC1** Every decision SHALL expose its confidence tier and a risk: headroom ≥ `risk.low_mb` → LOW; ≥ `risk.medium_mb` → MEDIUM; ≥ 0 → HIGH (admitted, with a warning); < 0 → REJECT. (T)
+- **AC1** Every decision SHALL expose its confidence tier and a risk: headroom ≥ `risk.low_mb` → LOW; ≥ `risk.medium_mb` → MEDIUM; ≥ 0 → HIGH (admitted, with a warning); < 0 → REJECT, except the mapped-RAM case of ORC-005/AC2, which is HIGH *(r2.16, CR-26)*. Reasons for low confidence SHALL be listed beside the tier and SHALL NOT change the risk *(r2.16, CR-29)*. (T)
 
 #### REQ-ORC-007 — GGUF estimate
 > MUST · Verify: T · Phase: P5 · Tasks: T5.8 · Src: BP §12.1
-- **AC1** The oracle SHALL parse GGUF metadata and the tensor table and estimate VRAM = GPU-placed weights (given ngl, n_cpu_moe, override-tensor rules) + KV (per-layer attention layout from metadata, ctx × parallel, KV types) + MoE cache capacity × per-unit size + a per-architecture overhead constant, calibrated from observations with a conservative default. It SHALL estimate RAM = CPU-placed weights, plus pinned buffers when host registration is on. (T)
+- **AC1** The oracle SHALL parse GGUF metadata and the tensor table and estimate VRAM = GPU-placed weights (given ngl, n_cpu_moe, override-tensor rules) + KV (per-layer attention layout from metadata, the total context of the runtime — multiplied by `parallel` only for a per-slot context option —, KV types) + MoE cache capacity × per-unit size + a per-architecture overhead constant, calibrated from observations with the default `oracle.overhead_vram_mb`. It SHALL estimate RAM = CPU-placed weights, split into fixed and mapped (ORC-005/AC2), plus pinned buffers when host registration is on. (T) *(r2.16, CR-26, CR-29)*
 - **AC2** IF the architecture's layout is unknown, THEN the oracle SHALL skip to `HEURISTIC`. (T)
 
 #### REQ-ORC-008 — Heuristic fallback
@@ -1156,16 +1159,17 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-ORC-012 — Force
 > MUST · Verify: T · Phase: P5 · Tasks: T5.10 · Src: BP §13.3
-- **AC1** IF a force override comes without admin scope, THEN the daemon SHALL return 403 `AUTH_FORBIDDEN`. (T)
+- **AC1** IF a force override comes without admin scope, THEN the daemon SHALL return 403 `AUTH_FORBIDDEN`. For `profile apply` and `profile validate` the override is `--force-oracle`; `--force` only cancels active streams *(r2.16, CR-27)*. (T)
 - **AC2** WHEN an admin forces, the daemon SHALL log it and record the outcome (OOM or success) against the config hash. (T)
 
 #### REQ-ORC-013 — Known-failed configurations
 > MUST · Verify: T · Phase: P5 · Tasks: T5.12 · Src: TP §36
-- **AC1** WHEN a configuration hits `GPU_OOM`, the oracle SHALL mark its hash failed and reject later admissions (`reason = "known_failed"`) unless forced, until a later stable run clears the mark. (T)
+- **AC1** WHEN a configuration hits `GPU_OOM`, the oracle SHALL mark its hash failed and reject later admissions (`reason = "known_failed"`) unless forced, until a later stable run clears the mark. Without a config hash (ORC-002/AC1) no mark is set. (T) *(r2.16, CR-29)*
 
 #### REQ-ORC-014 — Stability semantics
 > MUST · Verify: T · Phase: P5 · Tasks: T5.7, T8.5 · INV-05
 - **AC1** The oracle SHALL set `stable = true` only after the validation workload (`tuner.validation_sequence` or the profile's own) completes without OOM or crash. Load success alone SHALL NOT set it. (T)
+- **AC2** `lazyllama profile validate <id>` and `POST /admin/profile/validate` (admin scope, managed mode) SHALL run that workload on the profile with its production settings in the main runtime, and SHALL leave the profile resident. (T) *(r2.16, CR-27)*
 
 #### REQ-ORC-015 — UNKNOWN
 > MUST · Verify: T · Phase: P5 · Tasks: T5.9
@@ -1174,7 +1178,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-ORC-016 — Helpers in RAM admission
 > MUST · Verify: T · Phase: P5 · Tasks: T5.10 · DEC-18 · *(r2.8, CR-13)*
-- **AC1** The oracle's RAM term SHALL subtract every running helper's measured resident memory (RSS), or its estimate with `confidence = low` when unmeasured (INV-18). (T)
+- **AC1** The oracle's RAM term SHALL count every helper once: a ready helper is already missing from `MemAvailable`; for a helper that still starts, the term SHALL subtract `max(0, estimate − RSS)`; a helper whose RSS is unmeasured SHALL count with its full estimate and mark the confidence low (INV-18). (T) *(r2.16, CR-29)*
 - **AC2** IF a helper is measured using VRAM, THEN the daemon SHALL log an anomaly and count it in the VRAM term. (T)
 ### 7.17 Residency scheduler (SCH)
 
@@ -1249,7 +1253,7 @@ Each requirement: header `REQ-ID — Title`, a meta line (priority · verificati
 
 #### REQ-BEN-002 — Storage
 > MUST · Verify: T · Phase: P5 · Tasks: T5.4, T7.1 · Src: BP §19.2 · DEC-09
-- **AC1** The benchmark lab SHALL persist to SQLite with at least the Appendix F tables, versioned migrations, and WAL mode. (T)
+- **AC1** The benchmark lab SHALL persist to SQLite with at least the Appendix F tables, versioned migrations, and WAL mode. At G5 this covers the tables that P5 uses; T7.1 adds the others. (T) *(r2.16, CR-31)*
 
 #### REQ-BEN-003 — Run identity
 > MUST · Verify: T · Phase: P7 · Tasks: T7.2 · Src: BP §19.3, TP §22 · INV-14
@@ -1821,3 +1825,4 @@ Server-level flags (`--host`, `--port`, `--api-key`, `--models-max`, `--no-model
 | r2.13 | 2026-12-28 | CR-19 (operator-approved, option A): Appendix B `RUNTIME_UNHEALTHY` is 503 for a helper that is not ready, 502 otherwise. CR-20 (operator-approved): four §6 constants added: `listener.max_connections` 256, `listener.request_head_ms` 10 000, `proxy.max_buffered_bytes` 256 MiB, `proxy.client_stall_ms` 300 000. No AC, REQ or ID changed. |
 | r2.14 | 2026-12-28 | CR-21 (operator-approved): §6 constant `listener.request_body_idle_ms` 30 000 and its case in the Appendix B row `REQUEST_INVALID`. CR-22 (operator-approved): §6 constant `listener.idle_connection_ms` 120 000; `listener.request_head_ms` no longer covers an idle kept-alive connection. No AC, REQ or ID changed. |
 | r2.15 | 2026-12-29 | CR-25 (operator-approved): REQ-CFG-003/AC2 hides a value that can be a secret; Appendix B row `PROCESS_CHANGED` also covers a change that was confirmed before a stop (CR-24). `tasks.md`: "Done when" of T5.7 (model hash, REQ-PROF-009/AC1) and T9.2 (non-loopback listener without auth, REQ-CFG-006/AC1, REQ-SEC-002/AC2). No REQ, AC or ID added or removed. |
+| r2.16 | 2026-12-30 | CR-26 to CR-31 (operator-approved with the Phase 5 design): REQ-ORC-005/AC1, AC2, ORC-006/AC1, ORC-007/AC1 (fixed and mapped RAM); REQ-CLI-001/AC1, ORC-012/AC1, new ORC-014/AC2 (`profile validate`, `--force-oracle`); REQ-PRX-015/AC1 (`null` for unmeasured values); REQ-ORC-002/AC1, ORC-004/AC1, ORC-007/AC1, ORC-013/AC1, ORC-016/AC1 (hash inputs, total context, helpers, settings not owned); new REQ-TEL-005/AC2, REQ-TUI-003/AC1, PRX-015/AC2 (`runtime_load`); REQ-BEN-002/AC1, TEL-001/AC2 (P5 tables, replay format). §6: `oracle.overhead_vram_mb` 1 024, `telemetry.context_warn_pct` 90. `tasks.md`: T5.0, T5.3, T5.4, T5.7, T5.10, T5.11. Two ACs added; no REQ or ID retired. |

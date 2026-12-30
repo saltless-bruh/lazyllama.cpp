@@ -683,7 +683,7 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 - [ ] **T5.0 — G5 acceptance tests (red)** · *independent author* `[HUMAN]` approval
   - **Reqs:** REQ-TST-012, REQ-TST-014
   - **Files:** `tests/acceptance/g5_*.rs`, `scripts/gate.sh` (G5 rows)
-  - **Do:** black-box, with GPU telemetry injected through a documented replay provider (`telemetry.gpu_provider = "replay:<file>"`). This is a real diagnostics feature, not a `cfg(test)` branch. Cover: observed config persists across a daemon restart (EXACT_OBSERVED); +2 048 MB external usage flips admission; confidence and risk appear in API, CLI, and TUI; predicted vs. actual is stored. Compositional: request → load → observed → restart → same request is `EXACT_OBSERVED` → external load injected → a larger profile is rejected with full details.
+  - **Do:** black-box, with GPU telemetry injected through a documented replay provider (`telemetry.gpu_provider = "replay:<file>"`). This is a real diagnostics feature, not a `cfg(test)` branch. Cover: observed config persists across a daemon restart (EXACT_OBSERVED); +2 048 MB external usage flips admission; confidence and risk appear in API, CLI, and TUI; predicted vs. actual is stored. Compositional: request → load → observed → restart → same request is `EXACT_OBSERVED` → external load injected → a larger profile is rejected with full details. Also *(CR-26, CR-27)*: mapped weights above the free RAM are admitted with the warning, the same profile with `no_mmap` is refused; `force` with an inference key gives 403. The change of `tests/acceptance/harness.rs` that sets `LAZYLLAMA_GPU_PROVIDER` is part of this approval *(CR-31)*.
   - **Done when:** red for the right reasons; operator-approved.
 
 - [ ] **T5.1 — Telemetry providers with NVML**
@@ -701,12 +701,12 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Reqs:** REQ-TEL-005
   - **Depends:** T5.1
   - **Files:** `src/telemetry/llama_metrics.rs`, `tests/fixtures/metrics/*` (captured `[HW]`)
-  - **Done when:** the parsers pass on real `/metrics` and `/slots` fixtures.
+  - **Done when:** the parsers pass on real `/metrics` and `/slots` fixtures; `runtime_load` is in `/v1/status` and on F1, with the warning at `telemetry.context_warn_pct` *(CR-30)*.
 
 - [ ] **T5.4 — SQLite storage foundation**
   - **Reqs:** REQ-BEN-002
   - **Files:** `src/storage/mod.rs`, `src/storage/migrations/`
-  - **Do:** one migration per file, named with the adding task's number so versions never collide (e.g., `V0504__init.sql`, `V0505__model_hashes.sql`), and discovered automatically, so tasks that add tables touch disjoint files.
+  - **Do:** one migration per file, named with the adding task's number so versions never collide (e.g., `V0504__init.sql`, `V0505__model_hashes.sql`), and discovered automatically, so tasks that add tables touch disjoint files. P5 creates only the tables that it uses *(CR-31)*.
   - **Done when:** tests cover migration from empty, re-open, and WAL mode.
 
 - [ ] **T5.5 — Model hash cache**
@@ -722,9 +722,9 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
   - **Done when:** REQ-ORC-002/AC2 property tests pass.
 
 - [ ] **T5.7 — Peak windows and observed store**
-  - **Reqs:** REQ-TEL-008, REQ-ORC-004, REQ-ORC-014, REQ-PROF-009, REQ-RT-007
+  - **Reqs:** REQ-TEL-008, REQ-ORC-004, REQ-ORC-014, REQ-PROF-009, REQ-RT-007, REQ-CLI-001
   - **Depends:** T5.1, T5.4, T5.6
-  - **Done when:** a load-only observation has `stable = false`, and a completed validation sequence on the fake runtime sets `stable = true`; the model hash is in the resolved profile and in `resolved_hash` (until this task it is `null` with a reason) *(CR-25)*.
+  - **Done when:** a load-only observation has `stable = false`, and a completed validation sequence on the fake runtime sets `stable = true`; the model hash is in the resolved profile and in `resolved_hash` (until this task it is `null` with a reason) *(CR-25)*; `profile validate` runs the sequence through the CLI and the admin API *(CR-27)*.
 
 - [ ] **T5.8 — GGUF parser and estimator** · *test-first*
   - **Reqs:** REQ-ORC-007
@@ -740,12 +740,12 @@ python3 docs/specs/vnext/tools/spec_lint.py      # from T0.9
 - [ ] **T5.10 — Admission, risk, details, force** · *test-first*
   - **Reqs:** REQ-ORC-005, REQ-ORC-006, REQ-ORC-010, REQ-ORC-011, REQ-ORC-012, REQ-ORC-016, REQ-TST-001
   - **Depends:** T5.2, T5.9
-  - **Done when:** REQ-ORC-005/AC3–AC5 pass (AC5 as a property); the risk bands are tested; the rejection JSON has every field; force without admin → 403.
+  - **Done when:** REQ-ORC-005/AC3–AC5 pass (AC5 as a property); the risk bands are tested; the rejection JSON has every field; force without admin → 403; the fixed and mapped RAM cases are tested *(CR-26)*.
 
 - [ ] **T5.11 — Predicted vs. actual and display**
   - **Reqs:** REQ-ORC-009, REQ-TUI-012, REQ-TUI-003, REQ-PRX-015
   - **Depends:** T5.7, T5.10
-  - **Done when:** every load stores the prediction, measurement, and error %; the F3 snapshot shows predicted, available, headroom, confidence, and risk.
+  - **Done when:** `/v1/status` gives `null` for unmeasured values *(CR-28)*; every load stores the prediction, measurement, and error %; the F3 snapshot shows predicted, available, headroom, confidence, and risk.
 
 - [ ] **T5.12 — Known-failed configurations**
   - **Reqs:** REQ-ORC-013
