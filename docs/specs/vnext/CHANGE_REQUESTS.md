@@ -175,3 +175,39 @@ CR-25 · 2026-12-29 · affects: REQ-CFG-003/AC2, REQ-CFG-006/AC1, REQ-SEC-002/AC
 - **Proposal:** (1) add to AC2: "A value that can be a secret (by its key, its table or its form) is replaced by its type and `(value not shown)`." (2) Add to "Done when" of T9.2: a config with a non-loopback listener and `require_auth = false` gives `CONFIG_INVALID`. (3) Add to T5.7: the model hash is in the resolved profile and in `resolved_hash`; until then it is `null` with a reason. (4) Appendix B: "PID identity mismatch, or a change that was confirmed before a stop".
 - **Impact:** text only. The code does (1), (3, `null` with a reason) and (4) now. The two spec files stay unchanged until the approval.
 Status: APPROVED (operator, 2026-12-29 — in session; applied as r2.15)
+
+CR-26 · 2026-12-30 · affects: REQ-ORC-005/AC1, AC2, AC5, REQ-ORC-006/AC1, REQ-ORC-007/AC1 · found in: Phase 5 design
+- **Problem:** AC2 refuses a profile when predicted RAM is above allocatable RAM, and ORC-007 counts all CPU weights as RAM. On the reference host profile `B` has 19 641 MiB of CPU weights and about 16 100 MiB are allocatable, so it would be refused, but it loaded and answered on the same day. The weights are memory-mapped: Linux can drop these pages and read them again. AC1 also leaves out RssShmem of the outgoing runtime, which is freed and is not in `MemAvailable`.
+- **Proposal:** split predicted RAM into *fixed* (anonymous and shared memory, and weights that are locked, pinned or not mapped) and *mapped*. Refuse only when fixed RAM is above allocatable RAM. When only fixed + mapped is above it, admit with risk HIGH and the warning `mapped_weights_exceed_ram`. In AC1, `runtime_tree_RssAnon` becomes `runtime_tree_RssAnon + RssShmem`.
+- **Impact:** a model can load and be slow when RAM is short. The VRAM rule does not change.
+Status: OPEN (direction chosen by the operator, 2026-12-30 — in session; the text waits for the approval of the Phase 5 design)
+
+CR-27 · 2026-12-30 · affects: REQ-CLI-001/AC1, REQ-ORC-012, REQ-ORC-014, T5.7 (admin API and config keys, additive) · found in: Phase 5 design
+- **Problem:** ORC-014 sets `stable` only after the validation workload, but no P5 command starts that workload. `runtime validate` is a smoke test of a build, and `tune capacity` comes in P8.
+- **Proposal:** `lazyllama profile validate <id> [--force] [--force-oracle]` and `POST /admin/profile/validate`; config keys `tuner.validation_sequence` and `profiles.<id>.validation_sequence`. `--force` cancels the active streams, as in the other commands; `--force-oracle` overrides the oracle, also for `profile apply`.
+- **Impact:** other requests wait while the sequence runs, and the profile stays resident after it.
+Status: OPEN (direction chosen by the operator, 2026-12-30 — in session; the text waits for the approval of the Phase 5 design)
+
+CR-28 · 2026-12-30 · affects: REQ-MIG-002, REQ-MIG-007/AC2, INV-18 (`/v1/status` legacy fields) · found in: G1 and G4 ledgers, Phase 5 design
+- **Problem:** `vram_used_gb`, `vram_total_gb` and `ram_free_gb` are 0.0 on a host where they cannot be read (INV-18), and a characterization test asks for a number in each of them.
+- **Proposal:** the keys stay; a value that is not measured is `null`. The test gets its numbers from the replay provider and a second test covers `null`.
+- **Impact:** a client that expects a number on a host without a readable GPU gets `null`.
+Status: OPEN
+
+CR-29 · 2026-12-30 · affects: REQ-ORC-016/AC1, REQ-ORC-007/AC1, REQ-ORC-002/AC1, REQ-ORC-004, REQ-ORC-013, §6 parameters · found in: Phase 5 design
+- **Problem:** (1) ORC-016 subtracts the RSS of running helpers from a value based on `MemAvailable`, which is already reduced by it, so it counts twice. (2) ORC-007 calculates KV with "ctx × parallel"; llama.cpp divides or shares one total context between the slots. Measured: 131 072 tokens with 4 slots need 2 176 MiB of KV by calculation and the whole process has 8 966 MiB; four times the KV would be 8 704 MiB for KV alone. (3) ORC-002 lists registry params only; an untyped argument in `extra_args` or a configured variable can change memory use without a new hash. (4) ORC-007 asks for a conservative default overhead, but §6 has no value. (5) With the operator's `router_ini` or in external mode, the running settings are not the ones of the TOML profile, so a config hash could give a wrong peak as `EXACT_OBSERVED`.
+- **Proposal:** (1) subtract only `max(0, estimate − RSS)` of a helper that still starts. (2) "context total of the runtime", with `parallel` only for a per-slot context option. (3) add `extra_args` and the configured env to the hash. (4) `oracle.overhead_vram_mb` = 1 024 (measured remainder: 911 MiB, one model). (5) In these two modes: no config hash, no observation, no failure mark; tier `HEURISTIC` or `UNKNOWN`, marked as low confidence.
+- **Impact:** a changed `extra_args` needs a new observation, also when the argument has no effect on memory. A user with `router_ini` or an external runtime gets exact predictions only after `config migrate` to managed mode.
+Status: OPEN
+
+CR-30 · 2026-12-30 · affects: REQ-TEL-005, REQ-TUI-003/AC1, REQ-PRX-015/AC2, §6 parameters (additive) · found in: OpenCode test of 2026-12-30
+- **Problem:** all slots share one context. Two agent requests of 36 887 and 30 055 tokens exceeded 65 536; all running requests failed and the client retried without end. Nothing in LazyLlama shows this. The runtime also works on after a client leaves, and status then shows no active request while the GPU is busy.
+- **Proposal:** `runtime_load` (slots, busy slots, context used and total, shared or not) in `/v1/status`, one line on F1, and a warning at `telemetry.context_warn_pct` = 90. Display only: no request is refused or changed.
+- **Impact:** the daemon asks `/slots` while a request is active or a slot is busy.
+Status: OPEN
+
+CR-31 · 2026-12-30 · affects: REQ-BEN-002/AC1 (phase of the tables), REQ-TEL-001/AC2 · found in: Phase 5 design
+- **Problem:** BEN-002/AC1 is first due in P5 and asks for all Appendix F tables; T7.1 creates them in P7. TEL-001/AC2 names a replay file without a format, and with NVML first the present test rigs (a fake `nvidia-smi` on `PATH`) would read the real GPU.
+- **Proposal:** at G5 the AC covers migrations, WAL and the tables that P5 uses; T7.1 adds the others. The replay format is the one of the Phase 5 design §5.3. The documented variable `LAZYLLAMA_GPU_PROVIDER` has priority over `telemetry.gpu_provider`.
+- **Impact:** text, and one new environment variable.
+Status: OPEN
