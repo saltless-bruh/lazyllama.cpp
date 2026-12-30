@@ -59,7 +59,7 @@
 
 **Files:**
 - Create: `src/telemetry/{nvml,replay,cadence}.rs`, `src/config/telemetry_cfg.rs`, `tests/telemetry_providers.rs`
-- Modify: `src/telemetry/{mod,gpu,nvidia_smi,system}.rs`, `src/config/{schema_v2,validation_v2,schema,reload}.rs`, `src/daemon/{mod,server,wire}.rs`, `src/runtime/lifecycle.rs` (`emergency_stop`), `src/startup.rs`, `tests/common/{daemon_proc,runtime_rig}.rs`, `Cargo.toml`, `docs/{configuration,operations}.md`
+- Modify: `src/telemetry/{mod,gpu,nvidia_smi,system}.rs`, `src/config/{schema_v2,validation_v2,schema,reload}.rs`, `src/daemon/{mod,server,wire}.rs`, `src/events.rs`, `src/tui/{bridge,events}.rs`, `src/tui/state/mod.rs`, `src/tui/modes/{dashboard,inspectors}/panel.rs`, `src/ui.rs` (test fixture), `src/runtime/lifecycle.rs` (`emergency_stop`), `src/startup.rs`, `tests/common/{daemon_proc,runtime_rig}.rs`, `Cargo.toml`, `docs/{configuration,operations}.md`
 - Delete: `src/telemetry/hw_poller.rs`
 
 **Interfaces:**
@@ -68,7 +68,7 @@
 - `trait GpuProvider: Send { fn name(&self) -> &'static str; fn read(&mut self, step: Step::{Periodic, Now}) -> BoxFuture<'_, Result<GpuReading, TelemetryError>>; }`; `trait SystemProvider: Send { fn cpu(&mut self) -> CpuReading; fn memory(&mut self) -> Result<MemReading { total_mb: u64, available_mb: u64 }, TelemetryError>; fn processes(&mut self) -> ProcessReading; }`; `trait RuntimeMetricsProvider: Send { fn read(&mut self) -> BoxFuture<'_, Result<RuntimeLoad, String>>; }` (`RuntimeLoad` is in Task 3; an empty struct until then).
 - `Snapshot { at: Instant, gpu: Result<GpuReading, String>, gpu_provider: &'static str /* nvml | nvidia-smi | replay | unavailable */, memory: Result<MemReading, String>, cpu: Option<CpuReading> }`.
 - `Manager::spawn(cfg: &TelemetryCfg, gpu: Vec<Box<dyn GpuProvider>> /* in fallback order */, system: Box<dyn SystemProvider>, tx: mpsc::Sender<Event>) -> Arc<Manager>`; `Manager::subscribe() -> watch::Receiver<Arc<Snapshot>>`; `async Manager::sample_now() -> Snapshot`.
-- `Event::HardwareUpdate` and `Event::Tick` keep their shape and are sent each `cpu_ms`, from the last snapshot, so TUI and wire format do not change.
+- `Event::HardwareUpdate` and `Event::Tick` are sent each `cpu_ms`, from the last snapshot. Two fields change in `Event::HardwareUpdate` and `wire::HwSample`: `ram_used: Option<f64>` (`None` when `Snapshot.memory` is `Err`) and `cpu_load: Option<u64>` (`None` when `Snapshot.cpu` is `None`). The key stays on the wire with `null`. All other fields keep their shape. `App.ram_used` becomes `Option<f64>`, and `App` gets `cpu_load: Option<u64>`; a failed reading adds no point to `cpu_history`. The RAM and CPU titles show `n/a` for `None` (INV-18).
 
 - [ ] **Step 1: Failing tests** (fake providers, paused clock):
   - `nvml_then_nvidia_smi_then_unavailable_with_reason` (REQ-TEL-002/AC1, AC2)
@@ -77,6 +77,8 @@
   - `each_value_has_its_own_cadence` (TEL-004/AC1): 500/1 000/1 000/2 000 ms → 8/4/4/2 reads in 4 s
   - `replay_serves_lines_in_order_and_keeps_the_last`, `replay_restarts_when_the_file_changes`, `sample_now_does_not_advance_a_replay`, `bad_replay_line_is_unavailable_never_the_old_value`, `env_variable_wins_over_the_key` (TEL-001/AC2)
   - `extended_values_are_null_when_not_supported` (TEL-009/AC1)
+  - `failed_memory_read_is_null_on_the_wire_and_in_status`: a system provider with `memory() = Err` → `ram_used: null` in the telemetry event and `ram_used_gb: null` in `/v1/status`; the next good read restores the value
+  - `unknown_ram_and_cpu_show_na_and_keep_no_old_value` (`src/tui/events.rs`, text assertion with `TestBackend`, no new snapshot): a good update, then one with `None` for both → the titles show `n/a`, and `cpu_history` has no new point
   - `reserved_memory_counts_as_used`: `memory.used` 9 766, `memory.reserved` 360 → 10 126; without the field → 9 766 and a note
   - `lost_driver_drops_the_handle_and_opens_it_again`, with one event for each direction
   - `sample_now_asks_the_next_provider_when_one_read_fails`, `second_gpu_is_noted_and_never_mixed_in` (Review Focus 1, 2)
